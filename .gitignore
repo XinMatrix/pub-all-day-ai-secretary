@@ -24,6 +24,9 @@ __pycache__/
 *.mp3
 *.m4a
 *.pcm
+*.s80
+*.t80
+*.7z
 *.webm
 *.mp4
 *.png

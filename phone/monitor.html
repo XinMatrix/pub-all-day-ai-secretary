@@ -32,9 +32,10 @@ a{overflow-wrap:anywhere;color:#12614e;font-size:13px}footer{flex-wrap:wrap}
 <div class="stats"><div>收音时长<b id="secs">0 s</b></div><div>帧数<b id="frames">0</b></div>
 <div>分段<b id="segments">0</b></div><div>缺帧<b id="lost">0</b></div></div>
 <meter id="level" min="-96" max="0" value="-96"></meter>
+<small>最大收帧间隔 <span id="gap_ms">0</span> ms　·　已下发回答 <span id="replies">0</span> 次<br>间隔包含网络延迟，锁屏时间需另行核对。</small>
 <h2>本机事件日志</h2><div id="events" aria-live="polite"></div>
 </article></section>
-<footer><small>不保存原始录音和转写正文。测试服务将在启动两小时后退出。</small><button id="stop">停止电脑服务</button></footer>
+<footer><small id="policy">正在核对电脑记录状态</small><button id="stop">停止电脑服务</button></footer>
 </main><script>
 const el=id=>document.getElementById(id);
 async function poll(){
@@ -42,9 +43,11 @@ async function poll(){
  const r=await fetch('/state',{cache:'no-store'});
  const s=await r.json();
  el('status').textContent=s.busy?'正在收音':'等待手机连接';
- for(const k of ['frames','segments','lost'])el(k).textContent=s[k]||0;
+ el('policy').textContent=(s.archive?'常驻服务 · 手机选记录才保存 · 本轮已存 '+(s.saved||0)+' 段':'短测不保存录音 · 两小时后退出')+
+ ' · 云端剩余约 '+s.remaining+' 秒（按每段向上取整）';
+ for(const k of ['frames','segments','lost','gap_ms','replies'])el(k).textContent=s[k]||0;
  el('secs').textContent=((s.frames||0)/10).toFixed(1)+' s';
- el('level').value=s.db??-96;
+ el('level').value=s.busy?(s.db??-96):-96;
  el('events').textContent=s.events.join('\n');
  }catch{el('status').textContent='服务未连接';}
 }

@@ -23,6 +23,7 @@ ASR = "https://api.deepseek.com/v1/tools/asr"
 CHAT = "https://api.deepseek.com/chat/completions"
 FRAME = 3200
 LIMIT = 600
+DAY = 24 * 3600
 
 
 def wav_bytes(pcm):
@@ -96,8 +97,11 @@ async def deepseek(client, key, pcm, emit):
 
 
 class Lab:
-    def __init__(self, root, key=None):
+    def __init__(self, root, key=None, archive=None):
         self.root = root
+        self.archive = archive
+        self.budget = LIMIT
+        self.connection = None
         self.key = key
         self.host = (root / "assets/host").read_text().strip()
         self.network = ipaddress.ip_network(self.host + "/24", strict=False)
@@ -113,7 +117,7 @@ class Lab:
         self.note("等待手机接入")
 
     def note(self, msg):
-        entry = datetime.datetime.now().strftime("%H:%M:%S") + "  " + msg
+        entry = datetime.datetime.now().strftime("%m-%d %H:%M:%S") + "  " + msg
         self.events.appendleft(entry)
         with (self.root / "events.log").open("a", encoding="utf-8") as stream:
             stream.write(entry + "\n")
@@ -132,36 +136,57 @@ class Lab:
                 return
             auth = await asyncio.wait_for(reader.readline(), 5)
             pin, _, mode = auth.strip().partition(b" ")
-            if not hmac.compare_digest(pin, self.pin.encode()) or mode not in [b"local", b"cloud"]:
+            if not hmac.compare_digest(pin, self.pin.encode()) or mode not in [b"local", b"cloud", b"record", b"record-cloud"]:
                 self.failures.append(time.monotonic())
                 writer.write(b"FAIL\n")
                 return
             if self.busy:
                 writer.write(b"BUSY\n")
                 return
-            cloud = mode == b"cloud"
+            record = mode in (b"record", b"record-cloud")
+            if record and not self.archive:
+                writer.write(b"NO_ARCHIVE\n")
+                return
+            cloud = mode in (b"cloud", b"record-cloud")
             if cloud and not self.key:
                 writer.write(b"NO_KEY\n")
                 return
             self.busy = owns = True
+            self.connection = writer
             started = time.monotonic()
-            self.note("手机已连接 · " + ("云端转写" if cloud else "仅局域网"))
+            self.metrics = dict(frames=0, segments=0, lost=0, db=-96, gap_ms=0, replies=0, saved=0)
+            source = "电脑自测" if str(peer) == self.host else "局域网终端"
+            self.note(source + "已连接 · " + ("云端转写" if cloud else "仅局域网") +
+                      (" · 电脑加密记录" if record else " · 不存录音"))
             writer.write(b"OK\n")
             await writer.drain()
-            await self.stream(reader, writer, cloud, started)
+            await self.stream(reader, writer, cloud, started, record)
         except (ValueError, OSError, asyncio.IncompleteReadError, asyncio.TimeoutError):
             pass
         finally:
             if owns:
                 self.busy = False
-                self.note("本轮已结束，已收 %d 帧" % self.metrics.get("frames", 0))
+                self.connection = None
+                self.note(("本轮结束 · %.1f 秒 · " % (time.monotonic() - started)) +
+                          ("%(frames)d 帧 · 缺 %(lost)d 帧 · %(segments)d 段 · "
+                           "最大帧间隔 %(gap_ms)d ms · 回答 %(replies)d 次 · 保存 %(saved)d 段" % self.metrics))
             writer.close()
 
-    async def stream(self, reader, writer, cloud, started):
+    async def stream(self, reader, writer, cloud, started, record=False):
         queue = asyncio.Queue(maxsize=3)
         detector = Segmenter()
-        self.metrics = dict(frames=0, segments=0, lost=0, db=-96)
+        previous = None
         last = 0
+        duration = DAY if record else LIMIT
+
+        async def archive_clip(clip):
+            try:
+                path = await asyncio.to_thread(self.archive.save, wav_bytes(clip))
+            except Exception as error:
+                self.note("电脑存储失败，停止本轮，请检查权限与剩余空间")
+                raise OSError("Archive unavailable") from error
+            self.metrics["saved"] += 1
+            return path
 
         async def send(obj):
             writer.write((json.dumps(obj, ensure_ascii=False) + "\n").encode())
@@ -172,14 +197,24 @@ class Lab:
             if answer:
                 msg["answer"] = answer
             await send(msg)
+            if answer:
+                self.metrics["replies"] += 1
+                self.note("已下发唤醒回答")
 
         async def transcribe():
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=22), trust_env=False) as client:
                 while True:
-                    clip = await queue.get()
+                    clip, path = await queue.get()
                     ts = time.monotonic()
+                    async def deliver(text, answer=None):
+                        await emit(text, answer)
+                        if path and text.startswith("转写 · "):
+                            try:
+                                await asyncio.to_thread(self.archive.transcript, path, text[5:])
+                            except Exception:
+                                self.note("文字存储失败，录音已保留")
                     try:
-                        await deepseek(client, self.key, clip, emit)
+                        await deepseek(client, self.key, clip, deliver)
                         self.note("云端处理完成 · %.1f 秒" % (time.monotonic()-ts))
                     except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError, IndexError) as err:
                         status = getattr(err, "status", None) or type(err).__name__
@@ -190,10 +225,22 @@ class Lab:
 
         worker = asyncio.create_task(transcribe()) if cloud else None
         try:
-            while time.monotonic() - started < LIMIT:
-                packet = await asyncio.wait_for(reader.readexactly(4 + FRAME), 6)
+            while time.monotonic() - started < duration:
+                try:
+                    packet = await asyncio.wait_for(reader.readexactly(4 + FRAME), 6)
+                except asyncio.TimeoutError:
+                    self.note("连续 6 秒未收到完整帧，已断开")
+                    break
+                now = time.monotonic()
+                if previous is not None:
+                    gap = round((now - previous) * 1000)
+                    self.metrics["gap_ms"] = max(self.metrics["gap_ms"], gap)
+                    if gap >= 1000:
+                        self.note(f"接收停顿 · {gap} ms")
+                previous = now
                 seq = struct.unpack(">I", packet[:4])[0]
-                if seq <= last or seq > 6500 or self.metrics["frames"] > 10*(time.monotonic()-started)+30:
+                if seq <= last or seq > duration * 10 + 500 or self.metrics["frames"] > 10*(time.monotonic()-started)+30:
+                    self.note("帧序或速率异常，已断开")
                     break
                 self.metrics["lost"] += seq - last - 1
                 last = seq
@@ -204,15 +251,18 @@ class Lab:
                     self.metrics["segments"] += 1
                     secs = len(clip)/32000
                     label = "片段 %d · %.1f 秒" % (self.metrics["segments"], secs)
+                    path = await archive_clip(clip) if record else None
+                    if path:
+                        label += " · 电脑已加密保存"
                     self.note(label)
                     if cloud:
-                        if self.audio_seconds + math.ceil(secs) > LIMIT:
+                        if self.audio_seconds + math.ceil(secs) > self.budget:
                             label += " · 本次服务的云端额度已用完"
                         elif queue.full():
                             label += " · 转写拥堵，本段未上传"
                         else:
                             self.audio_seconds += math.ceil(secs)
-                            queue.put_nowait(clip)
+                            queue.put_nowait((clip, path))
                             label += " · 等待转写"
                     await emit(label)
                     del clip
@@ -222,13 +272,17 @@ class Lab:
             if worker:
                 worker.cancel()
                 await asyncio.gather(worker, return_exceptions=True)
+            if record and detector.frames:
+                await archive_clip(b"".join(detector.frames))
+                self.metrics["segments"] += 1
+                self.note("已保存结束前的未完片段，未上传")
 
     async def apk(self, request):
         if (ipaddress.ip_address(request.remote) not in self.network
                 or request.path != "/" + self.download + "/Secretary.apk"
                 or time.monotonic() - self.started > 3600):
             raise web.HTTPNotFound()
-        self.note("手机请求下载测试包")
+        self.note("电脑自检下载" if request.remote == self.host else "局域网请求下载测试包")
         return web.FileResponse(self.root / "Secretary.apk", headers={
             "Content-Type": "application/vnd.android.package-archive",
             "Cache-Control": "no-store", "Content-Disposition": 'attachment; filename="Secretary.apk"'})
@@ -239,7 +293,9 @@ class Lab:
         headers = {"Cache-Control": "no-store", "X-Frame-Options": "DENY",
                    "Content-Security-Policy": "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"}
         if request.path == "/state":
-            return web.json_response({"busy": self.busy, "events": list(self.events), **self.metrics},
+            return web.json_response({"busy": self.busy, "events": list(self.events),
+                                      "archive": bool(self.archive), "remaining": self.budget-self.audio_seconds,
+                                      **self.metrics},
                                      headers=headers)
         if request.path == "/stop" and request.method == "POST" and request.headers.get("X-Stop") == "yes":
             self.stop.set()
@@ -277,12 +333,17 @@ class Lab:
                     servers.append(runner)
                     await web.TCPSite(runner, host, port).start()
                 (self.root / "download.txt").write_text(self.url, encoding="ascii")
-                self.note("服务就绪 · 两小时后自动退出")
+                self.note("服务就绪 · " + ("电脑记录可用，按面板停止" if self.archive else "两小时后自动退出"))
                 try:
-                    await asyncio.wait_for(self.stop.wait(), 7200)
+                    await asyncio.wait_for(self.stop.wait(), None if self.archive else 7200)
                 except asyncio.TimeoutError:
                     pass
             finally:
+                listener.close()
+                if self.connection:
+                    self.connection.close()
+                    while self.busy:
+                        await asyncio.sleep(.05)
                 for runner in servers:
                     await runner.cleanup()
                 self.note("服务退出")
@@ -292,8 +353,18 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("work", type=Path)
     parser.add_argument("--key-file", type=Path)
+    parser.add_argument("--archive-dir", type=Path)
+    parser.add_argument("--cloud-seconds", type=int, default=LIMIT)
     args = parser.parse_args()
+    if not 0 <= args.cloud_seconds <= DAY:
+        parser.error("Cloud budget must be 0..86400 seconds")
     key = args.key_file.read_text(encoding="utf-8-sig").strip() if args.key_file else None
     if key and not re.fullmatch(r"sk-[a-zA-Z0-9_-]{20,128}", key):
         raise SystemExit("Invalid key file")
-    asyncio.run(Lab(args.work, key).serve())
+    archive = None
+    if args.archive_dir:
+        from pc_archive import Archive
+        archive = Archive(args.archive_dir)
+    lab = Lab(args.work, key, archive)
+    lab.budget = args.cloud_seconds
+    asyncio.run(lab.serve())

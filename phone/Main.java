@@ -16,17 +16,28 @@ public class Main extends Activity {
     private TextView state, meter, log;
     private Button start;
     private EditText pin;
-    private CheckBox cloud;
+    private CheckBox cloud, archive;
+    private Boolean recording;
+    private static void update(TextView view, String text) {
+        if (!TextUtils.equals(view.getText(), text)) view.setText(text);
+    }
     private final Handler timer = new Handler(Looper.getMainLooper());
     private final Runnable refresh = new Runnable() {
         public void run() {
-            state.setText(Mic.state);
-            meter.setText(Mic.metrics);
-            log.setText(Mic.history());
-            pin.setEnabled(!Mic.active);
-            cloud.setEnabled(!Mic.active);
-            start.setText(Mic.active ? "停止收音" : "连接电脑并开始");
-            start.setBackground(card(Mic.active ? "#A2372B" : "#12614E"));
+            update(state, Mic.state);
+            update(meter, Mic.metrics);
+            update(log, Mic.history());
+            boolean active = Mic.active;
+            if (recording == null || recording != active) {
+                recording = active;
+                pin.setEnabled(!active);
+                cloud.setEnabled(!active);
+                archive.setEnabled(!active);
+                start.setText(active ? "停止收音" : "连接电脑并开始");
+                start.setBackground(card(active ? "#A2372B" : "#12614E"));
+                cloud.setChecked(active && Mic.cloudMode);
+                archive.setChecked(active && Mic.recordMode);
+            }
             timer.postDelayed(this, 450);
         }
     };
@@ -75,6 +86,10 @@ public class Main extends Activity {
         pin.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
         pin.setFilters(new InputFilter[]{new InputFilter.LengthFilter(6)});
         add(pin,4);
+        archive = new CheckBox(this);
+        archive.setText("持续记录到电脑 · 本轮最多 24 小时");
+        archive.setSaveEnabled(false);
+        add(archive,8);
         cloud = new CheckBox(this);
         cloud.setText("开启 DeepSeek 云端转写与唤醒问答");
         cloud.setSaveEnabled(false);
@@ -87,14 +102,25 @@ public class Main extends Activity {
         start.setOnClickListener(v -> {
             if (Mic.active) { stopService(new Intent(this, Mic.class)); return; }
             if (pin.length()!=6) { pin.setError("需要六位配对码"); return; }
-            if (cloud.isChecked()) {
+            if (archive.isChecked() || cloud.isChecked()) {
+                String storage = archive.isChecked()
+                    ? "本轮最长 24 小时。电脑会加密保存有声片段，按小时归档，不自动删除。断开即停，手机不存录音。"
+                    : "本轮最多 10 分钟，不保存录音。";
+                String remote = cloud.isChecked()
+                    ? "所有检测到的有声片段（含背景声）会发往 DeepSeek 官方 API，按量计费。"
+                        + (archive.isChecked() ? "转写也会加密保存。额度用完后继续录音，停止转写和唤醒。" : "")
+                    : "本轮仅局域网传输，无语音问答。";
                 new AlertDialog.Builder(this).setTitle("仅在获得同意后录音")
-                    .setMessage("本次有声片段会发给 DeepSeek 官方 API，可能含背景声音。确认环境合适，且在场者都同意吗？每次最多 10 分钟，随时可停止。")
+                    .setMessage(storage + "\n\n" + remote + "\n\n确认环境合适且在场者都同意？可随时停止。")
                     .setNegativeButton("取消",null).setPositiveButton("同意并开始",(d,w)->permit()).show();
             } else permit();
         });
         add(start,16);
-        line("通知栏可停止 · 每轮最多 10 分钟 · 不保存原始录音",13,8);
+        line("默认短测 10 分钟，不留录音。持续记录要求电脑保持在线。通知栏可停止。",13,8);
+        Button info = new Button(this);
+        info.setText("手机信息与权限  ›  本机记忆");
+        info.setOnClickListener(v -> startActivity(new Intent(this, Info.class)));
+        add(info,14);
         line("本轮日志",19,22).setTypeface(Typeface.DEFAULT_BOLD);
         log = line("",15,10);
         log.setBackground(card("#FFFFFF"));
@@ -119,9 +145,21 @@ public class Main extends Activity {
         begin();
     }
     private void begin() {
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        NotificationChannel channel = nm.getNotificationChannel("mic");
+        if (!nm.areNotificationsEnabled() ||
+            (channel != null && channel.getImportance() == NotificationManager.IMPORTANCE_NONE)) {
+            Toast.makeText(this, "请到手机信息与权限页开启收音通知，方便随时停止", Toast.LENGTH_LONG).show();
+            return;
+        }
         Intent i=new Intent(this,Mic.class).putExtra("pin",pin.getText().toString())
-            .putExtra("cloud",cloud.isChecked());
-        startForegroundService(i);
+            .putExtra("cloud",cloud.isChecked()).putExtra("archive",archive.isChecked());
+        cloud.setChecked(false);
+        archive.setChecked(false);
+        try { startForegroundService(i); }
+        catch (IllegalStateException | SecurityException e) {
+            Toast.makeText(this, "启动失败，请在前台确认权限后重试", Toast.LENGTH_LONG).show();
+        }
     }
     @Override protected void onResume(){ super.onResume(); timer.post(refresh); }
     @Override protected void onPause(){ timer.removeCallbacks(refresh); super.onPause(); }
