@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>80 号个人 AI 秘书 · 离线练习</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#eff3f0;color:#15382f;font:16px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+main{width:min(1060px,92%);margin:4vh auto}
+header,li,footer{display:flex;gap:14px;align-items:center;justify-content:space-between}
+header{padding-bottom:18px;border-bottom:1px solid #ccd9d4}
+p,small{color:#48655c}
+mark{background:#d7f1de;color:#125e45;border-radius:18px;padding:4px 14px;font-size:14px}
+h1{font-size:clamp(26px,4vw,38px);margin:26px 0 0}
+p{margin:4px 0 20px}
+section{display:grid;grid-template-columns:1.05fr 1fr;gap:20px;align-items:start}
+article{padding:24px;border:1px solid #d9e2db;border-radius:16px;background:white}
+h2{font-size:19px;margin:0 0 16px}
+label{display:block;font-weight:600;font-size:14px;margin:14px 0 5px}
+button,textarea,select{font:inherit;max-width:100%;border:1px solid #b9ccc1;border-radius:9px;padding:9px 11px;color:inherit;background:white}
+textarea,select{width:100%;display:block}
+button{cursor:pointer;font-size:14px}
+button:hover{background:#e6f6ef}
+#run{background:#12614e;color:white;border:0;padding:12px 18px;font-weight:600;width:100%}
+#run:hover{background:#084637}
+nav{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
+output{display:block;white-space:pre-wrap;overflow-wrap:anywhere;padding:16px;margin-top:16px;background:#eef6ef;border-radius:9px}
+ol{list-style:none;padding:0;margin:0}
+li{font-size:14px;padding:8px 0;border-bottom:1px solid #edf1ee}
+b{white-space:nowrap;font-variant-numeric:tabular-nums}
+footer{margin-top:20px;flex-wrap:wrap}
+@media(max-width:780px){section{grid-template-columns:1fr}article{padding:16px}header{font-size:14px}li{font-size:13px}}
+</style>
+<main>
+<header><strong>XinMatrix　/　80 号个人 AI 秘书</strong><mark>离线演练</mark></header>
+<h1>模拟一次手机委托</h1>
+<p>先核算预算，再为耳机写一份询价草稿。页面只在内存中处理文字。</p>
+<section>
+<article>
+<h2>01　手机输入</h2>
+<label for="kind">消息类型</label>
+<select id="kind">
+<option value="task">明确任务</option>
+<option value="transcript">语音转写模拟</option>
+<option value="note">普通笔记</option>
+</select>
+<label for="message">消息内容</label>
+<textarea rows="3" maxlength="500" id="message" autocomplete="off">计算预算</textarea>
+<nav aria-label="填入示例">
+<button>核对清单</button><button>计算预算</button><button>起草询价</button><button>发送询价</button>
+</nav>
+<button id="run">提交模拟任务</button>
+<output id="result" aria-live="polite">等待任务。语音转写请在开头加“小智小智，”</output>
+</article>
+<article>
+<h2>02　物料快照（元）</h2>
+<ol id="items"></ol>
+<footer><strong>目标预算</strong><b>¥100.00</b></footer>
+</article>
+</section>
+<footer><small>只支持预设短句。没有连接模型、手机或商家。</small><button id="reset">重置练习</button></footer>
+</main>
+<script src="src/secretary.js"></script>
+<script src="src/practice.js"></script>
+</html>
