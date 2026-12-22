@@ -29,7 +29,7 @@
 }
 ~~~
 
-实现 [MCP 2025-06-18](https://modelcontextprotocol.io/specification/2025-06-18/server/tools) 的最小工具子集。三个工具均无参数，分别为 list_parts、check_budget、preview_inquiry。试问“核对十项物料，告诉我超出一百元多少，再起草耳机询价，别发”。检查实际工具记录、金额和草稿。当前没有挂接外部模型。
+实现 [MCP 2025-06-18](https://modelcontextprotocol.io/specification/2025-06-18/server/tools) 的最小工具子集。三个工具均无参数，分别为 list_parts、check_budget、preview_inquiry。试问“核对十项物料，告诉我超出一百元多少，再起草耳机询价，别发”。检查实际工具记录、金额和草稿。直接运行本仓库时不调用模型。使用外部客户端时，客户端可能把工具结果发给模型。
 
 **让模型操作界面。** [DeepSeek 官方 Computer Use 指南](https://api-docs.deepseek.com/zh-cn/guides/computer_use/)介绍两条独立路径。可以在 DeepSeek Harness 内使用内置插件，也可以让其他客户端通过 `dsh --profile cua-mcp` 调用桌面能力。使用逐次询问模式 `DSH_CUA_CONSENT=elicit`，不自动同意所有应用。该能力未写入默认配置。
 
@@ -43,6 +43,24 @@
 
 ## 进度
 
-已验证本机 Node.js 与 Python 演练及 stdio 子进程调用。练习页有独立的脚本测试。真实浏览器点击、DSH 插件、Hermes、语音识别与合成、手机与硬件均待联调。
+已验证本机 Node.js 与 Python 演练及 stdio 子进程调用。练习页有独立的脚本测试。真实浏览器点击、Hermes、语音识别与合成、手机与硬件均待联调。
+
+### 2026-12-22 · Windows 实测
+
+- 使用 DSH 0.3.0-rc.4 的 headless 模式，官方 deepseek-flash 依次调用 check_budget 和 preview_inquiry。工具记录确认各返回一次。总计 103.28 元，超出 3.28 元，询价保留草稿。单次运行约 28 秒，包含启动时间，不能代表实时语音延迟。
+- 另行通过 cua-mcp 查询 Windows 能力，用 findApps 找到目标应用。该步骤由本地测试程序调用，未将桌面交给模型。默认 workspace-write 在本次环境遇到 Windows ACL 错误。使用 DSH_PERMISSION_MODE=read-only 和 DSH_CUA_CONSENT=elicit 后完成查询，宿主仍报告文件沙箱仅部分生效。未打开窗口、截屏或模拟输入。
+
+### 可选的官方模型演练
+
+[DSH 配置示例](../examples/dsh-secretary.yml) 适配上述版本。在隔离的 DSH_HOME 中运行，先确认命令行能找到 dsh 和 node。使用官方凭据服务或仅为该进程提供 DEEPSEEK_API_KEY。不要将密钥写入源码、配置示例或命令历史。Windows 也可用桌面版附带的 dsh.cmd 完整路径。
+
+从仓库根目录执行。第一条仅检查配置，第二条会将任务和公开工具结果发送至 DeepSeek 官方模型并产生 API 费用。
+
+~~~sh
+dsh --profile headless --patch examples/dsh-secretary.yml --dump-config
+dsh --profile headless --patch examples/dsh-secretary.yml "只调用 check_budget 和 preview_inquiry 各一次，汇报预算和草稿，不发送。"
+~~~
+
+示例通过 node mcp.js 直接启动工具。实测另加本地调用计数器，仅记录时间、工具名和返回状态。新版 DSH 使用官方 Messages 路径 https://api.deepseek.com/anthropic 。工具限制仅适用于这次单独运行，不会更改桌面版其他会话。
 
 优先用程序接口办事，只有界面可用时再单独评估桌面操作。第一轮对同一任务只使用一个规划框架，分别评估 Hermes 或 DSH。删除、覆盖、付款、发信和发布不在演练工具中。

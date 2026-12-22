@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>80 号 · 手机联调</title>
+<style>
+*{box-sizing:border-box}body{background:#eff3f0;color:#15382f;font:16px/1.6 system-ui,"Microsoft YaHei",sans-serif;margin:0}
+main{width:min(1060px,94%);margin:4vh auto}header,footer,.stats{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header{padding-bottom:16px;border-bottom:1px solid #cbd9d2}#status{background:#d7f1de;border-radius:20px;padding:4px 14px}
+h1{font-size:32px;margin:24px 0 4px}h2{font-size:18px;margin:0 0 10px}section{display:grid;grid-template-columns:340px 1fr;gap:18px;margin:24px 0}
+article{background:white;padding:24px;border:1px solid #d4e1db;border-radius:18px;min-width:0}
+article:first-child{text-align:center}img{width:214px;display:block;margin:auto}
+p,small{color:#48655c;margin:4px 0 14px}small{display:block;font-size:14px}code{display:block;font:700 34px/1.5 monospace;letter-spacing:6px}
+.stats>div{background:#edf6f1;padding:15px;border-radius:12px;flex:1}b{font-size:23px;display:block}
+meter{width:100%;height:24px;margin:12px 0 18px;accent-color:#147457}
+#events{white-space:pre-wrap;font:15px/2.1 monospace;overflow:auto;max-height:315px}
+button{border:1px solid #c2d1ca;color:#853326;background:white;border-radius:10px;padding:10px 16px;cursor:pointer}
+a{overflow-wrap:anywhere;color:#12614e;font-size:13px}footer{flex-wrap:wrap}
+@media(max-width:760px){section{grid-template-columns:1fr}.stats{flex-wrap:wrap}article{padding:15px}}
+</style><main>
+<header><strong>XinMatrix　/　80 号个人 AI 秘书</strong><span id="status">连接中</span></header>
+<h1>手机收音测试</h1>
+<p>用手机模拟耳麦和随身终端。先看连接和分段，再决定是否开启云端转写。</p>
+<section><article>
+<h2>01　同一 Wi-Fi 下扫码下载</h2>
+<img src="/qr.svg" alt="请使用下方局域网地址">
+<a href="@URL@">@URL@</a>
+<small>仅在可信家庭局域网内使用<br>安装包下载地址 1 小时内有效</small>
+<h2>02　在手机上输入配对码</h2>
+<code>@PIN@</code><small>配对后点「连接电脑并开始」</small>
+</article><article>
+<h2>电脑收到的声音</h2>
+<div class="stats"><div>收音时长<b id="secs">0 s</b></div><div>帧数<b id="frames">0</b></div>
+<div>分段<b id="segments">0</b></div><div>缺帧<b id="lost">0</b></div></div>
+<meter id="level" min="-96" max="0" value="-96"></meter>
+<h2>本机事件日志</h2><div id="events" aria-live="polite"></div>
+</article></section>
+<footer><small>不保存原始录音和转写正文。测试服务将在启动两小时后退出。</small><button id="stop">停止电脑服务</button></footer>
+</main><script>
+const el=id=>document.getElementById(id);
+async function poll(){
+ try {
+ const r=await fetch('/state',{cache:'no-store'});
+ const s=await r.json();
+ el('status').textContent=s.busy?'正在收音':'等待手机连接';
+ for(const k of ['frames','segments','lost'])el(k).textContent=s[k]||0;
+ el('secs').textContent=((s.frames||0)/10).toFixed(1)+' s';
+ el('level').value=s.db??-96;
+ el('events').textContent=s.events.join('\n');
+ }catch{el('status').textContent='服务未连接';}
+}
+el('stop').onclick=async()=>{if(confirm('结束本次手机测试并关闭电脑服务？')) await fetch('/stop',{method:'POST',headers:{'X-Stop':'yes'}})};
+poll();setInterval(poll,1000);
+</script></html>
