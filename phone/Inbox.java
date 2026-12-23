@@ -34,7 +34,7 @@ public class Inbox extends LocalPage {
     }
 
     static String status(Context c) {
-        if (android.os.Build.VERSION.SDK_INT<27) return "通知收件箱需要 Android 8.1 或更高版本";
+        if (android.os.Build.VERSION.SDK_INT<27) return "其他应用的通知需要 Android 8.1 或更高版本";
         if (!authorized(c)) return "系统通知访问未授权 · 不读取";
         int count=sources(c).size();
         return count==0?"未选择应用 · 不读取":"仅接收已选 "+count+" 个应用的新通知";
@@ -76,7 +76,7 @@ public class Inbox extends LocalPage {
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        label(column,"通知收件箱",26);
+        label(column,"其他应用的通知",26);
         label(column,"系统授权范围覆盖多款应用。秘书仅查看你另外勾选的应用新通知。通知可能含私人消息，请谨慎选择。",15);
         LinearLayout box=card("仅在本机暂存","最近 20 条标题与摘要。通知被移除、连接断开或进程退出后可能消失。不会自动保存、发送到电脑或交给模型。");
         state=label(box,"",15);
@@ -90,7 +90,7 @@ public class Inbox extends LocalPage {
             cache.clear();
             render();
         });
-        button(column,"查看当前通知",v -> render());
+        button(column,"查看这次收到的通知",v -> showCurrent());
         fixed=column.getChildCount();
     }
 
@@ -108,7 +108,7 @@ public class Inbox extends LocalPage {
         boolean[] checked=new boolean[apps.length];
         for (int i=0;i<apps.length;i++) {
             checked[i]=selected.contains(apps[i]);
-            names[i]=labels.get(apps[i])+"\n"+apps[i];
+            names[i]=labels.get(apps[i]);
         }
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("仅查看勾选应用的新通知")
             .setMultiChoiceItems(names,checked,(d,index,on) -> checked[index]=on)
@@ -134,6 +134,10 @@ public class Inbox extends LocalPage {
         state.setText(status(this));
         column.removeViews(fixed,column.getChildCount()-fixed);
         if (!authorized(this)) cache.clear();
+    }
+
+    private void showCurrent() {
+        render();
         Set<String> allow=sources(this);
         ArrayList<Entry> rows=new ArrayList<>(cache.values());
         Collections.reverse(rows);
@@ -143,7 +147,7 @@ public class Inbox extends LocalPage {
             String stamp=DateFormat.getDateTimeInstance().format(new Date(entry.posted));
             LinearLayout box=card(entry.app,stamp);
             label(box,entry.text,15);
-            button(box,"核对并存入个人记忆",v -> {
+            button(box,"记下来",v -> {
                 if (authorized(this) && sources(this).contains(entry.app) && cache.containsValue(entry))
                     startActivity(new Intent(this,Notes.class).putExtra("draft",entry.text)
                         .putExtra("source","notification"));

@@ -7,11 +7,41 @@ import java.security.cert.CertificateFactory;
 import javax.net.ssl.*;
 
 final class Peer {
-    static String host(android.content.Context context) {
-        try (BufferedReader br = new BufferedReader(new InputStreamReader(context.getAssets().open("host")))) {
-            return br.readLine();
-        } catch (IOException e) { return "地址不可用"; }
+    private static final String ALIAS="secretary.phone.v1";
+
+    private static synchronized KeyStore.PrivateKeyEntry identity() throws Exception {
+        KeyStore store=KeyStore.getInstance("AndroidKeyStore");
+        store.load(null);
+        if (!store.containsAlias(ALIAS)) {
+            java.security.KeyPairGenerator gen=java.security.KeyPairGenerator.getInstance("EC","AndroidKeyStore");
+            gen.initialize(new android.security.keystore.KeyGenParameterSpec.Builder(ALIAS,
+                android.security.keystore.KeyProperties.PURPOSE_SIGN)
+                .setAlgorithmParameterSpec(new java.security.spec.ECGenParameterSpec("secp256r1"))
+                .setDigests(android.security.keystore.KeyProperties.DIGEST_SHA256).build());
+            gen.generateKeyPair();
+        }
+        return (KeyStore.PrivateKeyEntry)store.getEntry(ALIAS,null);
     }
+
+    static String authenticate(BufferedReader reader,OutputStream out,String mode) throws Exception {
+        java.nio.charset.Charset ascii=java.nio.charset.StandardCharsets.US_ASCII;
+        out.write(("device/1 "+mode+"\n").getBytes(ascii));
+        out.flush();
+        String challenge=reader.readLine();
+        if (challenge==null || !challenge.matches("secretary-device-v1 "+
+                java.util.regex.Pattern.quote(mode)+" [a-f0-9]{64}"))
+            return "WAIT".equals(challenge) ? "WAIT" : "FAIL";
+        KeyStore.PrivateKeyEntry entry=identity();
+        java.security.Signature signature=java.security.Signature.getInstance("SHA256withECDSA");
+        signature.initSign(entry.getPrivateKey());
+        signature.update(challenge.getBytes(ascii));
+        java.util.Base64.Encoder b64=java.util.Base64.getEncoder();
+        out.write((b64.encodeToString(entry.getCertificate().getPublicKey().getEncoded())+" "+
+            b64.encodeToString(signature.sign())+"\n").getBytes(ascii));
+        out.flush();
+        return reader.readLine();
+    }
+
     static SSLSocket connect(android.content.Context context, java.util.function.Consumer<Socket> track) throws Exception {
         String host;
         try(BufferedReader br=new BufferedReader(new InputStreamReader(context.getAssets().open("host")))){

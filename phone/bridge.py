@@ -18,6 +18,7 @@ from pathlib import Path
 
 import aiohttp
 import skills80
+from trusted_phone import TrustedPhone
 from aiohttp import web
 from conversation import ADDRESS, Conversation, Decision, SYSTEM, SYLLABLES, wake_prompt
 from wake import Model, Receipts
@@ -142,7 +143,8 @@ async def deepseek(client, key, pcm, emit, prior=None, usage=None, prepare=None,
 
 
 class Lab:
-    def __init__(self, root, key=None, archive=None, meter=None, memory=None):
+    def __init__(self, root, key=None, archive=None, meter=None, memory=None, personal=False):
+        self.phone = TrustedPhone(root) if personal else None
         self.memory = memory
         self.desk = skills80.Desk(root, memory)
         self.operations = collections.Counter()
@@ -316,7 +318,20 @@ class Lab:
             if not auth:
                 return  # Startup TLS probe, no credentials or session.
             pin, _, mode = auth.strip().partition(b" ")
-            if mode in (b"memory/1", b"check/1", b"text/1", b"confirm/1") and hmac.compare_digest(pin, self.pin.encode()):
+            if self.phone:
+                allowed = pin == b"device/1" and await self.phone.verify(mode, reader, writer)
+            else:
+                allowed = hmac.compare_digest(pin, self.pin.encode())
+            if not allowed:
+                self.failures.append(time.monotonic())
+                writer.write(b"FAIL\n")
+                await writer.drain()
+                return
+            if self.phone and mode == b"status/1":
+                writer.write((json.dumps({"wake": ADDRESS}) + "\n").encode())
+                await writer.drain()
+                return
+            if mode in (b"memory/1", b"check/1", b"text/1", b"confirm/1"):
                 if mode in (b"text/1", b"confirm/1"):
                     await self.text_session(reader, writer, mode)
                 elif mode == b"memory/1":
@@ -337,7 +352,7 @@ class Lab:
             barge = mode in (b"cloud-barge", b"record-cloud-barge")
             if barge:
                 mode = mode.removesuffix(b"-barge")
-            if not hmac.compare_digest(pin, self.pin.encode()) or mode not in [b"local", b"cloud", b"record", b"record-cloud"]:
+            if mode not in [b"local", b"cloud", b"record", b"record-cloud"]:
                 self.failures.append(time.monotonic())
                 writer.write(b"FAIL\n")
                 return
@@ -666,7 +681,9 @@ class Lab:
         headers = {"Cache-Control": "no-store", "X-Frame-Options": "DENY",
                    "Content-Security-Policy": "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"}
         if request.path == "/state":
-            return web.json_response({"busy": self.busy, "events": list(self.events), "wake_word": ADDRESS,
+            return web.json_response({"personal": bool(self.phone),
+                                      "linked": bool(self.phone and self.phone.file.exists()),
+                                      "busy": self.busy, "events": list(self.events), "wake_word": ADDRESS,
                                       "audio_ready": bool(self.model), "audio_enabled": self.use_audio,
                                       "phonetic": bool(SYLLABLES),
                                       "archive": bool(self.archive), "memory": bool(self.memory),
@@ -681,6 +698,14 @@ class Lab:
             self.use_audio = request.headers["X-Wake"] == "audio"
             self.note("下轮唤醒 · " + ("声音优先" if self.use_audio else "仅转写"))
             return web.Response(text="OK")
+        if (self.phone and request.path == "/forget-phone" and request.method == "POST"
+                and request.headers.get("X-Forget") == "yes"):
+            if self.busy or self.text_busy or self.sync_busy:
+                raise web.HTTPConflict()
+            self.phone.forget()
+            self.desk.pending.clear()
+            self.note("已解除手机关联")
+            return web.Response(text="OK")
         if request.path == "/stop" and request.method == "POST" and request.headers.get("X-Stop") == "yes":
             self.stop.set()
             return web.Response(text="OK")
@@ -689,7 +714,7 @@ class Lab:
         if request.path != "/":
             raise web.HTTPNotFound()
         page = Path(__file__).with_name("monitor.html").read_text(encoding="utf-8")
-        return web.Response(text=page.replace("@PIN@", self.pin).replace("@URL@", self.url),
+        return web.Response(text=page.replace("@PIN@", "" if self.phone else self.pin).replace("@URL@", self.url),
                             headers=headers, content_type="text/html")
 
     @property
@@ -716,6 +741,7 @@ class Lab:
                     app = web.Application(client_max_size=2048)
                     app.router.add_get("/{path:.*}", handler)
                     if port == 18445:
+                        app.router.add_post("/forget-phone", handler)
                         app.router.add_post("/stop", handler)
                         app.router.add_post("/wake-mode", handler)
                     runner = web.AppRunner(app, access_log=None)
@@ -748,6 +774,7 @@ def main(meter=None):
     parser.add_argument("--wake-model", type=Path)
     parser.add_argument("--archive-dir", type=Path)
     parser.add_argument("--memory-dir", type=Path)
+    parser.add_argument("--personal", action="store_true", help="Automatically trust the first phone on this private network")
     args = parser.parse_args()
     key = args.key_file.read_text(encoding="utf-8-sig").strip() if args.key_file else None
     if key and not re.fullmatch(r"sk-[a-zA-Z0-9_-]{20,128}", key):
@@ -758,7 +785,7 @@ def main(meter=None):
         archive = Archive(args.archive_dir)
     from memory_store import MemoryStore
     memory = MemoryStore(args.memory_dir) if args.memory_dir else None
-    lab = Lab(args.work, key, archive, meter, memory)
+    lab = Lab(args.work, key, archive, meter, memory, personal=args.personal)
     if args.wake_model:
         try:
             lab.model = Model(args.wake_model)

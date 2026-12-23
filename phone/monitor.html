@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>80 号 · 手机联调</title>
+<title>80 号秘书</title>
 <style>
 *{box-sizing:border-box}body{background:#eff3f0;color:#15382f;font:16px/1.6 system-ui,"Microsoft YaHei",sans-serif;margin:0}
 main{width:min(1060px,94%);margin:4vh auto}header,footer,.stats{display:flex;align-items:center;justify-content:space-between;gap:10px}
@@ -16,26 +16,32 @@ meter{width:100%;height:24px;margin:12px 0 18px;accent-color:#147457}
 button{border:1px solid #c2d1ca;color:#853326;background:white;border-radius:10px;padding:10px 16px;cursor:pointer}
 a{overflow-wrap:anywhere;color:#12614e;font-size:13px}footer{flex-wrap:wrap}
 @media(max-width:760px){section{grid-template-columns:1fr}.stats{flex-wrap:wrap}article{padding:15px}}
+body{background:#0d0e13;color:#f4f4fa;color-scheme:dark}
+header,article,button{border-color:#30313b}article{background:#1b1d25}
+.stats>div,button{background:#272934;color:#eeeaff}
+#status{background:#19392f;color:#99e4c9}
+p,small{color:#b6bac9}summary,a{color:#c4b6ff}
+summary{cursor:pointer;margin:22px 0}img{background:white;padding:12px;border-radius:14px;margin-bottom:12px}
 </style><main>
-<header><strong>XinMatrix　/　80 号个人 AI 秘书</strong><span id="status">连接中</span></header>
-<h1>个人秘书 · 电脑端</h1>
-<p><strong id="address"></strong>听完两声提示音再提问。仅测音量可在手机选择「其他方式」。</p>
+<header><strong>80 号秘书</strong><span id="status">连接中</span></header>
+<h1>我的电脑</h1>
+<p><strong id="address"></strong>听到两声提示音后，就可以说话了。</p>
 <section><article>
-<h2>01　同一 Wi-Fi 下扫码下载</h2>
+<h2>手机扫码安装</h2>
 <img src="/qr.svg" alt="请使用下方局域网地址">
 <a href="@URL@">@URL@</a>
-<small>仅在可信家庭局域网内使用<br>安装包下载地址 1 小时内有效</small>
-<h2>02　在手机上输入配对码</h2>
-<code>@PIN@</code><small>确认在场者同意后，点「同意并开始」</small>
+<small>请连接同一个私人 Wi-Fi<br>安装包下载地址 1 小时内有效</small>
+<div id="legacy" hidden>手机配对码<code>@PIN@</code></div>
+<p id="phone"></p><button id="forget" hidden>更换手机</button>
 </article><article>
-<h2>个人记忆</h2><p id="memory"></p><h2>秘书处理次数</h2><p id="ops"></p><h2>本次服务用量</h2><p id="totals"></p><h2>电脑收到的声音</h2>
+<h2>本次用量</h2><p id="totals"></p><p id="wakeInfo"></p><button id="wakeMode" hidden>切换唤醒方式</button>
+<details><summary>运行详情</summary>
 <div class="stats"><div>收音时长<b id="secs">0 s</b></div><div>帧数<b id="frames">0</b></div>
 <div>分段<b id="segments">0</b></div><div>缺帧<b id="lost">0</b></div></div>
 <meter id="level" min="-96" max="0" value="-96"></meter>
 <small>最大收帧间隔 <span id="gap_ms">0</span> ms　·　已下发回答 <span id="replies">0</span> 次<br>间隔包含网络延迟，锁屏时间需另行核对。</small>
-<p id="wakeInfo"></p><button id="wakeMode" hidden>切换唤醒方式</button>
-<h2>本机事件日志</h2><div id="events" aria-live="polite"></div>
-</article></section>
+<h2>最近动态</h2><div id="events" aria-live="polite"></div>
+</details></article></section>
 <footer><small id="policy">正在核对电脑记录状态</small><button id="stop">停止电脑服务</button></footer>
 </main><script>
 const el=id=>document.getElementById(id);
@@ -43,22 +49,19 @@ async function poll(){
  try {
  const r=await fetch('/state',{cache:'no-store'});
  const s=await r.json();
- el('status').textContent=!s.busy?'等待手机连接':s.chat_busy?'处理语音中':s.chat_active?'连续对话 · '+s.chat_left+' 秒':s.chat_active===false?'收音中 · 等待唤醒':'正在收音';
- el('policy').textContent=(s.archive?'常驻服务 · 0.8 默认加密归档 · 本轮已存 '+(s.saved||0)+' 段':'短测不保存录音 · 两小时后退出')+
- ' · 本轮已转写 '+((s.asr_ms||0)/1000).toFixed(1)+' 秒';
+ el('status').textContent=s.busy?(s.chat_busy?'正在思考':s.chat_active?'对话中':'聆听中'):s.linked?'已就绪':'等待手机';
+ el('legacy').hidden=!!s.personal;
+ el('phone').textContent=!s.personal?'':s.linked?'已认出你的手机，下次会自动连接。':'打开手机上的秘书，首次连接会自动记住这台手机。';
+ el('forget').hidden=!s.linked||s.busy;
+ el('policy').textContent=(s.archive?'录音加密保存 · 本轮已存 '+(s.saved||0)+' 段':'短测不保存录音 · 两小时后退出')+
+ ' · 已识别语音 '+((s.asr_ms||0)/1000).toFixed(1)+' 秒';
  for(const k of ['frames','segments','lost','gap_ms','replies'])el(k).textContent=s[k]||0;
  el('address').textContent=s.wake_word?'唤醒词「'+s.wake_word+'」　':'';
- const n=s.sync||{};
- el('memory').textContent=s.memory&&!s.startup?.memory?'启动自检异常，请检查记忆目录':s.memory?'加密接收已开启 · 本次新增 '+(n.SAVED||0)+' 条，更新 '+(n.UPDATED||0)+' 条，重复 '+(n.EXISTS||0)+' 次。正文仅可在电脑本地检索。':'未开启记忆接收';
  const u=s.totals||{};
  el('totals').textContent='转写 '+((u.asr_ms||0)/1000).toFixed(1)+' 秒 · 模型 '+(u.requests||0)+' 次 · 输入 '+(u.input||0)+
  ' Token（缓存命中 '+(u.cached||0)+'）· 输出 '+(u.output||0)+' Token'+(u.missing_usage?' · 缺少用量 '+u.missing_usage+' 次':'');
- const ops=s.operations||{};
- el('ops').textContent='记忆提取 '+(ops.remember||0)+' · 检索 '+(ops.recall||0)+' · 提醒 '+(ops.remind||0)+
- ' · 电脑工具 '+((ops.calculate||0)+(ops.storage||0))+' · 草稿预览 '+(ops.draft||0)+'。手机保存与提醒以手机回执为准。';
  const audio=s.audio_ready&&s.audio_enabled;
- el('wakeInfo').textContent=(audio?'本地声音优先 + ':'转写唤醒 · ')+(s.phonetic?'完整读音':'逐字识别')+
- '　唤醒 '+(s.wakes||0)+' 次 · 手机双响完成 '+(s.chimes||0)+' 次 · 静音或未完成 '+(s.chime_errors||0)+' 次';
+ el('wakeInfo').textContent='叫醒秘书 '+(s.wakes||0)+' 次，回答 '+(s.replies||0)+' 次';
  const toggle=el('wakeMode');
  toggle.hidden=!s.audio_ready||s.busy;
  toggle.textContent=audio?'下轮仅用转写对照':'恢复本地声音优先';
@@ -68,6 +71,12 @@ async function poll(){
  el('events').textContent=s.events.join('\n');
  }catch{el('status').textContent='服务未连接';}
 }
-el('stop').onclick=async()=>{if(confirm('结束本次手机测试并关闭电脑服务？')) await fetch('/stop',{method:'POST',headers:{'X-Stop':'yes'}})};
+el('forget').onclick=async()=>{
+ if(!confirm('请先关闭旧手机上的秘书。下一台连接的手机将被记住，确定更换？'))return;
+ const result=await fetch('/forget-phone',{method:'POST',headers:{'X-Forget':'yes'}});
+ if(!result.ok)alert('请先停止聆听，稍后再试。');
+ await poll();
+};
+el('stop').onclick=async()=>{if(confirm('关闭电脑服务？')) await fetch('/stop',{method:'POST',headers:{'X-Stop':'yes'}})};
 poll();setInterval(poll,1000);
 </script></html>

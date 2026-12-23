@@ -11,116 +11,262 @@ import android.view.*;
 import android.widget.*;
 
 public class Main extends LocalPage {
-    private TextView state, meter, log;
-    private Button start, interrupt, leave, other;
-    private TextView session, route;
-    private LinearLayout setup;
-    private EditText pin;
-    private CheckBox auto;
-    private Button desk;
-    private String pendingMode;
-    private Boolean recording;
-    private boolean checked, checkFailed;
-    private static void update(TextView view, String text) {
-        if (!TextUtils.equals(view.getText(), text)) view.setText(text);
+    private VoiceLight light;
+    private TextView status, greeting, hint, response, listen;
+    private EditText input;
+    private ImageButton send;
+    private LinearLayout actions;
+    private Button interrupt,leave;
+    private boolean connected, checking, checked;
+    private long nextCheck;
+    private String pendingMode, wake="马斯克", issue="";
+    private org.json.JSONObject shown;
+    private SharedPreferences choices;
+
+    private void spacer(float weight) {
+        column.addView(new Space(this),new LinearLayout.LayoutParams(-1,0,weight));
     }
-    private final Handler timer = new Handler(Looper.getMainLooper());
-    private final Runnable refresh = new Runnable() {
-        public void run() {
-            update(state, Mic.active ? Mic.state : checkFailed ? "自检未完成" : checked ? "准备就绪" : "启动自检中");
-            update(route, Mic.capturing ? "麦克风开启   /   " + (Mic.cloudMode?"云端转写":"不上云")
-                + (Mic.recordMode?"   /   电脑归档":"   /   不归档")
-                : Mic.active ? "连接中   /   等待开麦" : "麦克风关闭 · 未收音 · 未归档");
-            update(meter, Mic.metrics);
-            update(log, Mic.history());
-            boolean active = Mic.active;
-            update(desk,Assistant.draft!=null && SystemClock.elapsedRealtime()<Assistant.expiry ?
-                "任务中心  ·  草稿待确认   ›" : "任务中心  ·  文字委托与提醒   ›");
-            interrupt.setVisibility(active && Mic.speaking && Mic.bargeMode ? View.VISIBLE : View.GONE);
-            leave.setVisibility(active && Mic.cloudMode && (Mic.inChat || Mic.speaking || Mic.thinking)
-                ? View.VISIBLE : View.GONE);
-            session.setVisibility(active && Mic.cloudMode ? View.VISIBLE : View.GONE);
-            update(session, Mic.conversation);
-            if (recording == null || recording != active) {
-                recording = active;
-                for (View view : new View[]{setup,other})
-                    view.setVisibility(active ? View.GONE : View.VISIBLE);
-                start.setText(active ? "停止收音" : "同意并开始");
-                tint(start, active ? "#A2372B" : GREEN, "#FFFFFF");
-            }
-            timer.postDelayed(this, 450);
-        }
-    };
+
+    private TextView center(String text,int size) {
+        TextView t=label(column,text,size);
+        t.setGravity(Gravity.CENTER);
+        return t;
+    }
+
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
-        boolean large = getResources().getConfiguration().fontScale > 1.2f;
-        label(column, large ? "80 号秘书    /    0.8" : "XINMATRIX    /    80 号秘书    ·    0.8",14);
-        LinearLayout hero = card("","");
-        hero.setBackground(surface("#103E35",20));
-        state = label(hero,"正在启动",26);
-        state.setTextColor(Color.WHITE);
-        route = label(hero,"",14);
-        route.setTextColor(Color.parseColor("#CDF0D9"));
-        session = label(hero,"",17);
-        session.setTextColor(Color.parseColor("#FFE3A4"));
-        Button checks = button(hero,"正在自检  ·  16 项",v -> open(Health.class));
-        tint(checks,"#245547","#FFFFFF");
-        Preflight.run(this,null,r -> {
-            checked=true;
-            checkFailed=!r.completed;
-            checks.setText("自检  /  "+r.summary+"   ›");
+        choices=getSharedPreferences("choices",MODE_PRIVATE);
+        column.setFocusableInTouchMode(true);
+        status=center("正在连接",13);
+        status.setMinHeight(dp(40));
+        status.setOnClickListener(v -> check());
+        spacer(.7f);
+        light=new VoiceLight(this);
+        int height=getResources().getConfiguration().screenHeightDp;
+        column.addView(light,-1,dp(Math.min(300,Math.max(174,height*36/100))));
+        light.setOnClickListener(v -> toggle());
+        light.setOnLongClickListener(v -> options());
+        greeting=center("",29);
+        hint=center("",14);
+        response=center("",18);
+        response.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        response.setSaveEnabled(false);
+        response.setOnClickListener(v -> {
+            org.json.JSONObject item=Assistant.selected;
+            if (item!=null && Assistant.unlocked(this) && SystemClock.elapsedRealtime()<Assistant.until) {
+                startActivity(new Intent(this,Notes.class).putExtra("focus",item.optString("id")));
+            } else if (Assistant.draft==null) Assistant.clear();
         });
-        LinearLayout nav = new LinearLayout(this);
-        nav.setPadding(0,dp(6),0,0);
-        column.addView(nav,-1,-2);
-        Class<?>[] targets={Notes.class,Info.class,Sync.class};
-        String[] names={"个人记忆","信息权限","同步记录"};
-        for (int i=0;i<3;i++) {
-            Class<?> target=targets[i];
-            Button entry=button(nav,names[i],v -> open(target));
-            entry.setContentDescription(i==1?"手机信息与权限":names[i]);
-            tint(entry,"#FFFFFF",INK);
-            entry.setMinHeight(dp(60));
-            entry.setPadding(dp(2),dp(8),dp(2),dp(8));
-            if (large) entry.setTextSize(14);
-            if (getResources().getConfiguration().fontScale > 1.65f ||
-                getResources().getConfiguration().screenWidthDp < 350)
-                entry.setText(names[i].substring(0,2)+"\n"+names[i].substring(2));
-            LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1);
-            if (i>0) params.leftMargin=dp(6);
-            entry.setLayoutParams(params);
-        }
-        desk=button(column,"任务中心  ·  文字委托与提醒   ›",v -> open(Tasks.class));
-        tint(desk,"#D7EAE2",INK);
-        setup = card("语音对话","说「马斯克」，双响后提问。可插话和追问。");
-        pin = pinField(setup);
-        label(setup,"请确认在场者同意。所有有声段含背景声送 DeepSeek，追问带最近 6 轮，按量计费。电脑开启归档时加密保存录音和转写。",14);
-        label(setup,"解锁时可能读出私人记忆。电脑草稿需单独确认。",14);
-        auto=new CheckBox(this);
-        auto.setText("本轮未唤醒时也筛选长期记忆");
-        auto.setSaveEnabled(false);
-        setup.addView(auto,-1,-2);
-        TextView extra=label(setup,"额外计费。日常转写会送模型筛选，可能把旁人原话存入本机。请先取得同意。",14);
-        extra.setVisibility(View.GONE);
-        auto.setOnCheckedChangeListener((b,on) -> extra.setVisibility(on?View.VISIBLE:View.GONE));
-        start = button(column,"同意并开始",v -> {
-            if (Mic.active) stopService(new Intent(this, Mic.class));
-            else permit(auto.isChecked()?"assist-auto/1":"assist/1");
+        actions=new LinearLayout(this);
+        column.addView(actions,-1,-2);
+        button(actions,"放弃",v -> {
+            if (!Assistant.sending && shown==Assistant.draft) Assistant.clear();
+        }).setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+        LinearLayout.LayoutParams approve=new LinearLayout.LayoutParams(0,-2,2);
+        approve.leftMargin=dp(8);
+        button(actions,"确认存到电脑",v -> {
+            if (shown!=null) Tasks.submit(getApplicationContext(),"",shown);
+        }).setLayoutParams(approve);
+        interrupt=button(column,"打断",v -> Mic.requestCut());
+        leave=button(column,"结束对话",v -> Mic.requestLeave());
+        spacer(1.3f);
+
+        listen=center("",16);
+        listen.setMinHeight(dp(58));
+        listen.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        listen.setOnClickListener(v -> toggle());
+        listen.setOnLongClickListener(v -> options());
+        listen.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View v,android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(v,info);
+                info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
+                    android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK,"管理权限和聆听方式"));
+            }
         });
-        other = button(column,"其他方式 · 不保存或仅局域网",v -> new AlertDialog.Builder(this)
-            .setTitle("确认在场者同意后，点选即开始")
-            .setItems(new String[]{"云端对话 · 按量计费，不保存，10 分钟","局域网测音 · 不保存，10 分钟","仅电脑加密记录 · 不上云，最长 24 小时"},
-                (d,w) -> permit(new String[]{"cloud-barge-chat","local","record"}[w]))
-            .setNegativeButton("取消",null).show());
-        interrupt = button(column,"打断播报，继续说",v -> Mic.requestCut());
-        leave = button(column,"结束对话，继续收音",v -> Mic.requestLeave());
-        LinearLayout recent = card("本轮语音","仅保留最近 35 条，开始下一轮后清空");
-        meter = label(recent,"",15);
-        log = label(recent,"",15);
+        LinearLayout bar=new LinearLayout(this);
+        bar.setBackground(surface(PANEL,30));
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(18),dp(5),dp(6),dp(5));
+        LinearLayout.LayoutParams barParams=new LinearLayout.LayoutParams(-1,-2);
+        barParams.topMargin=dp(12);
+        column.addView(bar,barParams);
+        input=new EditText(this);
+        input.setBackground(null);
+        input.setHint("也可以打字…");
+        input.setTextSize(16);
+        input.setTextColor(Color.parseColor(INK));
+        input.setHintTextColor(Color.parseColor(MUTED));
+        input.setSingleLine();
+        input.setSaveEnabled(false);
+        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            | android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
+        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(500)});
+        input.setOnEditorActionListener((v,id,e) -> {
+            if (id==android.view.inputmethod.EditorInfo.IME_ACTION_SEND ||
+                (e!=null && e.getKeyCode()==KeyEvent.KEYCODE_ENTER && e.getAction()==KeyEvent.ACTION_DOWN)) {
+                submit(); return true;
+            }
+            return false;
+        });
+        bar.addView(input,new LinearLayout.LayoutParams(0,dp(48),1));
+        send=new ImageButton(this);
+        send.setBackground(surface(SOFT,26));
+        send.setImageDrawable(icon("send",ACCENT));
+        send.setContentDescription("发送");
+        send.setOnClickListener(v -> submit());
+        bar.addView(send,dp(48),dp(48));
     }
+
+    private boolean options() {
+        new AlertDialog.Builder(this).setTitle("聆听与权限")
+            .setItems(new String[]{"管理权限","这次也帮我记下日常对话","语音对话，不保存录音","只测声音","仅在电脑保存录音"},
+                (d,i) -> {
+                    if (i==0) { open(Info.class); return; }
+                    if (Mic.active) { toast("请先停止聆听"); return; }
+                    if (!ready()) return;
+                    String mode=new String[]{"","assist-auto/1","cloud-barge-chat","local","record"}[i];
+                    String message=i<=2 ? audioNotice()+(i==1 ?
+                        "\n额外按量计费。没叫我时也会分析对话，可能把旁人的话记在手机里。" : "\n这次不保存录音，最多 10 分钟。")
+                        : "请先征得在场的人同意。声音只传到电脑，"+(i==3?"不保存，最多 10 分钟。":"加密保存，最长 24 小时。");
+                    new AlertDialog.Builder(this).setMessage(message).setNegativeButton("取消",null)
+                        .setPositiveButton("同意并开始",(x,w) -> permit(mode)).show();
+                }).setNegativeButton("关闭",null).show();
+        return true;
+    }
+
+    private String audioNotice() {
+        return "请先征得在场的人同意。开启后，即使没叫我，含背景声的有声片段也会交给 DeepSeek 处理，按用量计费。追问会带上最近 6 轮对话。手机解锁时可能读出私密内容。";
+    }
+
+    private void toggle() {
+        if (Mic.active) { stopService(new Intent(this,Mic.class)); return; }
+        if (!ready()) return;
+        Assistant.clear();
+        if (choices.getBoolean("voice",false)) { permit("assist/1"); return; }
+        new AlertDialog.Builder(this).setTitle("开始聆听？")
+            .setMessage(audioNotice()+"电脑开启保存时，会加密保存录音和文字。长按聆听按钮可以更改权限。")
+            .setNeutralButton("权限",(d,w) -> open(Info.class)).setNegativeButton("取消",null)
+            .setPositiveButton("同意并开始",(d,w) -> {
+                choices.edit().putBoolean("voice",true).apply();
+                permit("assist/1");
+            }).show();
+    }
+
+    private void submit() {
+        String text=input.getText().toString().trim();
+        if (text.isEmpty() || Assistant.sending || !ready()) return;
+        if (Assistant.draft!=null) { toast("先确认或放弃这份草稿"); return; }
+        if (choices.getBoolean("text",false)) { transmit(text); return; }
+        new AlertDialog.Builder(this).setTitle("发送消息？")
+            .setMessage("你输入的文字会通过电脑交给 DeepSeek 处理，按用量计费。查到的内容只在手机上显示。")
+            .setNegativeButton("取消",null).setPositiveButton("同意并发送",(d,w) -> {
+                choices.edit().putBoolean("text",true).apply();
+                transmit(text);
+            }).show();
+    }
+
+    private void transmit(String text) {
+        input.setText("");
+        column.requestFocus();
+        getSystemService(android.view.inputmethod.InputMethodManager.class)
+            .hideSoftInputFromWindow(input.getWindowToken(),0);
+        Tasks.submit(getApplicationContext(),text,null);
+    }
+
+    private void toast(String text) { Toast.makeText(this,text,Toast.LENGTH_SHORT).show(); }
+
+    private boolean ready() {
+        if (connected || Mic.capturing) return true;
+        check();
+        toast(issue.isEmpty()?"正在连接电脑":issue);
+        return false;
+    }
+
+    private void check() {
+        if (checking) return;
+        checking=true;
+        Preflight.run(this,!checked,r -> {
+            checked=r.connected;
+            checking=false;
+            connected=r.connected;
+            issue=r.connected?"":r.summary;
+            wake=r.wake;
+            nextCheck=SystemClock.elapsedRealtime()+(connected?60000:12000);
+        });
+    }
+
+    private void update(TextView view,String value) {
+        if (!TextUtils.equals(view.getText(),value)) view.setText(value);
+    }
+
+    private final Runnable refresh=new Runnable() {
+        boolean initialized, wasActive;
+        public void run() {
+            long now=SystemClock.elapsedRealtime();
+            boolean active=Mic.active, online=connected || Mic.capturing;
+            if (!active && now>=nextCheck) check();
+            if (!Assistant.unlocked(Main.this) || (Assistant.draft!=null ?
+                now>=Assistant.expiry : !Assistant.last.isEmpty() && now>=Assistant.until)) Assistant.clear();
+            shown=Assistant.draft;
+            String answer=Assistant.sending?"正在处理…":Assistant.last;
+            if (shown!=null) answer+="\n"+shown.optString("body");
+            boolean empty=answer.isEmpty();
+            update(status,online?"●  已连接":issue.isEmpty()?"正在连接":"电脑未连接");
+            status.setTextColor(Color.parseColor(online?"#89DBC3":MUTED));
+            light.listening(Mic.capturing);
+            int hour=java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
+            String hello=hour<6?"夜深了":hour<12?"早上好":hour<18?"下午好":"晚上好";
+            update(greeting,!active?hello:!Mic.capturing?"正在连接":Mic.speaking?"正在回答":
+                Mic.thinking?"让我想想":Mic.inChat?"我在听":"聆听中");
+            update(hint,!online && !issue.isEmpty() ? ("电脑未连接".equals(issue)?"请打开电脑端，连接同一 Wi-Fi":issue)
+                : !active?"今天想聊些什么？":!Mic.cloudMode?"声音正在传到电脑":Mic.inChat?"可以直接说话":"说「"+wake+"」叫我");
+            greeting.setVisibility(empty?View.VISIBLE:View.GONE);
+            hint.setVisibility(empty?View.VISIBLE:View.GONE);
+            if (!TextUtils.equals(response.getText(),answer)) {
+                response.setText(answer);
+                if (!empty) scroll.post(() -> scroll.smoothScrollTo(0,Math.max(0,response.getTop()-dp(30))));
+                else scroll.scrollTo(0,0);
+            }
+            response.setVisibility(empty?View.GONE:View.VISIBLE);
+            actions.setVisibility(shown==null?View.GONE:View.VISIBLE);
+            interrupt.setVisibility(active && Mic.speaking && Mic.bargeMode?View.VISIBLE:View.GONE);
+            leave.setVisibility(active && Mic.cloudMode && (Mic.inChat || Mic.speaking || Mic.thinking)?View.VISIBLE:View.GONE);
+            if (!initialized || wasActive!=active) {
+                initialized=true;
+                wasActive=active;
+                String ink=active?"#FFB9C8":DARK;
+                listen.setTextColor(Color.parseColor(ink));
+                listen.setBackground(surface(active?"#40232F":ACCENT,32));
+                android.text.SpannableString title=new android.text.SpannableString(active?"   停止聆听":"   开始聆听");
+                android.graphics.drawable.Drawable glyph=icon(active?"stop":"mic",ink);
+                glyph.setBounds(0,0,dp(21),dp(21));
+                title.setSpan(new android.text.style.ImageSpan(glyph),0,1,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                listen.setText(title);
+            }
+            Assistant.UI.postDelayed(this,350);
+        }
+    };
+
+    @Override protected void onResume() {
+        super.onResume();
+        Assistant.visible=true;
+        nextCheck=0;
+        refresh.run();
+    }
+
+    @Override protected void onPause() {
+        Assistant.UI.removeCallbacks(refresh);
+        Assistant.visible=false;
+        Assistant.clear();
+        response.setText("");
+        shown=null;
+        actions.setVisibility(View.GONE);
+        super.onPause();
+    }
+
     private void permit(String mode) {
         if (Mic.active) return;
-        if (pin.length()!=6) { pin.setError("需要六位配对码"); return; }
         pendingMode=mode;
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED ||
             (Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)) {
@@ -144,20 +290,16 @@ public class Main extends LocalPage {
         NotificationChannel channel = nm.getNotificationChannel("mic");
         if (!nm.areNotificationsEnabled() ||
             (channel != null && channel.getImportance() == NotificationManager.IMPORTANCE_NONE)) {
-            Toast.makeText(this, "请到信息权限页开启收音通知，方便随时停止", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "长按麦克风，打开权限设置，允许通知", Toast.LENGTH_LONG).show();
             return;
         }
-        if (pendingMode==null || Mic.active || pin.length()!=6) return;
-        Intent i=new Intent(this,Mic.class).putExtra("pin",pin.getText().toString())
+        if (pendingMode==null || Mic.active) return;
+        Intent i=new Intent(this,Mic.class)
             .putExtra("mode",pendingMode);
-        auto.setChecked(false);
         pendingMode=null;
-        pin.setText("");
         try { startForegroundService(i); }
         catch (IllegalStateException | SecurityException e) {
             Toast.makeText(this, "启动失败，请在前台确认权限后重试", Toast.LENGTH_LONG).show();
         }
     }
-    @Override protected void onResume(){ super.onResume(); timer.post(refresh); }
-    @Override protected void onPause(){ timer.removeCallbacks(refresh); super.onPause(); }
 }

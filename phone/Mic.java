@@ -75,13 +75,12 @@ public class Mic extends Service {
         cloudMode=bargeMode=assistantMode || mode.endsWith("-chat");
         recordMode="record".equals(mode);
         inChat=thinking=leaveRequested=leaving=false;
-        conversation="配对中";
+        conversation="正在连接";
         speaking=manualCut=false;
         active=true;
         synchronized(Mic.class){lines.clear();}
-        state="正在配对";
-        metrics="配对通过后才会开麦";
-        String pin=i.getStringExtra("pin");
+        state="正在连接";
+        metrics="连接后才会开麦";
         boolean cloud=cloudMode;
         NotificationManager nm=getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel("mic","收音状态",NotificationManager.IMPORTANCE_LOW));
@@ -89,7 +88,7 @@ public class Mic extends Service {
         PendingIntent stop=PendingIntent.getService(this,2,new Intent(this,Mic.class).setAction("stop"),PendingIntent.FLAG_IMMUTABLE);
         notice=new Notification.Builder(this,"mic").setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setCategory(Notification.CATEGORY_SERVICE).setOnlyAlertOnce(true).setLocalOnly(true)
-            .setContentTitle("80 号 · 正在连接电脑").setContentText("配对成功后才会开麦")
+            .setContentTitle("80 号 · 正在连接电脑").setContentText("连接后才会使用麦克风")
             .setContentIntent(back).setOngoing(true).addAction(new Notification.Action.Builder(
                 (android.graphics.drawable.Icon)null,"停止收音",stop).build());
         if(Build.VERSION.SDK_INT>=31)
@@ -106,7 +105,7 @@ public class Mic extends Service {
         lock=getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Secretary:Mic");
         lock.acquire(86410000L);
         if(cloud) setupVoice();
-        new Thread(()->capture(pin,mode,cloud),"capture").start();
+        new Thread(()->capture(mode,cloud),"capture").start();
         return START_NOT_STICKY;
     }
 
@@ -170,19 +169,24 @@ public class Mic extends Service {
         },"wake-tone").start();
     }
 
-    private void capture(String pin,String mode,boolean cloud){
+    private void problem(String message) {
+        long turn=Assistant.screen;
+        Assistant.UI.post(() -> Assistant.display(turn,message,null));
+    }
+
+    private void capture(String mode,boolean cloud){
         AudioRecord mic=null;
         AcousticEchoCanceler echo=null;
         try(SSLSocket s=Peer.connect(this, link -> socket=link)){
             DataOutputStream out=new DataOutputStream(new BufferedOutputStream(s.getOutputStream()));
             BufferedReader in=new BufferedReader(new InputStreamReader(s.getInputStream(),StandardCharsets.UTF_8));
-            out.writeBytes(pin+" "+mode+"\n");out.flush();
-            String first=in.readLine();
+            String first=Peer.authenticate(in,out,mode);
             if(cloud && "OK record".equals(first) && (assistantMode || "auto-cloud-barge-chat".equals(mode))) recordMode=true;
             else if(!(cloud ? "OK cloud".equals(first) : "OK".equals(first))){
-                log("NO_ARCHIVE".equals(first)?"电脑未启用记录目录，未开始收音":
-                    "NO_KEY".equals(first)?"电脑未配置云端，可选仅局域网":
-                    "BUSY".equals(first)?"电脑已有连接":"配对失败，请检查配对码、电脑和云端配置");return;
+                problem("NO_ARCHIVE".equals(first)?"电脑没有开启录音保存。":
+                    "NO_KEY".equals(first)?"请先在电脑上开启语音服务。":
+                    "BUSY".equals(first)?"电脑正在使用麦克风。":"请检查电脑连接。");
+                return;
             }
             if(finished) return;
             ui.postDelayed(()->{if(!finished){log("本轮已到时限");stopSelf();}},
@@ -281,7 +285,7 @@ public class Mic extends Service {
                 }
             }
         }catch(Exception ex){
-            if(!finished) log("连接或录音中断 · "+ex.getClass().getSimpleName()+"，请检查同一 Wi-Fi 和电脑服务");
+            if(!finished) problem("聆听中断了，请检查网络和麦克风。");
         }finally{
             if(echo!=null)echo.release();
             if(mic!=null)mic.release();
@@ -302,7 +306,7 @@ public class Mic extends Service {
                             if (!Assistant.unlocked(this)) return;
                             privatePlayback=true;
                         }
-                        log("秘书已处理 · 详情见任务中心");
+                        log("已处理");
                         speak(reply);
                     });
                 } else if(event.has("frames")){
@@ -332,12 +336,17 @@ public class Mic extends Service {
                     if(event.has("wake_id")) confirmWake(event.optInt("wake_id"));
                     if(event.has("answer") && !leaving){
                         String reply=event.getString("answer");
-                        ui.post(()->speak(reply));
+                        long turn=Assistant.screen;
+                        ui.post(()->{
+                            if (finished || leaving) return;
+                            if (Assistant.unlocked(this)) Assistant.display(turn,reply,null);
+                            speak(reply);
+                        });
                     }
                 }
             }
         }catch(Exception ex){ /* stop below */ }
-        if(!finished)ui.post(()->{if(!finished){log("电脑连接已断开，停止收音");stopSelf();}});
+        if(!finished)ui.post(()->{if(!finished){problem("电脑断开了，已停止聆听。");stopSelf();}});
     }
     @Override public void onDestroy(){
         finished=true;

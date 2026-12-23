@@ -78,14 +78,14 @@ public class Reminder extends BroadcastReceiver {
         if (id==null || when(c,id)==0) return;
         c.getSharedPreferences("alarms",0).edit().remove(id).apply();
         NotificationManager nm=c.getSystemService(NotificationManager.class);
-        nm.createNotificationChannel(new NotificationChannel("remind","记忆提醒",NotificationManager.IMPORTANCE_DEFAULT));
+        nm.createNotificationChannel(new NotificationChannel("remind","提醒",NotificationManager.IMPORTANCE_DEFAULT));
         if (!Preflight.notifications(c,"remind")) return;
         PendingIntent open=PendingIntent.getActivity(c,0,new Intent(c,Notes.class)
             .setData(Uri.parse("secretary:note/"+id)).putExtra("focus",id),PendingIntent.FLAG_IMMUTABLE);
         Mic.announceReminder();
         nm.notify(id,80,new Notification.Builder(c,"remind")
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm).setContentTitle("80 号秘书")
-            .setContentText("有一条记忆待查看").setLocalOnly(true).setAutoCancel(true)
+            .setContentText("你有一件事到时间了").setLocalOnly(true).setAutoCancel(true)
             .setVisibility(Notification.VISIBILITY_PRIVATE).setContentIntent(open).build());
     }
 }

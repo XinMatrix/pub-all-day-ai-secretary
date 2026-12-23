@@ -23,7 +23,8 @@ final class Preflight {
     static final class Result {
         final String[] lines = new String[NAMES.length];
         String summary;
-        boolean completed;
+        boolean connected;
+        String wake="马斯克";
     }
 
     static boolean granted(Context c, String p) {
@@ -59,41 +60,35 @@ final class Preflight {
         } catch (Exception e) { return false; }
     }
 
-    private static Result check(Context c, String pin) {
+    private static Result check(Context c,boolean startup) {
         Result result = new Result();
         String[] r = result.lines;
-        boolean tls = false;
-        JSONObject pc = null;
-        String link = "电脑未连接 · 可离线使用";
-        try (SSLSocket socket = Peer.connect(c, unused -> {})) {
-            tls = true;
-            link = "TLS 已验证 · 输入配对码检查电脑功能";
-            if (pin != null) {
-                socket.getOutputStream().write((pin+" check/1\n").getBytes(StandardCharsets.US_ASCII));
-                String ack = new BufferedReader(new InputStreamReader(socket.getInputStream(),
-                        StandardCharsets.UTF_8)).readLine();
-                if ("WAIT".equals(ack)) link = "配对过于频繁 · 稍后重试";
-                else if (ack == null || !ack.startsWith("{")) link = "配对失败 · 请核对配对码和电脑版本";
-                else {
-                    pc = new JSONObject(ack);
-                    link = "TLS 已验证 · 本次配对成功";
-                }
-            }
+        JSONObject pc=null;
+        String link="电脑未连接";
+        try (SSLSocket socket=Peer.connect(c,unused -> {})) {
+            BufferedReader reader=new BufferedReader(new InputStreamReader(socket.getInputStream(),StandardCharsets.UTF_8));
+            String ack=Peer.authenticate(reader,socket.getOutputStream(),startup?"check/1":"status/1");
+            if (ack!=null && ack.startsWith("{")) {
+                pc=new JSONObject(ack);
+                result.connected=true;
+                result.wake=pc.optString("wake",result.wake);
+                link="已连接";
+            } else link="WAIT".equals(ack)?"请稍后重试":"请在电脑上检查手机连接";
         } catch (SSLException | java.security.GeneralSecurityException e) {
-            link = "证书或安全连接异常 · 已阻止传输";
-        } catch (Exception e) {
-            if (tls) link = "已连接 · 未收到有效自检回执";
-        }
+            link="无法确认电脑身份";
+        } catch (Exception e) { /* Retry while visible. */ }
+        result.summary=link;
+        if (!startup) return result;
         r[1] = link;
         boolean mic = granted(c,Manifest.permission.RECORD_AUDIO);
         r[0] = !mic ? "待授权 · 麦克风" : !notifications(c,"mic") ? "待开启收音通知" :
             Build.VERSION.SDK_INT >= 28 && c.getSystemService(ActivityManager.class).isBackgroundRestricted()
             ? "系统限制后台运行" : "权限就绪 · 锁屏需实测";
-        r[2] = pc == null ? "待配对核对归档目录" : pc.optBoolean("archive") ?
+        r[2] = pc == null ? "待连接核对归档目录" : pc.optBoolean("archive") ?
             "加密读写通过 · 需实录验证" : pc.optBoolean("archive_enabled") ?
             "电脑归档读写异常" : "电脑未启用录音归档";
         r[3] = !voiceProbe() ? "本机提示音或打断自测异常" :
-            pc == null ? "双响生成与打断自测通过 · 电脑待配对" :
+            pc == null ? "双响生成与打断自测通过 · 电脑待连接" :
             !pc.optBoolean("dialogue") ? "电脑对话状态自测异常" :
             !pc.optBoolean("cloud") ? "电脑未配置云端" :
             pc.optString("wake")+" · "+(pc.optBoolean("audio") ? "声音优先" : "转写唤醒")+" · 待实测";
@@ -107,7 +102,7 @@ final class Preflight {
             ? "粗略位置已授权" : "网络定位不可用" : "位置待授权") +
             (c.getSystemService(AlarmManager.class) != null ? " · 闹钟服务可用" : " · 闹钟服务异常");
         r[9] = installed(c,Notes.class) ? "可手动录入 · 不读取其他应用笔记" : "入口异常";
-        r[10] = pc == null ? "待配对 · 无自动发送" : pc.optBoolean("memory") ?
+        r[10] = pc == null ? "待连接 · 无自动发送" : pc.optBoolean("memory") ?
             "加密库读写通过 · 每条发送前确认" : pc.optBoolean("memory_enabled") ?
             "记忆库读写异常" : "电脑未开启记忆接收";
         try { r[11]=Inbox.status(c); }
@@ -116,25 +111,22 @@ final class Preflight {
             r[12] = NoteStore.status(c)+" · 支持本机检索";
         } catch (Exception e) { r[12] = "密钥异常 · 请保留应用数据"; }
         r[13] = notifications(c,"remind") ? "可手动或语音定时 · 送达需实测" : "待开启提醒通知";
-        r[14] = pc==null ? "电脑工具待配对" : !pc.optBoolean("assistant") ? "请更新电脑服务" :
+        r[14] = pc==null ? "电脑工具待连接" : !pc.optBoolean("assistant") ? "请更新电脑服务" :
             !pc.optBoolean("cloud") ? "意图解析未配置" : pc.optBoolean("drafts") ?
             "计算、空间查询、确认保存草稿" : "计算、空间查询 · 未启用草稿";
-        r[15] = installed(c,Main.class) && installed(c,Sync.class) && installed(c,Health.class)
-            && installed(c,Notes.class) && installed(c,Info.class) && installed(c,Tasks.class)
-            && installed(c,Inbox.class) ? "7 个页面入口已注册" : "页面注册异常";
-        result.completed = true;
-        result.summary = "已检查 "+r.length+" 项  ·  "+(pc != null ? "已配对" : tls ? "加密通道可用" : "离线模式");
+        r[15] = installed(c,Main.class) && installed(c,Notes.class) && installed(c,Info.class)
+            && installed(c,Inbox.class) ? "页面正常" : "页面异常";
         return result;
     }
 
-    static void run(Activity page, String pin, java.util.function.Consumer<Result> done) {
+    static void run(Activity page, boolean startup, java.util.function.Consumer<Result> done) {
         IO.execute(() -> {
             Result result;
-            try { result = check(page.getApplicationContext(),pin); }
+            try { result = check(page.getApplicationContext(),startup); }
             catch (Exception e) {
                 result = new Result();
                 java.util.Arrays.fill(result.lines, "未完成 · 请重试");
-                result.summary = "自检未完成";
+                result.summary = "请重新连接";
             }
             Result ready = result;
             page.runOnUiThread(() -> {

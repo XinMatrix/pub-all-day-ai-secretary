@@ -1,0 +1,85 @@
+"""Generated identities and an isolated local TLS server. No external network or user data."""
+import asyncio
+import base64
+import ipaddress
+import json
+import ssl
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from bridge import Lab
+from identity import init
+from trusted_phone import TrustedPhone
+
+
+class AutoConnect(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        init(self.root, "192.168.10.20")
+        self.lab = Lab(self.root, personal=True)
+        self.lab.network = ipaddress.ip_network("127.0.0.0/8")
+        self.server = await asyncio.start_server(self.lab.accept, "127.0.0.1", 0, ssl=self.lab.context())
+        self.context = ssl.create_default_context(cafile=str(self.root / "server.pem"))
+        self.first = ec.generate_private_key(ec.SECP256R1())
+        self.other = ec.generate_private_key(ec.SECP256R1())
+
+    async def asyncTearDown(self):
+        self.server.close()
+        await self.server.wait_closed()
+
+    async def request(self, key, mode=b"check/1", malformed=False):
+        r, w = await asyncio.open_connection("127.0.0.1", self.server.sockets[0].getsockname()[1],
+                                             ssl=self.context, server_hostname=self.lab.host)
+        try:
+            if not key:
+                w.write(self.lab.pin.encode() + b" " + mode + b"\n")
+                return await r.readline()
+            w.write(b"device/1 " + mode + b"\n")
+            challenge = (await r.readline()).rstrip()
+            self.assertTrue(challenge.startswith(b"secretary-device-v1 " + mode + b" "))
+            pub = key.public_key().public_bytes(serialization.Encoding.DER,
+                                                serialization.PublicFormat.SubjectPublicKeyInfo)
+            sig = key.sign(challenge, ec.ECDSA(hashes.SHA256()))
+            proof = base64.b64encode(pub) + b" " + base64.b64encode(sig)
+            w.write((b"invalid" if malformed else proof) + b"\n")
+            return await asyncio.wait_for(r.readline(), 4)
+        finally:
+            w.close()
+            await w.wait_closed()
+
+    async def test_first_phone_persists(self):
+        self.assertTrue(json.loads(await self.request(self.first))["assistant"])
+        self.lab.phone = TrustedPhone(self.root)
+        self.assertEqual(set(json.loads(await self.request(self.first, b"status/1"))), {"wake"})
+        self.assertEqual(await self.request(self.other), b"FAIL\n")
+        self.assertEqual(await self.request(None), b"FAIL\n")
+        self.assertEqual(await self.request(self.first, b"text/1"), b"NO_KEY\n")
+        self.assertTrue(json.loads(await self.request(self.first))["dialogue"])
+
+    async def test_only_completed_startup_can_bind(self):
+        self.assertEqual(await self.request(self.first, b"local"), b"FAIL\n")
+        self.assertEqual(await self.request(self.first, malformed=True), b"FAIL\n")
+        self.assertFalse(self.lab.phone.file.exists())
+
+    async def test_one_phone_wins(self):
+        answers = await asyncio.gather(self.request(self.first), self.request(self.other))
+        self.assertEqual(answers.count(b"FAIL\n"), 1)
+        self.assertEqual(sum(a.startswith(b"{") for a in answers), 1)
+
+    async def test_local_switch(self):
+        await self.request(self.first)
+        self.lab.desk.pending["example"] = (0, "demo")
+        req = SimpleNamespace(remote="127.0.0.1", path="/forget-phone", method="POST",
+                              headers={"X-Forget": "yes"}, host="127.0.0.1:18445")
+        reply = await self.lab.monitor(req)
+        self.assertEqual(reply.status, 200)
+        self.assertFalse(self.lab.desk.pending)
+        self.assertTrue(json.loads(await self.request(self.other))["assistant"])
+        self.assertEqual(await self.request(self.first), b"FAIL\n")

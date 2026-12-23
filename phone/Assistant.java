@@ -14,6 +14,24 @@ final class Assistant {
     static final ExecutorService NETWORK=Executors.newSingleThreadExecutor();
     static final Handler UI=new Handler(Looper.getMainLooper());
     static volatile String last="";
+    static volatile long screen;
+    static volatile boolean visible;
+    static volatile JSONObject selected;
+    static volatile long until;
+
+    static void clear() {
+        screen++;
+        last="";
+        selected=null;
+        draft=null;
+    }
+
+    static void display(long turn,String reply,JSONObject match) {
+        if (!visible || screen!=turn) return;
+        selected=match;
+        last=reply;
+        until=SystemClock.elapsedRealtime()+60000;
+    }
     static volatile JSONObject draft;
     static volatile long expiry;
     static volatile boolean sending;
@@ -29,36 +47,34 @@ final class Assistant {
         return words;
     }
 
-    static String find(JSONArray notes, String[] terms) throws Exception {
-        int best=0, count=0;
+    private static JSONObject find(JSONArray notes, String[] terms) throws Exception {
+        int best=0;
         JSONObject match=null;
         for (int i=notes.length()-1;i>=0;i--) {
             JSONObject item=notes.getJSONObject(i);
             int rank=Recall.score(item.getString("text"),words(item.optJSONArray("tags")),terms);
-            if (rank>best) { match=item; best=rank; count=1; }
-            else if (rank>0 && rank==best) count++;
+            if (rank>best) { match=item; best=rank; }
         }
-        if (match==null) return "手机记忆里没有找到匹配记录。";
-        String stamp=DateFormat.getDateInstance(DateFormat.SHORT).format(new Date(match.getLong("confirmed")));
-        return (count>1 ? "匹配到多条，最近一条是" : "找到一条，")+stamp+
-            "的"+Sync.source(match.getString("source"))+"。"+match.getString("text");
+        return match;
     }
 
-    private static String apply(Context c, JSONObject task, boolean voice) throws Exception {
+    private static String apply(Context c, JSONObject task, boolean voice, JSONObject[] found) throws Exception {
         String action=task.getString("action");
         if ("draft".equals(action)) {
-            expiry=SystemClock.elapsedRealtime()+180000;
-            draft=task;
-            return "草稿已生成，请在任务中心核对。尚未写入电脑。";
+            return "草稿写好了，确认后才会保存。";
         }
         if ("result".equals(action)) return task.getString("text")+
             (task.has("detail")?"\n算式  "+task.getString("detail"):"");
         if ("recall".equals(action) && !unlocked(c)) return "请解锁手机后再查个人记忆。";
+        boolean reminder="remind".equals(action);
+        boolean recall="recall".equals(action);
+        if (!reminder && !recall && !"remember".equals(action)) return "没听明白，请再说一次。";
         NoteStore store=new NoteStore(c);
         JSONArray notes=store.identified();
-        if ("recall".equals(action)) return find(notes,words(task.getJSONArray("terms")));
-        boolean reminder="remind".equals(action);
-        if (!reminder && !"remember".equals(action)) return "无法识别这个操作。";
+        if (recall) {
+            found[0]=find(notes,words(task.getJSONArray("terms")));
+            return found[0]==null ? "我还没记下这件事。" : found[0].getString("text");
+        }
         String text=task.getString("text").trim();
         if (text.isEmpty() || text.length()>500) return "内容长度不符合要求，未保存。";
         long at=reminder ? task.getLong("at") : 0;
@@ -70,7 +86,7 @@ final class Assistant {
         for (int i=0;i<notes.length();i++) {
             JSONObject item=notes.getJSONObject(i);
             if (!Recall.key(item.getString("text")).equals(Recall.key(text))) continue;
-            if (!reminder) return "本机已有相同内容，没有重复保存。";
+            if (!reminder) return "这件事我已经记住了。";
             long other=Reminder.when(c,item.getString("id"));
             if (other>0 && Math.abs(other-at)<1000) return "相同时间已有这条提醒。";
         }
@@ -81,37 +97,46 @@ final class Assistant {
         if (!reminder) row.put("tags",task.getJSONArray("terms"));
         notes.put(row);
         store.save(notes);
-        if (!reminder) return "已加密保存到手机记忆。";
+        if (!reminder) return "记住了。";
         try {
             Reminder.schedule(c,id,at);
-            return "已设置本机提醒，"+DateFormat.getDateTimeInstance(DateFormat.SHORT,
+            return "我会提醒你，"+DateFormat.getDateTimeInstance(DateFormat.SHORT,
                 DateFormat.MEDIUM).format(new Date(at))+"。";
         } catch (Exception e) {
-            return "事项已保存，但提醒未确认，请在个人记忆中检查。";
+            return "记下了，但没能设置提醒。";
         }
     }
 
     static void accept(Context context, JSONObject task, boolean voice, BooleanSupplier live,
                        Consumer<String> speak) {
         Context c=context.getApplicationContext();
+        long turn=screen;
+        JSONObject[] found=new JSONObject[1];
         NoteStore.IO.execute(() -> {
             if (!live.getAsBoolean()) return;
             String answer;
-            try { answer=apply(c,task,voice); }
+            try { answer=apply(c,task,voice,found); }
             catch (Exception e) { answer="操作未确认，请检查本机记忆与系统权限。"; }
             String reply=answer;
             boolean quiet=task.optBoolean("ambient");
             UI.post(() -> {
-                if (quiet) {
-                    background=reply;
+                if (quiet || !live.getAsBoolean()) return;
+                if (found[0]!=null && !unlocked(c)) return;
+                if ("draft".equals(task.optString("action")) && (!visible || turn!=screen || !unlocked(c))) {
+                    if (voice && speak!=null) speak.accept("请打开手机上的秘书，再让我写一次草稿。");
                     return;
                 }
-                if (!live.getAsBoolean()) return;
-                last=reply;
+                if (turn==screen && visible && unlocked(c)) {
+                    if ("draft".equals(task.optString("action"))) {
+                        expiry=SystemClock.elapsedRealtime()+180000;
+                        draft=task;
+                    }
+                    display(turn,reply,found[0]);
+                }
                 if (voice && speak!=null) speak.accept(reply);
             });
         });
     }
 
-    static volatile String background="";
+
 }

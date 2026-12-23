@@ -48,13 +48,11 @@ public class Info extends LocalPage {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        label(column, "手机信息与权限", 26);
-        label(column, "查看仅限本机。选择文字后可核对并存入记忆，发送到电脑要另行确认。系统授权可能保留，可逐项撤销。", 15);
-        button(column,"通知收件箱 · 单独管理",v -> open(Inbox.class));
-        LinearLayout box = card("备忘录与本机记忆", "手动输入或粘贴一条笔记，确认后加密保存。不能读取小米笔记整库。");
-        button(box, "打开本机记忆", v -> startActivity(new Intent(this, Notes.class)));
-
-        box = card("相册与视频", "系统文件选择器每次只选一项。仅读取类型和大小，不复制或保留文件。云盘可能会联网。");
+        label(column,"权限",28);
+        label(column,"你可以随时更改允许使用的内容。",14);
+        button(column,"其他应用的通知",v -> open(Inbox.class));
+        LinearLayout box;
+        box = card("相册与视频", "只看所选文件的类型和大小。");
         media(box, PHOTO, "选择一张照片");
         media(box, VIDEO, "选择一个视频");
 
@@ -69,24 +67,58 @@ public class Info extends LocalPage {
                 alarm.setText(stamp(next == null ? "系统未提供下一次闹钟" : alarmDraft));
             } catch (RuntimeException e) { alarm.setText("此设备无法查询"); }
         });
-        saveAlarm=button(box,"将时间存入记忆",v -> draft("alarm",alarmDraft));
+        saveAlarm=button(box,"记下时间",v -> draft("alarm",alarmDraft));
         saveAlarm.setVisibility(View.GONE);
-        box=card("选择一位联系人","通过系统选择器，只查看选中号码及显示名。部分机型可能不支持。");
+        box=card("选择一位联系人","只查看你选中的姓名和号码。");
         button(box,"选择一个号码",v -> launch(new Intent(Intent.ACTION_PICK,
             ContactsContract.CommonDataKinds.Phone.CONTENT_URI),PERSON));
         person=label(box,"未选择",15);
-        savePerson=button(box,"核对并存入记忆",v -> draft("contact",contactDraft));
+        savePerson=button(box,"记下来",v -> draft("contact",contactDraft));
         savePerson.setVisibility(View.GONE);
-        permission(CONTACTS, "通讯录统计", "需读取权限。仅统计可见联系人数量，不读取姓名和号码。");
+        permission(CONTACTS, "联系人数量", "需读取权限。仅统计可见联系人数量，不读取姓名和号码。");
         permission(CALENDAR, "日历", "默认统计未来 24 小时的日程数量。另点选择才会展示前 20 项标题和开始时间。");
-        permission(LOCATION, "大致位置", "仅查看系统缓存的网络粗略位置与记录时间，可能已过期。不持续定位。");
+        permission(LOCATION, "大致位置", "只读上一次的位置，可能已过期。");
 
-        box = card("收音与通知", "此处管理本应用收音和提醒通知。其他应用通知须在收件箱另行开启。");
+        box = card("麦克风与提醒", "聆听时会显示通知，你可以随时停止。");
         audio = label(box, "", 15);
-        button(box, "管理本应用通知", v -> launch(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-            .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()), -1));
-        button(box, "打开系统设置管理授权", v -> launch(new Intent(
+        button(box, "管理通知", v -> {
+            if (Build.VERSION.SDK_INT>=33 && !Preflight.granted(this,Manifest.permission.POST_NOTIFICATIONS))
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},82);
+            else launch(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()), -1);
+        });
+        button(box, "打开系统设置", v -> launch(new Intent(
             Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())), -1));
+        button(box,"下次发送前重新询问",v -> {
+            getSharedPreferences("choices",MODE_PRIVATE).edit().clear().apply();
+            android.widget.Toast.makeText(this,"下次会重新询问",android.widget.Toast.LENGTH_SHORT).show();
+        });
+        column.removeView(box);
+        column.addView(box,3);
+        for (int i=0;i<column.getChildCount();i++) {
+            if (!(column.getChildAt(i) instanceof LinearLayout)) continue;
+            LinearLayout group=(LinearLayout)column.getChildAt(i);
+            TextView header=(TextView)group.getChildAt(0);
+            LinearLayout details=new LinearLayout(this);
+            details.setOrientation(LinearLayout.VERTICAL);
+            while (group.getChildCount()>1) {
+                View child=group.getChildAt(1);
+                group.removeViewAt(1);
+                details.addView(child);
+            }
+            group.addView(details,-1,-2);
+            details.setVisibility(View.GONE);
+            header.setTextSize(16);
+            header.setMinHeight(dp(36));
+            header.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            header.setCompoundDrawablesWithIntrinsicBounds(null,null,icon("more",MUTED),null);
+            header.setOnClickListener(v -> {
+                boolean expand=details.getVisibility()==View.GONE;
+                details.setVisibility(expand ? View.VISIBLE : View.GONE);
+                header.setCompoundDrawablesWithIntrinsicBounds(null,null,icon(expand?"less":"more",MUTED),null);
+                if (expand) group.post(() -> scroll.smoothScrollTo(0,group.getTop()-dp(8)));
+            });
+        }
     }
 
     private String date(long millis) {
@@ -185,7 +217,7 @@ public class Info extends LocalPage {
             box.addView(events,-1,-2);
         }
         if (code==LOCATION) {
-            save[code-PHOTO]=button(box,"核对位置并存入记忆",v -> {
+            save[code-PHOTO]=button(box,"记下位置",v -> {
                 if (allowed(code)) draft("location",drafts[code-PHOTO]);
             });
             save[code-PHOTO].setVisibility(View.GONE);
@@ -218,12 +250,7 @@ public class Info extends LocalPage {
         NotificationChannel channel = nm.getNotificationChannel("mic");
         boolean notify = nm.areNotificationsEnabled() &&
             (channel == null || channel.getImportance() != NotificationManager.IMPORTANCE_NONE);
-        PowerManager power = getSystemService(PowerManager.class);
-        String background = Build.VERSION.SDK_INT < 28 ? "系统未提供状态" :
-            getSystemService(ActivityManager.class).isBackgroundRestricted() ? "受限" : "未报告限制";
-        audio.setText("麦克风 " + (mic ? "已授权" : "未授权") + "  ·  收音通知 " + (notify ? "允许" : "关闭")
-            + "\n省电模式 " + (power.isPowerSaveMode() ? "开启" : "关闭") + "  ·  后台运行 " + background
-            + "\n厂商额外限制需以锁屏实测为准。");
+        audio.setText("麦克风 " + (mic ? "已允许" : "未允许") + "  ·  通知 " + (notify ? "已开启" : "已关闭"));
     }
 
     private void inspect(int code, Callable<String> query) {

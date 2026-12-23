@@ -14,11 +14,7 @@ import org.json.*;
 
 public class Notes extends LocalPage {
     private String focus, imported;
-    private static final int PAGE = 12;
-    private int visible = PAGE;
     private TextView message;
-    private EditText search;
-    private Button add;
     private int fixed;
     private JSONArray items;
     private boolean busy;
@@ -38,32 +34,21 @@ public class Notes extends LocalPage {
         focus = getIntent().getStringExtra("focus");
         imported = state==null ? getIntent().getStringExtra("draft") : null;
         getIntent().removeExtra("draft");
-        label(column, "个人记忆", 26);
-        label(column, "本机加密 · 最多 500 条。只发送你确认的条目。卸载会丢失本机记录，解锁手机后可查看。", 15);
-        add = button(column, "新建或粘贴备忘录", v -> edit(-1));
-        search = field("搜索内容或来源", 80);
-        search.setSingleLine();
-        column.addView(search, -1, -2);
-        search.addTextChangedListener(new TextWatcher() {
-            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            public void afterTextChanged(Editable s) { visible=PAGE; render(); }
-        });
-        if (focus!=null) button(column,"显示全部记忆",v -> {focus=null; render();});
+        if ((focus==null && imported==null) || !Assistant.unlocked(this)) { finish(); return; }
+        label(column,focus==null?"记下这件事":"这件事",26);
         message = label(column, "", 14);
         fixed = column.getChildCount();
         exchange(null);
     }
 
-    @Override protected void onResume() {
-        super.onResume();
-        if (items!=null && !busy) exchange(null);
+    @Override protected void onStop() {
+        super.onStop();
+        finish();
     }
 
     // Serialize operations and check the last displayed version before replacing the notebook.
     private void exchange(JSONArray changed) {
         busy = true;
-        add.setEnabled(false);
         message.setText(changed == null ? "正在读取…" : "正在保存…");
         String prior = items == null ? null : items.toString();
         NoteStore.IO.execute(() -> {
@@ -74,7 +59,6 @@ public class Notes extends LocalPage {
                 if (changed != null && !stale) {
                     store.save(changed);
                     if (changed.length()<latest.length()) {
-                        Assistant.last="";
                         Set<String> kept = new HashSet<>();
                         for (int j=0;j<changed.length();j++) kept.add(changed.getJSONObject(j).getString("id"));
                         for (int j=0;j<latest.length();j++) {
@@ -88,7 +72,11 @@ public class Notes extends LocalPage {
                     if (isDestroyed() || isFinishing()) return;
                     busy = false;
                     items = next;
-                    if (changed != null) { focus=null; search.setText(""); }
+                    if (changed!=null && !stale) {
+                        Toast.makeText(this,changed.length()<latest.length()?"已删除":"已保存",Toast.LENGTH_SHORT).show();
+                        finish();
+                        return;
+                    }
                     if (imported!=null && items.length()<NoteStore.LIMIT) {
                         String draft=imported;
                         imported=null;
@@ -111,32 +99,18 @@ public class Notes extends LocalPage {
     private void render() {
         if (busy || items == null) return;
         column.removeViews(fixed, column.getChildCount() - fixed);
-        add.setEnabled(items.length() < NoteStore.LIMIT);
-        String query = search.getText().toString().trim().toLowerCase(Locale.ROOT);
-        int count = 0;
-        for (int i = items.length() - 1; i >= 0; --i) {
-            JSONObject item = items.optJSONObject(i);
-            String text = item.optString("text");
+        if (focus==null) {
+            message.setText(items.length()>=NoteStore.LIMIT?"手机里存满了。":"");
+            return;
+        }
+        for (int i=items.length()-1;i>=0;--i) {
+            JSONObject item=items.optJSONObject(i);
             String id=item.optString("id");
-            String origin=Sync.source(item.optString("source"));
-            if (focus!=null && !focus.equals(id)) continue;
-            JSONArray tags=item.optJSONArray("tags");
-            String topics=tags==null?"":tags.toString();
-            if (!(origin+" "+text+" "+topics).toLowerCase(Locale.ROOT).contains(query)) continue;
-            count++;
-            if (count>visible) continue;
-            final int index = i;
-            String time = DateFormat.getDateTimeInstance().format(new Date(item.optLong("confirmed")));
-            LinearLayout box = card(origin+"  ·  "+id.substring(0,6), "第 "+item.optInt("revision")+" 版  ·  "+time);
-            label(box, text, 16);
-            if (tags!=null) {
-                StringBuilder hints=new StringBuilder();
-                for (int n=0;n<tags.length();n++) hints.append(n==0?"主题  ":" · ").append(tags.optString(n));
-                label(box,hints.toString(),14);
-            }
-            button(box,"预览并同步到电脑",v -> {
-                if (!busy) startActivity(new Intent(this,Sync.class).putExtra("id",id));
-            });
+            if (!focus.equals(id)) continue;
+            final int index=i;
+            LinearLayout box=card("","");
+            label(box,item.optString("text"),18);
+            button(box,"存到电脑",v -> { if (!busy) Sync.send(this,item); });
             long at=Reminder.when(this,id);
             if (at>System.currentTimeMillis()) {
                 label(box,"计划提醒  ·  "+DateFormat.getDateTimeInstance().format(new Date(at)),14);
@@ -150,9 +124,7 @@ public class Notes extends LocalPage {
             button(box, "更正", v -> { if (!busy) edit(index); });
             button(box, "删除", v -> { if (!busy) confirm(index, null, null); });
         }
-        if (count>visible) button(column,"再显示 12 条",v -> {visible+=PAGE;render();});
-        message.setText("匹配 " + count + " 条  ·  共 " + items.length() + " 条" +
-            (items.length() >= NoteStore.LIMIT ? "  ·  已达上限" : ""));
+        message.setText(fixed==column.getChildCount()?"这件事已删除。":"");
     }
 
     private void edit(int index) { edit(index,null); }
