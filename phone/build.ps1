@@ -24,7 +24,7 @@ if (!(Test-Path $ks)) {
   Invoke-BuildTool 'keytool' @('-genkeypair','-keystore',$ks,'-storepass:file',$passfile,'-alias','lab','-keyalg','RSA','-keysize','3072','-validity','3650','-dname','CN=Secretary Local Test','-storetype','PKCS12')
 }
 Invoke-BuildTool "$bt\aapt2.exe" @('link','-o',"$build\base.apk",'-I',$platform,'--manifest',"$src\AndroidManifest.xml",'-A',"$Work\assets")
-Invoke-BuildTool 'javac' @('-encoding','UTF-8','-source','8','-target','8','-bootclasspath',"$bt\core-lambda-stubs.jar;$platform",'-d',"$build\classes","$src\Main.java","$src\Mic.java","$src\LocalPage.java","$src\Info.java","$src\Notes.java","$src\NoteStore.java")
+Invoke-BuildTool 'javac' @('-encoding','UTF-8','-source','8','-target','8','-bootclasspath',"$bt\core-lambda-stubs.jar;$platform",'-d',"$build\classes","$src\Main.java","$src\Mic.java","$src\WakeTone.java","$src\BargeGate.java","$src\LocalPage.java","$src\Info.java","$src\Notes.java","$src\NoteStore.java")
 Invoke-BuildTool 'jar' @('cf',"$build\classes.jar",'-C',"$build\classes",'.')
 Invoke-BuildTool 'java' @('-cp',"$bt\lib\d8.jar",'com.android.tools.r8.D8','--min-api','26','--lib',$platform,'--output',"$build\dex","$build\classes.jar")
 Push-Location "$build\dex"

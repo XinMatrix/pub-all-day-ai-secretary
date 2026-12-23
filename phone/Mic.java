@@ -4,6 +4,7 @@ import android.app.*;
 import android.content.*;
 import android.content.pm.ServiceInfo;
 import android.media.*;
+import android.media.audiofx.AcousticEchoCanceler;
 import android.os.*;
 import android.speech.tts.*;
 import java.io.*;
@@ -19,6 +20,19 @@ import org.json.JSONObject;
 public class Mic extends Service {
     static volatile String state="等待连接", metrics="等待电脑回执";
     static volatile boolean active, cloudMode, recordMode;
+    static volatile boolean speaking, bargeMode;
+    static volatile boolean inChat, thinking;
+    static volatile String conversation="";
+    private static volatile boolean leaveRequested, leaving;
+    static void requestLeave() {
+        if(active && cloudMode && !leaving) {
+            leaving=true;
+            leaveRequested=true;
+            conversation="正在结束对话…";
+        }
+    }
+    private static volatile boolean manualCut;
+    static void requestCut() { if(active && speaking && bargeMode) manualCut=true; }
     private static final ArrayDeque<String> lines=new ArrayDeque<>();
     static synchronized String history(){return lines.isEmpty()?"尚无事件":String.join("\n\n",lines);}
     private static synchronized void log(String s){
@@ -28,7 +42,13 @@ public class Mic extends Service {
     private volatile boolean finished, ready;
     private volatile Socket socket;
     private volatile int sent;
-    private volatile long muteUntil;
+    private volatile long muteUntil, cueUntil;
+    private int lastWake;
+    private String waiting = "等待唤醒 · 请看电脑面板";
+    private final java.util.concurrent.atomic.AtomicInteger cueReceipt =
+        new java.util.concurrent.atomic.AtomicInteger();
+    private volatile boolean cuePlaying;
+    private final short[] cue = WakeTone.samples();
     private PowerManager.WakeLock lock;
     private TextToSpeech engine;
     private Notification.Builder notice;
@@ -38,8 +58,13 @@ public class Mic extends Service {
     @Override public int onStartCommand(Intent i,int flags,int startId) {
         if(i==null || "stop".equals(i.getAction())) {stopSelf();return START_NOT_STICKY;}
         if(active) return START_NOT_STICKY;
-        cloudMode=i.getBooleanExtra("cloud",false);
-        recordMode=i.getBooleanExtra("archive",false);
+        String mode=i.getStringExtra("mode");
+        if(mode==null){stopSelf();return START_NOT_STICKY;}
+        cloudMode=bargeMode=mode.endsWith("-chat");
+        recordMode="record".equals(mode);
+        inChat=thinking=leaveRequested=leaving=false;
+        conversation="配对中";
+        speaking=manualCut=false;
         active=true;
         synchronized(Mic.class){lines.clear();}
         state="正在配对";
@@ -67,11 +92,9 @@ public class Mic extends Service {
             return START_NOT_STICKY;
         }
         lock=getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Secretary:Mic");
-        long limit = recordMode ? 86400000L : 600000L;
-        lock.acquire(limit + 10000L);
-        ui.postDelayed(()->{if(!finished){log("本轮已到时限");stopSelf();}},limit);
+        lock.acquire(86410000L);
         if(cloud) setupVoice();
-        new Thread(()->capture(pin,cloud),"capture").start();
+        new Thread(()->capture(pin,mode,cloud),"capture").start();
         return START_NOT_STICKY;
     }
 
@@ -87,11 +110,54 @@ public class Mic extends Service {
         }));
     }
     private void speak(String text) {
-        if(finished || !ready || engine==null) return;
+        if(finished || leaving || !ready || engine==null) return;
         muteUntil=SystemClock.elapsedRealtime()+1100;
         if(engine.speak(text,TextToSpeech.QUEUE_FLUSH,null,"answer")==TextToSpeech.ERROR)
             log("本地播报不可用，请看文字");
     }
+    private void confirmWake(int id) {
+        if (finished || leaving || !cloudMode || id<=lastWake) return;
+        lastWake=id;
+        inChat=true;
+        conversation="已唤醒 · 听完双响请说";
+        cuePlaying=true;
+        new Thread(()->{
+            boolean ok=false;
+            AudioTrack track=null;
+            try {
+                AudioManager audio=getSystemService(AudioManager.class);
+                if (finished || leaving || audio==null || audio.isStreamMute(AudioManager.STREAM_MUSIC)
+                        || audio.getStreamVolume(AudioManager.STREAM_MUSIC)==0) return;
+                track=new AudioTrack.Builder()
+                    .setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                    .setAudioFormat(new AudioFormat.Builder().setSampleRate(WakeTone.RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+                    .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(cue.length*2).build();
+                if(track.write(cue,0,cue.length)!=cue.length || finished || leaving) return;
+                long start=SystemClock.elapsedRealtime();
+                cueUntil=start+550;
+                track.play();
+                while(!finished && !leaving && SystemClock.elapsedRealtime()-start<900) {
+                    if(track.getPlaybackHeadPosition()>=cue.length) { ok=true;break; }
+                    SystemClock.sleep(10);
+                }
+            } catch(RuntimeException ignored) {
+                // Capture and the active conversation are independent of playback.
+            } finally {
+                if(track!=null)track.release();
+                cuePlaying=false;
+                if(!finished && !leaving) {
+                    cueReceipt.set(0x10000000 | ((id & 127)<<20) | (ok?0:0x08000000));
+                    log(ok?"双响播放完成 · 请说":"双响静音或未完成 · 可直接说，请检查媒体音量");
+                    if(inChat)conversation="已唤醒 · 请说";
+                }
+            }
+        },"wake-tone").start();
+    }
+
     private SSLSocket connect() throws Exception {
         String host;
         try(BufferedReader br=new BufferedReader(new InputStreamReader(getAssets().open("host")))){
@@ -119,24 +185,39 @@ public class Mic extends Service {
         s.startHandshake();
         return s;
     }
-    private void capture(String pin,boolean cloud){
+    private void capture(String pin,String mode,boolean cloud){
         AudioRecord mic=null;
+        AcousticEchoCanceler echo=null;
         try(SSLSocket s=connect()){
             DataOutputStream out=new DataOutputStream(new BufferedOutputStream(s.getOutputStream()));
             BufferedReader in=new BufferedReader(new InputStreamReader(s.getInputStream(),StandardCharsets.UTF_8));
-            String mode = recordMode ? (cloud ? "record-cloud" : "record") : (cloud ? "cloud" : "local");
             out.writeBytes(pin+" "+mode+"\n");out.flush();
             String first=in.readLine();
-            if(!"OK".equals(first)){
+            if(cloud && "OK record".equals(first) && "auto-cloud-barge-chat".equals(mode)) recordMode=true;
+            else if(!(cloud ? "OK cloud".equals(first) : "OK".equals(first))){
                 log("NO_ARCHIVE".equals(first)?"电脑未启用记录目录，未开始收音":
+                    "NO_KEY".equals(first)?"电脑未配置云端，可选仅局域网":
                     "BUSY".equals(first)?"电脑已有连接":"配对失败，请检查配对码、电脑和云端配置");return;
             }
             if(finished) return;
+            ui.postDelayed(()->{if(!finished){log("本轮已到时限");stopSelf();}},
+                recordMode ? 86400000L : 600000L);
+            conversation=waiting;
             int min=AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
             if(min<=0)throw new IOException("Audio unavailable");
-            mic=new AudioRecord(MediaRecorder.AudioSource.MIC,16000,AudioFormat.CHANNEL_IN_MONO,
+            mic=new AudioRecord(bargeMode ? MediaRecorder.AudioSource.VOICE_COMMUNICATION :
+                MediaRecorder.AudioSource.MIC,16000,AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,Math.max(min*2,16000));
             if(mic.getState()!=AudioRecord.STATE_INITIALIZED) throw new IOException("Mic init");
+            if(bargeMode) {
+                boolean enabled=false;
+                try {
+                    if(AcousticEchoCanceler.isAvailable())
+                        echo=AcousticEchoCanceler.create(mic.getAudioSessionId());
+                    if(echo!=null){ echo.setEnabled(true); enabled=echo.getEnabled(); }
+                } catch(RuntimeException ignored) { }
+                log(enabled?"系统回声消除已启用":"未确认回声消除，请用耳机测试插话");
+            }
             mic.startRecording();
             if(mic.getRecordingState()!=AudioRecord.RECORDSTATE_RECORDING) throw new IOException("Mic denied");
             if(finished) return;
@@ -151,6 +232,21 @@ public class Mic extends Service {
             });
             log("配对成功，开始采集 16 kHz 单声道");
             new Thread(()->receive(in),"receipts").start();
+            BargeGate gate=new BargeGate();
+            BargeGate.Sink send=(pcm,cut)->{
+                int flags=cut ? 0x80000000 : (speaking ? 0x40000000 : 0);
+                if(leaveRequested){
+                    leaveRequested=false;
+                    flags=0x20000000;
+                }
+                // Bits 0..19 cover 24 hours at 10 Hz. Only reply to a numbered wake.
+                flags |= cueReceipt.getAndSet(0);
+                out.writeInt((++sent) | flags);
+                out.write(pcm);
+                out.flush();
+            };
+            boolean stopping=false;
+            long playbackTail=0;
             byte[] frame=new byte[3200];
             while(!finished){
                 int offset=0;
@@ -161,13 +257,41 @@ public class Mic extends Service {
                 }
                 if(finished) break;
                 long now=SystemClock.elapsedRealtime();
-                if(ready && engine!=null && engine.isSpeaking())muteUntil=now+500;
-                if(now<muteUntil)Arrays.fill(frame,(byte)0);
-                out.writeInt(++sent);out.write(frame);out.flush();
+                if(now<cueUntil) WakeTone.reduceEcho(frame);
+                boolean playing=ready && engine!=null && engine.isSpeaking();
+                if(leaving && playing && !stopping){
+                    stopping=true;
+                    engine.stop();
+                    muteUntil=now+300;
+                }
+                if(!playing) stopping=false;
+                boolean manual=bargeMode && manualCut;
+                manualCut=false;
+                speaking=playing && !stopping;
+                if(speaking) playbackTail=now+300;
+                if(bargeMode && !leaving && (speaking || manual || now<playbackTail)) {
+                    if(gate.feed(frame,true,manual,send)) {
+                        stopping=true;
+                        speaking=false;
+                        playbackTail=0;
+                        muteUntil=0;
+                        if(!finished) engine.stop();
+                        log(manual?"已按键打断，请继续说":"检测到插话，已停止播报");
+                    } else muteUntil=0;
+                } else {
+                    if(playing && !stopping) muteUntil=now+500;
+                    if(now<muteUntil)Arrays.fill(frame,(byte)0);
+                    gate.feed(frame,false,false,send);
+                }
+                if(!speaking && playbackTail!=0 && now>=playbackTail) {
+                    playbackTail=0;
+                    log("播报结束 · 本轮未触发打断的短声累计 "+gate.rejectedCount()+" 次");
+                }
             }
         }catch(Exception ex){
             if(!finished) log("连接或录音中断 · "+ex.getClass().getSimpleName()+"，请检查同一 Wi-Fi 和电脑服务");
         }finally{
+            if(echo!=null)echo.release();
             if(mic!=null)mic.release();
             if(!finished)ui.post(()->{if(!finished)stopSelf();});
         }
@@ -179,13 +303,31 @@ public class Mic extends Service {
                 if(line==null)break;
                 JSONObject event=new JSONObject(line);
                 if(event.has("frames")){
+                    if(cloudMode && !leaving) {
+                        String address=event.optString("wake_word","");
+                        if(!address.isEmpty()) waiting="等待唤醒 · 说「"+address+"」";
+                        inChat=event.optBoolean("chat_active");
+                        thinking=event.optBoolean("chat_busy");
+                        int left=event.optInt("chat_left");
+                        if(speaking) conversation="正在播报 · 可以直接插话";
+                        else if(cuePlaying) conversation="已唤醒 · 听完双响请说";
+                        else if(thinking) conversation="正在听取或处理语音…";
+                        else if(inChat && left>0) conversation=(event.optInt("chat_turns")==0 ? "已唤醒 · 请说" : "可直接追问")+" · 剩余 "+left+" 秒";
+                        else conversation=waiting;
+                    }
                     metrics="手机已发 "+sent+" 帧　电脑已收 "+event.getInt("frames")+" 帧\n"+
                         event.getInt("db")+" dBFS　分段 "+event.getInt("segments")+"　缺帧 "+event.getInt("lost")+
+                        (cloudMode?"\n唤醒 "+event.optInt("wakes")+" 次　双响完成 "+event.optInt("chimes")+" 次":"")+
                         (recordMode?"\n电脑已加密保存 "+event.optInt("saved")+" 段":"");
                 }else{
+                    if(event.optBoolean("left_chat")){
+                        leaving=inChat=thinking=false;
+                        conversation=waiting;
+                    }
                     String msg=event.getString("text");
                     log(msg);
-                    if(event.has("answer")){
+                    if(event.has("wake_id")) confirmWake(event.optInt("wake_id"));
+                    if(event.has("answer") && !leaving){
                         String reply=event.getString("answer");
                         ui.post(()->speak(reply));
                     }
@@ -196,6 +338,7 @@ public class Mic extends Service {
     }
     @Override public void onDestroy(){
         finished=true;
+        speaking=manualCut=false;
         ready=false;
         ui.removeCallbacksAndMessages(null);
         Socket s=socket;

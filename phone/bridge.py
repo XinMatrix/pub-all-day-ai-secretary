@@ -18,11 +18,13 @@ from pathlib import Path
 
 import aiohttp
 from aiohttp import web
+from conversation import ADDRESS, Conversation, Decision, SYSTEM, SYLLABLES, wake_prompt
+from wake import Model, Receipts
 
 ASR = "https://api.deepseek.com/v1/tools/asr"
 CHAT = "https://api.deepseek.com/chat/completions"
 FRAME = 3200
-LIMIT = 600
+SHORT_SESSION = 600  # Local short-test recording duration, independent of API use.
 DAY = 24 * 3600
 
 
@@ -35,8 +37,7 @@ def wav_bytes(pcm):
 
 
 def question(text):
-    match = re.match(r"^\s*小智[、，,。\s]*小智[，,。！!：:、\s]*(.*)$", text)
-    return match[1].strip() if match else ""
+    return wake_prompt(text) or ""
 
 
 class Segmenter:
@@ -47,16 +48,24 @@ class Segmenter:
         self.quiet = self.loud = 0
         self.floor = -62.0
         self.db = -96
+        self.cut_frames = 0
 
-    def feed(self, frame):
+    def feed(self, frame, cut=False):
         samples = struct.unpack("<1600h", frame)
         power = sum(x*x for x in samples) / len(samples)
         self.db = max(-96, round(10 * math.log10(max(1, power) / 32768**2)))
         loud = self.db >= max(-45, min(-26, self.floor + 10))
+        # The phone has already qualified the interruption. A quiet syllable
+        # between two voiced frames must not make the PC discard the start.
+        if cut:
+            self.cut_frames = 4
+        confirmed = self.cut_frames > 0 and self.db >= -45
+        self.cut_frames = max(0, self.cut_frames - 1)
+        loud = loud or confirmed
         if not self.frames:
             self.before.append(frame)
             self.loud = self.loud + 1 if loud else 0
-            if self.loud < 2:
+            if self.loud < 2 and not confirmed:
                 if not loud:
                     self.floor = .96 * self.floor + .04 * self.db
                 return None
@@ -66,41 +75,76 @@ class Segmenter:
             self.frames.append(frame)
         self.quiet = 0 if loud else self.quiet + 1
         if self.quiet >= 8 or len(self.frames) >= 150:
-            result = b"".join(self.frames)
-            self.frames = []
-            self.quiet = self.loud = 0
-            return result
+            return self.finish()
+
+    def finish(self):
+        result = b"".join(self.frames)
+        self.frames = []
+        self.quiet = self.loud = self.cut_frames = 0
+        return result
 
 
-async def deepseek(client, key, pcm, emit):
+def dialogue(text, prior=None):
+    prompt = question(text)
+    if prompt:
+        return [{"role": "user", "content": prompt}]
+    if not prior or not text.strip():
+        return []
+    return [{"role": "user", "content": prior[0]},
+            {"role": "assistant", "content": prior[1]},
+            {"role": "user", "content": text}]
+
+
+def token_counts(usage):
+    if not isinstance(usage, dict):
+        return None
+    prompt = usage.get("prompt_tokens")
+    output = usage.get("completion_tokens")
+    hit = usage.get("prompt_cache_hit_tokens", 0)
+    if not all(type(n) is int and n >= 0 for n in (prompt, output, hit)) or hit > prompt:
+        return None
+    return hit, prompt - hit, output
+
+
+async def deepseek(client, key, pcm, emit, prior=None, usage=None, prepare=None):
     headers = {"Authorization": "Bearer " + key}
     data = aiohttp.FormData()
     data.add_field("file", wav_bytes(pcm), filename="sample.wav", content_type="audio/wav")
     async with client.post(ASR, headers=headers, data=data, allow_redirects=False) as response:
         response.raise_for_status()
-        text = (await response.json())["text"].strip()[:600]
+        data = await response.json()
+        if usage:
+            ms = data.get("duration_ms")
+            usage("asr", ms if type(ms) is int and ms > 0 else len(pcm) // 32)
+        text = data["text"].strip()[:600]
     if not text:
         await emit("没有识别出文字")
         return
     await emit("转写 · " + text)
-    prompt = question(text)
-    if not prompt:
+    messages = prepare(text) if prepare else dialogue(text, prior)
+    if not messages:
         return
-    payload = {"model": "deepseek-flash", "max_tokens": 140, "thinking": {"type": "disabled"},
-               "messages": [{"role": "system", "content": "你是80号语音测试助手。只用一两句简短中文回答。不执行操作，不声称保存、提醒、发送或控制任何设备。"},
-                            {"role": "user", "content": prompt}]}
+    payload = {"model": "deepseek-flash", "max_tokens": 256, "thinking": {"type": "disabled"},
+               "response_format": {"type": "json_object"},
+               "messages": [{"role": "system", "content": SYSTEM}, *messages]}
     async with client.post(CHAT, headers=headers, json=payload, allow_redirects=False) as response:
         response.raise_for_status()
-        answer = (await response.json())["choices"][0]["message"]["content"].strip()[:220]
-    if answer:
-        await emit("回答 · " + answer, answer)
+        result = await response.json()
+        if usage:
+            usage("flash", token_counts(result.get("usage")))
+        decision = Decision.parse(result["choices"][0], messages[-1]["content"])
+    if decision.action == "reply":
+        await emit("回答 · " + decision.reply, decision.reply)
+    return decision
 
 
 class Lab:
-    def __init__(self, root, key=None, archive=None):
+    def __init__(self, root, key=None, archive=None, meter=None):
         self.root = root
+        self.meter = meter
+        self.model = None
+        self.use_audio = True
         self.archive = archive
-        self.budget = LIMIT
         self.connection = None
         self.key = key
         self.host = (root / "assets/host").read_text().strip()
@@ -113,7 +157,6 @@ class Lab:
         self.events = collections.deque(maxlen=60)
         self.metrics = {}
         self.stop = asyncio.Event()
-        self.audio_seconds = 0
         self.note("等待手机接入")
 
     def note(self, msg):
@@ -121,6 +164,15 @@ class Lab:
         self.events.appendleft(entry)
         with (self.root / "events.log").open("a", encoding="utf-8") as stream:
             stream.write(entry + "\n")
+
+    def usage(self, kind, value=None):
+        if kind == "asr":
+            self.metrics["asr_ms"] += value
+        if self.meter:
+            try:
+                self.meter(kind, value)
+            except Exception:
+                self.note("用量记录失败，不影响收音")
 
     async def accept(self, reader, writer):
         owns = False
@@ -136,6 +188,14 @@ class Lab:
                 return
             auth = await asyncio.wait_for(reader.readline(), 5)
             pin, _, mode = auth.strip().partition(b" ")
+            multi = mode in (b"cloud-barge-chat", b"record-cloud-barge-chat", b"auto-cloud-barge-chat")
+            if multi:
+                mode = mode.removesuffix(b"-chat")
+                if mode == b"auto-cloud-barge":
+                    mode = b"record-cloud-barge" if self.archive else b"cloud-barge"
+            barge = mode in (b"cloud-barge", b"record-cloud-barge")
+            if barge:
+                mode = mode.removesuffix(b"-barge")
             if not hmac.compare_digest(pin, self.pin.encode()) or mode not in [b"local", b"cloud", b"record", b"record-cloud"]:
                 self.failures.append(time.monotonic())
                 writer.write(b"FAIL\n")
@@ -154,30 +214,50 @@ class Lab:
             self.busy = owns = True
             self.connection = writer
             started = time.monotonic()
-            self.metrics = dict(frames=0, segments=0, lost=0, db=-96, gap_ms=0, replies=0, saved=0)
+            self.metrics = dict(frames=0, segments=0, lost=0, db=-96, gap_ms=0, replies=0, saved=0, asr_ms=0)
+            if cloud:
+                self.usage("start")
             source = "电脑自测" if str(peer) == self.host else "局域网终端"
             self.note(source + "已连接 · " + ("云端转写" if cloud else "仅局域网") +
                       (" · 电脑加密记录" if record else " · 不存录音"))
-            writer.write(b"OK\n")
+            writer.write((b"OK record\n" if record else b"OK cloud\n") if multi else b"OK\n")
             await writer.drain()
-            await self.stream(reader, writer, cloud, started, record)
+            await self.stream(reader, writer, cloud, started, record, barge, multi)
         except (ValueError, OSError, asyncio.IncompleteReadError, asyncio.TimeoutError):
             pass
         finally:
             if owns:
                 self.busy = False
                 self.connection = None
+                if cloud:
+                    self.usage("end")
                 self.note(("本轮结束 · %.1f 秒 · " % (time.monotonic() - started)) +
                           ("%(frames)d 帧 · 缺 %(lost)d 帧 · %(segments)d 段 · "
                            "最大帧间隔 %(gap_ms)d ms · 回答 %(replies)d 次 · 保存 %(saved)d 段" % self.metrics))
             writer.close()
 
-    async def stream(self, reader, writer, cloud, started, record=False):
+    async def stream(self, reader, writer, cloud, started, record=False, barge=False, multi=False):
         queue = asyncio.Queue(maxsize=3)
         detector = Segmenter()
         previous = None
         last = 0
-        duration = DAY if record else LIMIT
+        duration = DAY if record else SHORT_SESSION
+        last_turn = pending = None
+        expires = pending_until = 0
+        generation = 0
+        chat = Conversation() if multi else None
+        processing = False
+        receipts = Receipts(self)
+        local_hit = False
+        kws = None
+        if chat and self.model and self.use_audio:
+            kws = self.model.session()
+        if chat:
+            self.metrics["wake_word"] = ADDRESS
+            self.note("唤醒路径 · " + ("声音优先 + " if kws else "") +
+                      ("完整读音" if SYLLABLES else "逐字转写"))
+        onset = None
+        clip_generation = 0
 
         async def archive_clip(clip):
             try:
@@ -187,6 +267,11 @@ class Lab:
                 raise OSError("Archive unavailable") from error
             self.metrics["saved"] += 1
             return path
+
+        def announce(clip_id, source, ms):
+            msg = receipts.wake(clip_id, source, ms)
+            if msg:
+                writer.write((json.dumps(msg, ensure_ascii=False) + "\n").encode())
 
         async def send(obj):
             writer.write((json.dumps(obj, ensure_ascii=False) + "\n").encode())
@@ -199,14 +284,37 @@ class Lab:
             await send(msg)
             if answer:
                 self.metrics["replies"] += 1
-                self.note("已下发唤醒回答")
+                self.note("已下发对话回答" if multi else "已下发唤醒回答")
 
         async def transcribe():
+            nonlocal last_turn, expires, processing, generation
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=22), trust_env=False) as client:
                 while True:
-                    clip, path = await queue.get()
+                    clip, path, prior, turn, clip_id, confirmed, closed = await queue.get()
+                    processing = True
                     ts = time.monotonic()
+                    phase = "语音转写"
+
+                    def measured(kind, value):
+                        nonlocal phase
+                        self.usage(kind, value)
+                        phase = "转写解析" if kind == "asr" else "回答格式校验"
+
+                    def prepare(text):
+                        nonlocal phase
+                        if turn != generation:
+                            return []
+                        old_epoch = chat.epoch
+                        at = time.monotonic()
+                        messages = chat.plan(text, prior, at, confirmed)
+                        if chat.epoch != old_epoch and chat.active:
+                            announce(clip_id, "转写", round(1000*(at-closed)))
+                        phase = "对话请求"
+                        return messages
+
                     async def deliver(text, answer=None):
+                        if answer and turn != generation:
+                            return
                         await emit(text, answer)
                         if path and text.startswith("转写 · "):
                             try:
@@ -214,13 +322,29 @@ class Lab:
                             except Exception:
                                 self.note("文字存储失败，录音已保留")
                     try:
-                        await deepseek(client, self.key, clip, deliver)
+                        if chat:
+                            result = await deepseek(client, self.key, clip, deliver, usage=measured, prepare=prepare)
+                            if result and turn == generation:
+                                chat.apply(result, time.monotonic())
+                                if result.action == "end":
+                                    generation += 1
+                                    self.note("语义判断 · 结束对话")
+                                    await emit("已结束对话，仍在收音")
+                                elif result.action == "pause":
+                                    self.note("语义判断 · 暂停播报")
+                                    await emit("已暂停播报，可以继续说")
+                        else:
+                            result = await deepseek(client, self.key, clip, deliver, prior, self.usage)
+                        if not chat and barge and result and result.action == "reply" and not prior and turn == generation:
+                            last_turn = (result.prompt, result.reply)
+                            expires = time.monotonic() + 60
                         self.note("云端处理完成 · %.1f 秒" % (time.monotonic()-ts))
-                    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError, IndexError) as err:
+                    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError, IndexError, TypeError) as err:
                         status = getattr(err, "status", None) or type(err).__name__
-                        self.note(f"云端请求失败 · {status}")
-                        await emit(f"云端请求失败 · {status}，继续采集")
+                        self.note(f"{phase}失败 · {status}")
+                        await emit(f"{phase}失败 · {status}，继续采集")
                     finally:
+                        processing = False
                         del clip
 
         worker = asyncio.create_task(transcribe()) if cloud else None
@@ -239,15 +363,70 @@ class Lab:
                         self.note(f"接收停顿 · {gap} ms")
                 previous = now
                 seq = struct.unpack(">I", packet[:4])[0]
+                playing = multi and bool(seq & 0x40000000)
+                leave = multi and bool(seq & 0x20000000)
+                if multi:
+                    if seq & 0x10000000:
+                        receipts.receive(seq)
+                        seq &= ~0x1ff00000
+                    seq &= ~0x60000000
+                cut = barge and bool(seq & 0x80000000)
+                if cut:
+                    seq &= 0x7fffffff
                 if seq <= last or seq > duration * 10 + 500 or self.metrics["frames"] > 10*(time.monotonic()-started)+30:
                     self.note("帧序或速率异常，已断开")
                     break
                 self.metrics["lost"] += seq - last - 1
                 last = seq
                 self.metrics["frames"] += 1
-                clip = detector.feed(packet[4:])
+                if leave:
+                    generation += 1
+                    chat.close()
+                    self.note("按键结束对话 · 等待唤醒")
+                    await send({"text": "已退出对话，仍在收音", "left_chat": True})
+                elif cut and chat:
+                    generation += 1
+                    self.note("手机已打断播报 · 连续对话")
+                elif cut:
+                    generation += 1
+                    pending = last_turn if now <= expires else None
+                    last_turn = None
+                    pending_until = now + 4
+                    self.note("手机已打断播报" + (" · 等待更正" if pending else " · 需重新唤醒"))
+                if pending and not detector.frames and now > pending_until:
+                    pending = None
+                if chat and not detector.frames and not detector.loud:
+                    onset = chat.ticket(now)
+                    clip_generation = generation
+                clip = detector.feed(packet[4:], cut=cut and multi)
                 self.metrics["db"] = detector.db
+                if (kws and detector.frames and not local_hit and not playing and
+                        clip_generation == generation):
+                    try:
+                        lag = kws.feed(packet[4:], detector)
+                    except Exception as exc:
+                        self.note("声音检测已降级为转写 · " + type(exc).__name__)
+                        kws = self.model = None
+                        lag = None
+                    if lag is not None:
+                        # Invalidate any old answer still in the cloud. An early
+                        # activation also lets the next clip get a ticket immediately.
+                        generation += 1
+                        clip_generation = generation
+                        chat.activate(now)
+                        onset = chat.epoch
+                        local_hit = True
+                        announce(self.metrics["segments"] + 1, "声音", lag)
+                        await asyncio.wait_for(writer.drain(), 3)
+                        # Isolate a standalone call before the phone chimes. Do not
+                        # split a continuous question or drop any captured frames.
+                        if detector.quiet >= 2:
+                            clip = detector.finish()
                 if clip:
+                    prior, pending = pending, None
+                    confirmed, local_hit = local_hit, False
+                    if kws:
+                        kws.reset()
                     self.metrics["segments"] += 1
                     secs = len(clip)/32000
                     label = "片段 %d · %.1f 秒" % (self.metrics["segments"], secs)
@@ -256,18 +435,24 @@ class Lab:
                         label += " · 电脑已加密保存"
                     self.note(label)
                     if cloud:
-                        if self.audio_seconds + math.ceil(secs) > self.budget:
-                            label += " · 本次服务的云端额度已用完"
-                        elif queue.full():
+                        if queue.full():
                             label += " · 转写拥堵，本段未上传"
                         else:
-                            self.audio_seconds += math.ceil(secs)
-                            queue.put_nowait((clip, path))
+                            queue.put_nowait((clip, path, onset if chat else prior,
+                                              clip_generation if chat else generation,
+                                              self.metrics["segments"], confirmed, now))
                             label += " · 等待转写"
                     await emit(label)
                     del clip
+                if chat:
+                    busy = processing or not queue.empty() or bool(detector.frames)
+                    if chat.tick(now, playing and not cut, busy):
+                        self.note("对话超时 · 等待唤醒")
+                    self.metrics.update(chat.status(now, busy))
                 if seq == 1 or self.metrics["frames"] % 5 == 0:
                     await send(self.metrics)
+                    if chat and self.metrics["frames"] == 1:
+                        await emit(f"本轮唤醒词「{ADDRESS}」· 听到双响后再提问")
         finally:
             if worker:
                 worker.cancel()
@@ -293,10 +478,19 @@ class Lab:
         headers = {"Cache-Control": "no-store", "X-Frame-Options": "DENY",
                    "Content-Security-Policy": "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"}
         if request.path == "/state":
-            return web.json_response({"busy": self.busy, "events": list(self.events),
-                                      "archive": bool(self.archive), "remaining": self.budget-self.audio_seconds,
+            return web.json_response({"busy": self.busy, "events": list(self.events), "wake_word": ADDRESS,
+                                      "audio_ready": bool(self.model), "audio_enabled": self.use_audio,
+                                      "phonetic": bool(SYLLABLES),
+                                      "archive": bool(self.archive),
                                       **self.metrics},
                                      headers=headers)
+        if (request.path == "/wake-mode" and request.method == "POST"
+                and request.headers.get("X-Wake") in ("audio", "text")):
+            if self.busy or not self.model:
+                raise web.HTTPConflict()
+            self.use_audio = request.headers["X-Wake"] == "audio"
+            self.note("下轮唤醒 · " + ("声音优先" if self.use_audio else "仅转写"))
+            return web.Response(text="OK")
         if request.path == "/stop" and request.method == "POST" and request.headers.get("X-Stop") == "yes":
             self.stop.set()
             return web.Response(text="OK")
@@ -328,6 +522,7 @@ class Lab:
                     app.router.add_get("/{path:.*}", handler)
                     if port == 18445:
                         app.router.add_post("/stop", handler)
+                        app.router.add_post("/wake-mode", handler)
                     runner = web.AppRunner(app, access_log=None)
                     await runner.setup()
                     servers.append(runner)
@@ -349,15 +544,13 @@ class Lab:
                 self.note("服务退出")
 
 
-if __name__ == "__main__":
+def main(meter=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("work", type=Path)
     parser.add_argument("--key-file", type=Path)
+    parser.add_argument("--wake-model", type=Path)
     parser.add_argument("--archive-dir", type=Path)
-    parser.add_argument("--cloud-seconds", type=int, default=LIMIT)
     args = parser.parse_args()
-    if not 0 <= args.cloud_seconds <= DAY:
-        parser.error("Cloud budget must be 0..86400 seconds")
     key = args.key_file.read_text(encoding="utf-8-sig").strip() if args.key_file else None
     if key and not re.fullmatch(r"sk-[a-zA-Z0-9_-]{20,128}", key):
         raise SystemExit("Invalid key file")
@@ -365,6 +558,15 @@ if __name__ == "__main__":
     if args.archive_dir:
         from pc_archive import Archive
         archive = Archive(args.archive_dir)
-    lab = Lab(args.work, key, archive)
-    lab.budget = args.cloud_seconds
+    lab = Lab(args.work, key, archive, meter)
+    if args.wake_model:
+        try:
+            lab.model = Model(args.wake_model)
+            lab.note("本地声音模型已预热")
+        except Exception as exc:
+            lab.note("声音检测不可用，使用转写唤醒 · " + type(exc).__name__)
     asyncio.run(lab.serve())
+
+
+if __name__ == "__main__":
+    main()
