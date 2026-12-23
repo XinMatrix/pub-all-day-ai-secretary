@@ -40,6 +40,17 @@ public class Mic extends Service {
         while(lines.size()>35) lines.removeLast();
     }
     private volatile boolean finished, ready;
+    private volatile boolean privatePlayback;
+    private boolean assistantMode;
+    private static volatile Mic running;
+
+    static void announceReminder() {
+        Mic service=running;
+        if (service!=null) service.ui.post(() -> {
+            if (!service.finished && service.assistantMode && !speaking && !thinking && !inChat)
+                service.speak("有一条提醒到时间了，请查看手机。");
+        });
+    }
     private volatile Socket socket;
     private volatile int sent;
     private volatile long muteUntil, cueUntil;
@@ -60,7 +71,8 @@ public class Mic extends Service {
         if(active) return START_NOT_STICKY;
         String mode=i.getStringExtra("mode");
         if(mode==null){stopSelf();return START_NOT_STICKY;}
-        cloudMode=bargeMode=mode.endsWith("-chat");
+        assistantMode="assist/1".equals(mode) || "assist-auto/1".equals(mode);
+        cloudMode=bargeMode=assistantMode || mode.endsWith("-chat");
         recordMode="record".equals(mode);
         inChat=thinking=leaveRequested=leaving=false;
         conversation="配对中";
@@ -166,7 +178,7 @@ public class Mic extends Service {
             BufferedReader in=new BufferedReader(new InputStreamReader(s.getInputStream(),StandardCharsets.UTF_8));
             out.writeBytes(pin+" "+mode+"\n");out.flush();
             String first=in.readLine();
-            if(cloud && "OK record".equals(first) && "auto-cloud-barge-chat".equals(mode)) recordMode=true;
+            if(cloud && "OK record".equals(first) && (assistantMode || "auto-cloud-barge-chat".equals(mode))) recordMode=true;
             else if(!(cloud ? "OK cloud".equals(first) : "OK".equals(first))){
                 log("NO_ARCHIVE".equals(first)?"电脑未启用记录目录，未开始收音":
                     "NO_KEY".equals(first)?"电脑未配置云端，可选仅局域网":
@@ -195,6 +207,9 @@ public class Mic extends Service {
             if(mic.getRecordingState()!=AudioRecord.RECORDSTATE_RECORDING) throw new IOException("Mic denied");
             if(finished) return;
             capturing=true;
+            running=this;
+            if (assistantMode) log("assist-auto/1".equals(mode) ?
+                "已开启日常记忆筛选 · 长期记录仅存手机" : "仅在对话中处理委托 · 日常记忆筛选关闭");
             state=(recordMode?"电脑记录中":"收音中")+(cloud?" · 云端转写":" · 仅局域网");
             ui.post(()->{
                 if(finished) return;
@@ -233,6 +248,9 @@ public class Mic extends Service {
                 long now=SystemClock.elapsedRealtime();
                 if(now<cueUntil) WakeTone.reduceEcho(frame);
                 boolean playing=ready && engine!=null && engine.isSpeaking();
+                if(privatePlayback && !playing && now>=muteUntil) privatePlayback=false;
+                if(privatePlayback && playing) muteUntil=now+700;
+                if(privatePlayback) Arrays.fill(frame,(byte)0);
                 if(leaving && playing && !stopping){
                     stopping=true;
                     engine.stop();
@@ -276,7 +294,18 @@ public class Mic extends Service {
                 String line=in.readLine();
                 if(line==null)break;
                 JSONObject event=new JSONObject(line);
-                if(event.has("frames")){
+                if (event.has("assistant") && assistantMode) {
+                    JSONObject task=event.getJSONObject("assistant");
+                    boolean privateAnswer="recall".equals(task.optString("action"));
+                    Assistant.accept(this,task,true,() -> !finished && !leaving && running==this,reply -> {
+                        if (privateAnswer) {
+                            if (!Assistant.unlocked(this)) return;
+                            privatePlayback=true;
+                        }
+                        log("秘书已处理 · 详情见任务中心");
+                        speak(reply);
+                    });
+                } else if(event.has("frames")){
                     if(cloudMode && !leaving) {
                         String address=event.optString("wake_word","");
                         if(!address.isEmpty()) waiting="等待唤醒 · 说「"+address+"」";
@@ -312,6 +341,7 @@ public class Mic extends Service {
     }
     @Override public void onDestroy(){
         finished=true;
+        if (running==this) running=null;
         speaking=manualCut=false;
         ready=false;
         ui.removeCallbacksAndMessages(null);

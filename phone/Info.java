@@ -50,6 +50,7 @@ public class Info extends LocalPage {
         super.onCreate(state);
         label(column, "手机信息与权限", 26);
         label(column, "查看仅限本机。选择文字后可核对并存入记忆，发送到电脑要另行确认。系统授权可能保留，可逐项撤销。", 15);
+        button(column,"通知收件箱 · 单独管理",v -> open(Inbox.class));
         LinearLayout box = card("备忘录与本机记忆", "手动输入或粘贴一条笔记，确认后加密保存。不能读取小米笔记整库。");
         button(box, "打开本机记忆", v -> startActivity(new Intent(this, Notes.class)));
 
@@ -80,7 +81,7 @@ public class Info extends LocalPage {
         permission(CALENDAR, "日历", "默认统计未来 24 小时的日程数量。另点选择才会展示前 20 项标题和开始时间。");
         permission(LOCATION, "大致位置", "仅查看系统缓存的网络粗略位置与记录时间，可能已过期。不持续定位。");
 
-        box = card("收音与通知", "仅用于收音状态和停止按钮。未接入其他应用的通知或消息。");
+        box = card("收音与通知", "此处管理本应用收音和提醒通知。其他应用通知须在收件箱另行开启。");
         audio = label(box, "", 15);
         button(box, "管理本应用通知", v -> launch(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
             .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()), -1));

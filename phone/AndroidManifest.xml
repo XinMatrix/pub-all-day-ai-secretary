@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="top.xinmatrix.secretarylab" android:versionCode="9" android:versionName="0.7">
+    package="top.xinmatrix.secretarylab" android:versionCode="10" android:versionName="0.8">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
@@ -11,6 +11,7 @@
     <uses-permission android:name="android.permission.READ_CALENDAR"/>
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
     <queries>
+        <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
         <intent><action android:name="android.intent.action.OPEN_DOCUMENT"/><data android:mimeType="image/*"/></intent>
         <intent><action android:name="android.intent.action.OPEN_DOCUMENT"/><data android:mimeType="video/*"/></intent>
         <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent></queries>
@@ -25,6 +26,12 @@
         <activity android:name=".Info" android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".Notes" android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".Sync" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".Inbox" android:exported="false"/>
+        <service android:name=".Inbox$Listener" android:label="80号秘书 · 已选通知"
+            android:exported="false" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
+        </service>
+        <activity android:name=".Tasks" android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".Health" android:exported="false"/>
         <receiver android:name=".Reminder" android:exported="false"/>
         <service android:name=".Mic" android:foregroundServiceType="microphone"

@@ -12,6 +12,7 @@ import org.json.*;
 
 // One bounded, device-local notebook. Never recreate a lost key over an existing file.
 final class NoteStore {
+    static final int LIMIT=500;
     private static final String ALIAS = "secretary.notes.v1";
     private final AtomicFile file;
     private final KeyStore store;

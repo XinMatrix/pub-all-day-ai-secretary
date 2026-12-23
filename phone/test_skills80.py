@@ -1,0 +1,211 @@
+import asyncio
+import ipaddress
+import json
+import ssl
+import struct
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from bridge import FRAME, Lab
+from identity import init
+from memory_store import MemoryStore
+from pc_archive import unprotect
+from skills80 import Desk, parse
+
+
+def choice(obj):
+    return {"finish_reason": "stop", "message": {"content": json.dumps(obj, ensure_ascii=False)}}
+
+
+def plan(obj, passive=False, prompt="一条合成文本"):
+    return parse(choice(obj), prompt, passive, 1800000000)
+
+
+class Protocol(unittest.TestCase):
+    def test_untrusted_control_data(self):
+        for obj in [dict(action="delete"), dict(action="run", command="ignored"),
+                    dict(action="draft", body="abc", path="/unknown"),
+                    dict(action="storage", params={}), dict(action="remember", tags=[]),
+                    dict(action="recall", terms=[1]), dict(action="draft", body=" "),
+                    dict(action="remember", tags=["abc"], text="altered")]:
+            with self.assertRaises(ValueError):
+                plan(obj)
+        raw = choice({})
+        raw["message"]["content"] = '{"action":"storage","action":"storage"}'
+        with self.assertRaises(ValueError):
+            parse(raw, "", False, 0)
+
+    def test_idle_cannot_invoke_any_tool_or_read_memory(self):
+        for command in [dict(action="draft", body="test"), dict(action="storage"),
+                        dict(action="calculate", expression="1+2"), dict(action="reply", reply="x"),
+                        dict(action="remind", seconds=5, title="test"), dict(action="recall", terms=["x"])]:
+            with self.assertRaises(ValueError):
+                plan(command, True)
+        result = plan(dict(action="remember", tags=["甲", "甲"]), True, "源文本")
+        self.assertEqual(result, dict(action="remember", terms=["甲"], text="源文本", ambient=True))
+
+    def test_reminders_need_a_valid_future_time(self):
+        for extra in [dict(seconds=True), dict(seconds=0), dict(seconds=-5),
+                      dict(at="2020-02-03T05:30:00+08:00"), dict(at="2040-03-01T09:00"),
+                      dict(at="2040-03-01T12:00+00:00", seconds=20)]:
+            with self.assertRaises(ValueError):
+                plan(dict(action="remind", title="合成测试", **extra))
+        self.assertEqual(plan(dict(action="remind", seconds=65, title="测试"))["at"], 1800000065000)
+        a = plan(dict(action="remind", at="2030-01-01T12:30+08:00", title="A"))
+        b = plan(dict(action="remind", at="2030-01-01T04:30Z", title="A"))
+        self.assertEqual(a, b)
+
+
+class Tools(unittest.IsolatedAsyncioTestCase):
+    async def test_local_allowlist(self):
+        desk = Desk(Path.cwd(), None)
+        self.assertIn("12.5", (await desk.execute(plan(dict(action="calculate", expression="(3+22)/2"))))["text"])
+        self.assertIn("GiB", (await desk.execute(plan(dict(action="storage"))))["text"])
+        with self.assertRaises(ValueError):
+            await desk.execute(plan(dict(action="calculate", expression="foo.bar()")))
+        self.assertNotIn("ticket", await desk.execute(plan(dict(action="draft", body="new"))))
+
+
+class Response:
+    def __init__(self, obj):
+        self.obj = obj
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        pass
+
+    async def json(self):
+        return self.obj
+
+    def raise_for_status(self):
+        pass
+
+
+@unittest.skipUnless(sys.platform == "win32", "Private Windows storage")
+class EndToEnd(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name)
+        init(self.path, "192.168.10.20")
+        self.meter = Mock()
+        self.lab = Lab(self.path, key="dummy", memory=MemoryStore(self.path), meter=self.meter)
+        self.lab.network = ipaddress.ip_network("127.0.0.0/8")
+        self.server = await asyncio.start_server(self.lab.accept, "127.0.0.1", 0, ssl=self.lab.context())
+        self.ctx = ssl.create_default_context(cafile=str(self.path / "server.pem"))
+        self.port = self.server.sockets[0].getsockname()[1]
+
+    async def asyncTearDown(self):
+        self.server.close()
+        await self.server.wait_closed()
+        for _ in range(100):
+            if not self.lab.busy and not self.lab.text_busy:
+                break
+            await asyncio.sleep(.02)
+        self.assertEqual(self.lab.cloud_sessions, 0)
+        self.tmp.cleanup()
+
+    async def open(self, mode):
+        r, w = await asyncio.open_connection("127.0.0.1", self.port, ssl=self.ctx, server_hostname=self.lab.host)
+        w.write(f"{self.lab.pin} {mode}\n".encode())
+        return r, w, (await asyncio.wait_for(r.readline(), 4)).decode().strip()
+
+    async def request(self, mode, data):
+        r, w, ack = await self.open(mode)
+        self.assertEqual(ack, "READY "+mode)
+        w.write((json.dumps(data)+"\n").encode())
+        result = await asyncio.wait_for(r.readline(), 5)
+        w.close()
+        await w.wait_closed()
+        return result.decode().strip()
+
+    async def test_approval_expiry_redaction_and_retry(self):
+        body = "synthetic-unique-copy"
+        data = dict(choices=[choice(dict(action="draft", body=body))],
+                    usage=dict(prompt_tokens=31, completion_tokens=14))
+        with patch("aiohttp.ClientSession.post", return_value=Response(data)):
+            preview = json.loads(await self.request("text/1", {"text": "合成委托"}))
+        self.assertEqual(self.meter.call_args_list[1].args, ("flash", (0, 31, 14)))
+        self.assertEqual(self.lab.totals["input"], 31)
+        self.assertEqual(self.lab.totals["output"], 14)
+        folder = self.lab.desk.folder
+        self.assertFalse(folder.exists())
+        self.assertEqual(await self.request("confirm/1", {"ticket": "0"*48}), "EXPIRED")
+        req = {"ticket": preview["ticket"]}
+        with patch("skills80.protect", side_effect=OSError("full")):
+            self.assertEqual(await self.request("confirm/1", req), "UNCERTAIN")
+        self.assertEqual(await self.request("confirm/1", req), "SAVED")
+        self.assertEqual(await self.request("confirm/1", req), "SAVED")
+        files = list(folder.iterdir())
+        self.assertEqual(len(files), 1)
+        self.assertEqual(unprotect(files[0].read_bytes()).decode(), body)
+        self.assertNotIn(body.encode(), files[0].read_bytes())
+        self.lab.desk.pending[preview["ticket"]] = (time.monotonic()-1, body)
+        self.assertEqual(await self.request("confirm/1", req), "EXPIRED")
+        log = (self.path/"events.log").read_text(encoding="utf8")
+        self.assertFalse(any(t in log for t in (body, preview["ticket"], "合成委托")))
+        self.assertFalse(self.lab.busy)
+
+    async def test_no_key_and_malformed_input(self):
+        self.lab.key = None
+        _, w, ack = await self.open("text/1")
+        self.assertEqual(ack, "NO_KEY")
+        w.close()
+        await w.wait_closed()
+        self.lab.key = "dummy"
+        self.assertEqual(await self.request("text/1", {"text": "test", "action": "storage"}), "UNCONFIRMED")
+        self.meter.assert_not_called()
+
+    async def voice(self, mode, text, action, expected):
+        calls = []
+
+        def post(url, **kw):
+            if "json" in kw:
+                calls.append(kw["json"]["messages"])
+                return Response(dict(choices=[choice(action)], usage=dict(prompt_tokens=10, completion_tokens=5)))
+            return Response(dict(text=text, duration_ms=1000))
+
+        with patch("aiohttp.ClientSession.post", side_effect=post):
+            r, w, ack = await self.open(mode)
+            self.assertEqual(ack, "OK cloud")
+            try:
+                for seq in range(1, 11):
+                    body = struct.pack("<h", 4100)*1600 if seq<3 else bytes(FRAME)
+                    w.write(struct.pack(">I", seq)+body)
+                events = []
+                while True:
+                    msg = json.loads(await asyncio.wait_for(r.readline(), 4))
+                    events.append(msg)
+                    if "assistant" in msg or not expected and msg.get("text", "").startswith("转写"):
+                        break
+                await asyncio.sleep(.08)
+                if expected:
+                    self.assertEqual(events[-1]["assistant"]["action"], expected)
+                    self.assertEqual(len(calls), 1)
+                    self.assertFalse(any("answer" in msg for msg in events))
+                else:
+                    self.assertFalse(calls)
+                return events
+            finally:
+                w.close()
+                await w.wait_closed()
+
+    async def test_wake_to_computer(self):
+        msgs = await self.voice("assist/1", "马斯克，帮我算一下", dict(action="calculate", expression="321/3"), "result")
+        self.assertIn("107", msgs[-1]["assistant"]["text"])
+        self.assertEqual(self.lab.metrics["lost"], 0)
+
+    async def test_explicit_recall(self):
+        await self.voice("assist/1", "马斯克，查询一件事", dict(action="recall", terms=["示例"]), "recall")
+
+    async def test_passive_opt_in(self):
+        msgs = await self.voice("assist-auto/1", "这是一段合成转写", dict(action="remember", tags=["资料"]), "remember")
+        self.assertTrue(msgs[-1]["assistant"]["ambient"])
+
+    async def test_default_no_passive_extraction(self):
+        await self.voice("assist/1", "没有唤醒的片段", {}, None)

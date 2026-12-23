@@ -28,7 +28,7 @@ a{overflow-wrap:anywhere;color:#12614e;font-size:13px}footer{flex-wrap:wrap}
 <h2>02　在手机上输入配对码</h2>
 <code>@PIN@</code><small>确认在场者同意后，点「同意并开始」</small>
 </article><article>
-<h2>个人记忆</h2><p id="memory"></p><h2>电脑收到的声音</h2>
+<h2>个人记忆</h2><p id="memory"></p><h2>秘书处理次数</h2><p id="ops"></p><h2>本次服务用量</h2><p id="totals"></p><h2>电脑收到的声音</h2>
 <div class="stats"><div>收音时长<b id="secs">0 s</b></div><div>帧数<b id="frames">0</b></div>
 <div>分段<b id="segments">0</b></div><div>缺帧<b id="lost">0</b></div></div>
 <meter id="level" min="-96" max="0" value="-96"></meter>
@@ -44,12 +44,18 @@ async function poll(){
  const r=await fetch('/state',{cache:'no-store'});
  const s=await r.json();
  el('status').textContent=!s.busy?'等待手机连接':s.chat_busy?'处理语音中':s.chat_active?'连续对话 · '+s.chat_left+' 秒':s.chat_active===false?'收音中 · 等待唤醒':'正在收音';
- el('policy').textContent=(s.archive?'常驻服务 · 0.7 默认加密归档 · 本轮已存 '+(s.saved||0)+' 段':'短测不保存录音 · 两小时后退出')+
+ el('policy').textContent=(s.archive?'常驻服务 · 0.8 默认加密归档 · 本轮已存 '+(s.saved||0)+' 段':'短测不保存录音 · 两小时后退出')+
  ' · 本轮已转写 '+((s.asr_ms||0)/1000).toFixed(1)+' 秒';
  for(const k of ['frames','segments','lost','gap_ms','replies'])el(k).textContent=s[k]||0;
  el('address').textContent=s.wake_word?'唤醒词「'+s.wake_word+'」　':'';
  const n=s.sync||{};
  el('memory').textContent=s.memory&&!s.startup?.memory?'启动自检异常，请检查记忆目录':s.memory?'加密接收已开启 · 本次新增 '+(n.SAVED||0)+' 条，更新 '+(n.UPDATED||0)+' 条，重复 '+(n.EXISTS||0)+' 次。正文仅可在电脑本地检索。':'未开启记忆接收';
+ const u=s.totals||{};
+ el('totals').textContent='转写 '+((u.asr_ms||0)/1000).toFixed(1)+' 秒 · 模型 '+(u.requests||0)+' 次 · 输入 '+(u.input||0)+
+ ' Token（缓存命中 '+(u.cached||0)+'）· 输出 '+(u.output||0)+' Token'+(u.missing_usage?' · 缺少用量 '+u.missing_usage+' 次':'');
+ const ops=s.operations||{};
+ el('ops').textContent='记忆提取 '+(ops.remember||0)+' · 检索 '+(ops.recall||0)+' · 提醒 '+(ops.remind||0)+
+ ' · 电脑工具 '+((ops.calculate||0)+(ops.storage||0))+' · 草稿预览 '+(ops.draft||0)+'。手机保存与提醒以手机回执为准。';
  const audio=s.audio_ready&&s.audio_enabled;
  el('wakeInfo').textContent=(audio?'本地声音优先 + ':'转写唤醒 · ')+(s.phonetic?'完整读音':'逐字识别')+
  '　唤醒 '+(s.wakes||0)+' 次 · 手机双响完成 '+(s.chimes||0)+' 次 · 静音或未完成 '+(s.chime_errors||0)+' 次';

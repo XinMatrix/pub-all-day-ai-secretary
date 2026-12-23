@@ -16,6 +16,8 @@ public class Main extends LocalPage {
     private TextView session, route;
     private LinearLayout setup;
     private EditText pin;
+    private CheckBox auto;
+    private Button desk;
     private String pendingMode;
     private Boolean recording;
     private boolean checked, checkFailed;
@@ -32,6 +34,8 @@ public class Main extends LocalPage {
             update(meter, Mic.metrics);
             update(log, Mic.history());
             boolean active = Mic.active;
+            update(desk,Assistant.draft!=null && SystemClock.elapsedRealtime()<Assistant.expiry ?
+                "任务中心  ·  草稿待确认   ›" : "任务中心  ·  文字委托与提醒   ›");
             interrupt.setVisibility(active && Mic.speaking && Mic.bargeMode ? View.VISIBLE : View.GONE);
             leave.setVisibility(active && Mic.cloudMode && (Mic.inChat || Mic.speaking || Mic.thinking)
                 ? View.VISIBLE : View.GONE);
@@ -50,7 +54,7 @@ public class Main extends LocalPage {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         boolean large = getResources().getConfiguration().fontScale > 1.2f;
-        label(column, large ? "80 号秘书    /    0.7" : "XINMATRIX    /    80 号秘书    ·    0.7",14);
+        label(column, large ? "80 号秘书    /    0.8" : "XINMATRIX    /    80 号秘书    ·    0.8",14);
         LinearLayout hero = card("","");
         hero.setBackground(surface("#103E35",20));
         state = label(hero,"正在启动",26);
@@ -86,12 +90,22 @@ public class Main extends LocalPage {
             if (i>0) params.leftMargin=dp(6);
             entry.setLayoutParams(params);
         }
-        setup = card("语音对话","先说「马斯克」，听完双响再提问。可插话，答完 15 秒内可追问。");
+        desk=button(column,"任务中心  ·  文字委托与提醒   ›",v -> open(Tasks.class));
+        tint(desk,"#D7EAE2",INK);
+        setup = card("语音对话","说「马斯克」，双响后提问。可插话和追问。");
         pin = pinField(setup);
-        label(setup,"确认在场者同意。所有有声片段含背景声都发往 DeepSeek，追问带最近 6 轮，按量计费。电脑启用归档时加密保存录音与转写，最长 24 小时，否则短测 10 分钟。",14);
+        label(setup,"请确认在场者同意。所有有声段含背景声送 DeepSeek，追问带最近 6 轮，按量计费。电脑开启归档时加密保存录音和转写。",14);
+        label(setup,"解锁时可能读出私人记忆。电脑草稿需单独确认。",14);
+        auto=new CheckBox(this);
+        auto.setText("本轮未唤醒时也筛选长期记忆");
+        auto.setSaveEnabled(false);
+        setup.addView(auto,-1,-2);
+        TextView extra=label(setup,"额外计费。日常转写会送模型筛选，可能把旁人原话存入本机。请先取得同意。",14);
+        extra.setVisibility(View.GONE);
+        auto.setOnCheckedChangeListener((b,on) -> extra.setVisibility(on?View.VISIBLE:View.GONE));
         start = button(column,"同意并开始",v -> {
             if (Mic.active) stopService(new Intent(this, Mic.class));
-            else permit("auto-cloud-barge-chat");
+            else permit(auto.isChecked()?"assist-auto/1":"assist/1");
         });
         other = button(column,"其他方式 · 不保存或仅局域网",v -> new AlertDialog.Builder(this)
             .setTitle("确认在场者同意后，点选即开始")
@@ -136,6 +150,7 @@ public class Main extends LocalPage {
         if (pendingMode==null || Mic.active || pin.length()!=6) return;
         Intent i=new Intent(this,Mic.class).putExtra("pin",pin.getText().toString())
             .putExtra("mode",pendingMode);
+        auto.setChecked(false);
         pendingMode=null;
         pin.setText("");
         try { startForegroundService(i); }

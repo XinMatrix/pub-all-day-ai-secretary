@@ -17,6 +17,7 @@ import wave
 from pathlib import Path
 
 import aiohttp
+import skills80
 from aiohttp import web
 from conversation import ADDRESS, Conversation, Decision, SYSTEM, SYLLABLES, wake_prompt
 from wake import Model, Receipts
@@ -106,7 +107,7 @@ def token_counts(usage):
     return hit, prompt - hit, output
 
 
-async def deepseek(client, key, pcm, emit, prior=None, usage=None, prepare=None):
+async def deepseek(client, key, pcm, emit, prior=None, usage=None, prepare=None, assistant=None):
     headers = {"Authorization": "Bearer " + key}
     data = aiohttp.FormData()
     data.add_field("file", wav_bytes(pcm), filename="sample.wav", content_type="audio/wav")
@@ -122,6 +123,8 @@ async def deepseek(client, key, pcm, emit, prior=None, usage=None, prepare=None)
         return
     await emit("转写 · " + text)
     messages = prepare(text) if prepare else dialogue(text, prior)
+    if assistant is not None:
+        return await assistant(client, messages, text)
     if not messages:
         return
     payload = {"model": "deepseek-flash", "max_tokens": 256, "thinking": {"type": "disabled"},
@@ -141,6 +144,11 @@ async def deepseek(client, key, pcm, emit, prior=None, usage=None, prepare=None)
 class Lab:
     def __init__(self, root, key=None, archive=None, meter=None, memory=None):
         self.memory = memory
+        self.desk = skills80.Desk(root, memory)
+        self.operations = collections.Counter()
+        self.totals = collections.Counter()
+        self.text_busy = False
+        self.cloud_sessions = 0
         self.sync_busy = False
         self.sync_counts = collections.Counter()
         self.root = root
@@ -168,9 +176,27 @@ class Lab:
         with (self.root / "events.log").open("a", encoding="utf-8") as stream:
             stream.write(entry + "\n")
 
+    def cloud_session(self, start):
+        if start:
+            self.cloud_sessions += 1
+            if self.cloud_sessions == 1:
+                self.usage("start")
+        else:
+            self.cloud_sessions -= 1
+            if not self.cloud_sessions:
+                self.usage("end")
+
     def usage(self, kind, value=None):
         if kind == "asr":
             self.metrics["asr_ms"] += value
+            self.totals["asr_ms"] += value
+        elif kind == "flash":
+            self.totals["requests"] += 1
+            if value is None:
+                self.totals["missing_usage"] += 1
+            else:
+                hit, miss, output = value
+                self.totals.update(input=hit+miss, cached=hit, output=output)
         if self.meter:
             try:
                 self.meter(kind, value)
@@ -190,10 +216,61 @@ class Lab:
             dialogue_ready = chat.ticket(2) is not None and chat.tick(2+chat.WINDOW)
         except Exception:
             dialogue_ready = False
-        return dict(archive=probe(self.archive), memory=probe(self.memory),
+        return dict(assistant=True, drafts=bool(self.desk.folder), archive=probe(self.archive), memory=probe(self.memory),
                     archive_enabled=bool(self.archive), memory_enabled=bool(self.memory),
                     cloud=bool(self.key), dialogue=dialogue_ready, wake=ADDRESS,
                     audio=bool(self.model and self.use_audio))
+
+    async def run_task(self, task):
+        result = await self.desk.execute(task)
+        self.operations[task["action"]] += 1
+        return result
+
+    async def text_session(self, reader, writer, mode):
+        confirm = mode == b"confirm/1"
+        if not confirm and not self.key:
+            writer.write(b"NO_KEY\n")
+            return
+        if not confirm and self.text_busy:
+            writer.write(b"BUSY\n")
+            return
+        if not confirm:
+            self.text_busy = True
+        try:
+            writer.write(b"READY " + mode + b"\n")
+            await writer.drain()
+            line = await asyncio.wait_for(reader.readline(), 8)
+            if not line.endswith(b"\n") or len(line) > 4096:
+                raise ValueError()
+            data = json.loads(line.decode("utf8"), object_pairs_hook=skills80.unique)
+            if type(data) is not dict:
+                raise ValueError()
+            if confirm:
+                if set(data) != {"ticket"} or not re.fullmatch("[a-f0-9]{48}", data["ticket"]):
+                    raise ValueError()
+                code = await self.desk.confirm(data["ticket"])
+                writer.write((code+"\n").encode())
+                return
+            if set(data) != {"text"}:
+                raise ValueError()
+            prompt = skills80.short(data["text"], 500)
+            self.cloud_session(True)
+            try:
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=22), trust_env=False) as client:
+                    result = await skills80.reason(client, self.key,
+                        [{"role": "user", "content": prompt}], False, self.usage, token_counts)
+            finally:
+                self.cloud_session(False)
+            if isinstance(result, Decision):
+                task = dict(action="result", text=result.reply or "没有需要执行的操作")
+            else:
+                task = await self.run_task(result)
+            writer.write((json.dumps(task, ensure_ascii=False)+"\n").encode())
+        except Exception:
+            writer.write(b"UNCONFIRMED\n")
+        finally:
+            if not confirm:
+                self.text_busy = False
 
     async def memory_session(self, reader, writer):
         from memory_store import validate
@@ -239,14 +316,19 @@ class Lab:
             if not auth:
                 return  # Startup TLS probe, no credentials or session.
             pin, _, mode = auth.strip().partition(b" ")
-            if mode in (b"memory/1", b"check/1") and hmac.compare_digest(pin, self.pin.encode()):
-                if mode == b"memory/1":
+            if mode in (b"memory/1", b"check/1", b"text/1", b"confirm/1") and hmac.compare_digest(pin, self.pin.encode()):
+                if mode in (b"text/1", b"confirm/1"):
+                    await self.text_session(reader, writer, mode)
+                elif mode == b"memory/1":
                     await self.memory_session(reader, writer)
                 else:
                     status = await asyncio.to_thread(self.diagnostics)
                     writer.write((json.dumps(status) + "\n").encode())
                 await writer.drain()
                 return
+            assistant_mode = mode if mode in (b"assist/1", b"assist-auto/1") else None
+            if assistant_mode:
+                mode = b"auto-cloud-barge-chat"
             multi = mode in (b"cloud-barge-chat", b"record-cloud-barge-chat", b"auto-cloud-barge-chat")
             if multi:
                 mode = mode.removesuffix(b"-chat")
@@ -275,13 +357,13 @@ class Lab:
             started = time.monotonic()
             self.metrics = dict(frames=0, segments=0, lost=0, db=-96, gap_ms=0, replies=0, saved=0, asr_ms=0)
             if cloud:
-                self.usage("start")
+                self.cloud_session(True)
             source = "电脑自测" if str(peer) == self.host else "局域网终端"
             self.note(source + "已连接 · " + ("云端转写" if cloud else "仅局域网") +
                       (" · 电脑加密记录" if record else " · 不存录音"))
             writer.write((b"OK record\n" if record else b"OK cloud\n") if multi else b"OK\n")
             await writer.drain()
-            await self.stream(reader, writer, cloud, started, record, barge, multi)
+            await self.stream(reader, writer, cloud, started, record, barge, multi, assistant_mode)
         except (ValueError, OSError, asyncio.IncompleteReadError, asyncio.TimeoutError):
             pass
         finally:
@@ -289,13 +371,13 @@ class Lab:
                 self.busy = False
                 self.connection = None
                 if cloud:
-                    self.usage("end")
+                    self.cloud_session(False)
                 self.note(("本轮结束 · %.1f 秒 · " % (time.monotonic() - started)) +
                           ("%(frames)d 帧 · 缺 %(lost)d 帧 · %(segments)d 段 · "
                            "最大帧间隔 %(gap_ms)d ms · 回答 %(replies)d 次 · 保存 %(saved)d 段" % self.metrics))
             writer.close()
 
-    async def stream(self, reader, writer, cloud, started, record=False, barge=False, multi=False):
+    async def stream(self, reader, writer, cloud, started, record=False, barge=False, multi=False, assistant_mode=None):
         queue = asyncio.Queue(maxsize=3)
         detector = Segmenter()
         previous = None
@@ -345,6 +427,17 @@ class Lab:
                 self.metrics["replies"] += 1
                 self.note("已下发对话回答" if multi else "已下发唤醒回答")
 
+        passive_jobs = set()
+
+        async def ambient(client, text, epoch):
+            try:
+                result = await skills80.reason(client, self.key, [{"role": "user", "content": text}],
+                                               True, self.usage, token_counts)
+                if isinstance(result, dict) and epoch == generation and not chat.active:
+                    await send({"assistant": await self.run_task(result)})
+            except Exception:
+                self.note("自动记忆筛选未完成，本段跳过")
+
         async def transcribe():
             nonlocal last_turn, expires, processing, generation
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=22), trust_env=False) as client:
@@ -371,6 +464,35 @@ class Lab:
                         phase = "对话请求"
                         return messages
 
+                    async def assistant(client, messages, text):
+                        nonlocal phase
+                        if turn != generation:
+                            return None
+                        if not messages:
+                            if assistant_mode == b"assist-auto/1" and not chat.active:
+                                if len(passive_jobs) < 2:
+                                    job = asyncio.create_task(ambient(client, text, turn))
+                                    passive_jobs.add(job)
+                                    job.add_done_callback(passive_jobs.discard)
+                                else:
+                                    self.note("记忆筛选繁忙，本段跳过")
+                            return None
+                        phase = "秘书意图"
+                        decision = await skills80.reason(client, self.key, messages, False, measured, token_counts)
+                        if turn != generation:
+                            return None
+                        if isinstance(decision, Decision):
+                            if decision.action == "reply":
+                                await deliver("回答 · " + decision.reply, decision.reply)
+                            return decision
+                        phase = "电脑工具"
+                        result = await self.run_task(decision)
+                        if turn != generation:
+                            return None
+                        await send({"assistant": result})
+                        # Do not send device search results, tool output or drafts in later prompts.
+                        return Decision("reply", "已转交设备处理，结果以设备回执为准。", messages[-1]["content"])
+
                     async def deliver(text, answer=None):
                         if answer and turn != generation:
                             return
@@ -382,7 +504,9 @@ class Lab:
                                 self.note("文字存储失败，录音已保留")
                     try:
                         if chat:
-                            result = await deepseek(client, self.key, clip, deliver, usage=measured, prepare=prepare)
+                            options = {"assistant": assistant} if assistant_mode else {}
+                            result = await deepseek(client, self.key, clip, deliver, usage=measured,
+                                                    prepare=prepare, **options)
                             if result and turn == generation:
                                 chat.apply(result, time.monotonic())
                                 if result.action == "end":
@@ -398,7 +522,8 @@ class Lab:
                             last_turn = (result.prompt, result.reply)
                             expires = time.monotonic() + 60
                         self.note("云端处理完成 · %.1f 秒" % (time.monotonic()-ts))
-                    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError, IndexError, TypeError) as err:
+                    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError, IndexError, TypeError,
+                            RecursionError, ArithmeticError, OSError) as err:
                         status = getattr(err, "status", None) or type(err).__name__
                         self.note(f"{phase}失败 · {status}")
                         await emit(f"{phase}失败 · {status}，继续采集")
@@ -513,6 +638,10 @@ class Lab:
                     if chat and self.metrics["frames"] == 1:
                         await emit(f"本轮唤醒词「{ADDRESS}」· 听到双响后再提问")
         finally:
+            for job in passive_jobs:
+                job.cancel()
+            if passive_jobs:
+                await asyncio.gather(*passive_jobs, return_exceptions=True)
             if worker:
                 worker.cancel()
                 await asyncio.gather(worker, return_exceptions=True)
@@ -541,7 +670,8 @@ class Lab:
                                       "audio_ready": bool(self.model), "audio_enabled": self.use_audio,
                                       "phonetic": bool(SYLLABLES),
                                       "archive": bool(self.archive), "memory": bool(self.memory),
-                                      "sync": dict(self.sync_counts), "startup": getattr(self, "startup", {}),
+                                      "sync": dict(self.sync_counts), "operations": dict(self.operations),
+                                      "totals": dict(self.totals), "startup": getattr(self, "startup", {}),
                                       **self.metrics},
                                      headers=headers)
         if (request.path == "/wake-mode" and request.method == "POST"
@@ -604,7 +734,7 @@ class Lab:
                     self.connection.close()
                     while self.busy:
                         await asyncio.sleep(.05)
-                while self.sync_busy:
+                while self.sync_busy or self.text_busy:
                     await asyncio.sleep(.05)
                 for runner in servers:
                     await runner.cleanup()

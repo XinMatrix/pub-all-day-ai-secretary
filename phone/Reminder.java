@@ -26,6 +26,19 @@ public class Reminder extends BroadcastReceiver {
         return saved.getInt("boot",-2)==boot ? saved.getLong(id,0) : 0;
     }
 
+    static void schedule(Context c,String id,long at) {
+        if (at<=System.currentTimeMillis() || !Preflight.notifications(c,"remind"))
+            throw new IllegalStateException("Cannot schedule");
+        c.getSystemService(AlarmManager.class).setAndAllowWhileIdle(
+            AlarmManager.RTC_WAKEUP,at,alarm(c,id));
+        SharedPreferences saved=c.getSharedPreferences("alarms",0);
+        int boot=Settings.Global.getInt(c.getContentResolver(),Settings.Global.BOOT_COUNT,-1);
+        SharedPreferences.Editor update=saved.edit();
+        if (saved.getInt("boot",-2)!=boot) update.clear();
+        update.putInt("boot",boot).putLong(id,at);
+        if (!update.commit()) throw new IllegalStateException("Status unavailable");
+    }
+
     static void choose(Activity c,String id,Runnable refresh) {
         if (Build.VERSION.SDK_INT>=33 && !Preflight.granted(c,android.Manifest.permission.POST_NOTIFICATIONS)) {
             c.requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},71);
@@ -51,13 +64,7 @@ public class Reminder extends BroadcastReceiver {
                     return;
                 }
                 try {
-                    c.getSystemService(AlarmManager.class).setAndAllowWhileIdle(
-                        AlarmManager.RTC_WAKEUP,at,alarm(c,id));
-                    SharedPreferences saved=c.getSharedPreferences("alarms",0);
-                    int boot=Settings.Global.getInt(c.getContentResolver(),Settings.Global.BOOT_COUNT,-1);
-                    SharedPreferences.Editor update=saved.edit();
-                    if (saved.getInt("boot",-2)!=boot) update.clear();
-                    update.putInt("boot",boot).putLong(id,at).apply();
+                    schedule(c,id,at);
                     refresh.run();
                 } catch (RuntimeException e) {
                     Toast.makeText(c,"系统未允许提醒",Toast.LENGTH_LONG).show();
@@ -75,6 +82,7 @@ public class Reminder extends BroadcastReceiver {
         if (!Preflight.notifications(c,"remind")) return;
         PendingIntent open=PendingIntent.getActivity(c,0,new Intent(c,Notes.class)
             .setData(Uri.parse("secretary:note/"+id)).putExtra("focus",id),PendingIntent.FLAG_IMMUTABLE);
+        Mic.announceReminder();
         nm.notify(id,80,new Notification.Builder(c,"remind")
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm).setContentTitle("80 号秘书")
             .setContentText("有一条记忆待查看").setLocalOnly(true).setAutoCancel(true)

@@ -27,6 +27,11 @@ public class Sync extends LocalPage {
             case "alarm": return "闹钟";
             case "location": return "粗略位置";
             case "memo": return "备忘录";
+            case "notification": return "通知摘录";
+            case "voice": return "语音委托";
+            case "auto": return "自动提取";
+            case "text": return "文字委托";
+            case "reminder": return "提醒";
             default: return "手动记录";
         }
     }
@@ -106,7 +111,10 @@ public class Sync extends LocalPage {
             if ("DISABLED".equals(ack)) return "电脑未开启记忆接收";
             if ("BUSY".equals(ack)) return "电脑正忙，请稍后重试";
             if (!"READY memory/1".equals(ack)) return "握手异常，未发送";
-            out.write((item.toString()+"\n").getBytes(StandardCharsets.UTF_8));
+            JSONObject selectedFields = new JSONObject();
+            for (String name : new String[]{"id","revision","confirmed","source","text"})
+                selectedFields.put(name,item.get(name));
+            out.write((selectedFields.toString()+"\n").getBytes(StandardCharsets.UTF_8));
             out.flush();
             String reply=reader.readLine();
             String suffix=" "+item.getString("id")+" "+item.getInt("revision");

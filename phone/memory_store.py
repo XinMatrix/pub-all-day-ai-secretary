@@ -12,7 +12,8 @@ from pc_archive import Archive, protect, unprotect
 
 SOURCES = {"manual": "手动", "calendar": "日历", "contact": "联系人",
            "alarm": "闹钟", "photo": "照片信息", "video": "视频信息",
-           "location": "粗略位置", "memo": "备忘录"}
+           "location": "粗略位置", "memo": "备忘录", "voice": "语音",
+           "auto": "自动提取", "text": "文字委托", "reminder": "提醒", "notification": "通知摘录"}
 
 
 def validate(item):

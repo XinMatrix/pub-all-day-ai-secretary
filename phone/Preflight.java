@@ -110,14 +110,18 @@ final class Preflight {
         r[10] = pc == null ? "待配对 · 无自动发送" : pc.optBoolean("memory") ?
             "加密库读写通过 · 每条发送前确认" : pc.optBoolean("memory_enabled") ?
             "记忆库读写异常" : "电脑未开启记忆接收";
-        r[11] = "未接入 · 不监听微信等消息";
+        try { r[11]=Inbox.status(c); }
+        catch (RuntimeException e) { r[11]="系统不支持查询通知访问状态"; }
         try {
-            r[12] = NoteStore.status(c)+" · 语音检索未接入";
+            r[12] = NoteStore.status(c)+" · 支持本机检索";
         } catch (Exception e) { r[12] = "密钥异常 · 请保留应用数据"; }
-        r[13] = notifications(c,"remind") ? "可手动定时 · 送达需实测" : "待开启提醒通知";
-        r[14] = "未接入 · 语音不会执行电脑操作";
+        r[13] = notifications(c,"remind") ? "可手动或语音定时 · 送达需实测" : "待开启提醒通知";
+        r[14] = pc==null ? "电脑工具待配对" : !pc.optBoolean("assistant") ? "请更新电脑服务" :
+            !pc.optBoolean("cloud") ? "意图解析未配置" : pc.optBoolean("drafts") ?
+            "计算、空间查询、确认保存草稿" : "计算、空间查询 · 未启用草稿";
         r[15] = installed(c,Main.class) && installed(c,Sync.class) && installed(c,Health.class)
-            && installed(c,Notes.class) && installed(c,Info.class) ? "5 个页面入口已注册" : "页面注册异常";
+            && installed(c,Notes.class) && installed(c,Info.class) && installed(c,Tasks.class)
+            && installed(c,Inbox.class) ? "7 个页面入口已注册" : "页面注册异常";
         result.completed = true;
         result.summary = "已检查 "+r.length+" 项  ·  "+(pc != null ? "已配对" : tls ? "加密通道可用" : "离线模式");
         return result;
