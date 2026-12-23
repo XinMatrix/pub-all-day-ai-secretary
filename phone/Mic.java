@@ -19,7 +19,7 @@ import org.json.JSONObject;
 
 public class Mic extends Service {
     static volatile String state="等待连接", metrics="等待电脑回执";
-    static volatile boolean active, cloudMode, recordMode;
+    static volatile boolean capturing, active, cloudMode, recordMode;
     static volatile boolean speaking, bargeMode;
     static volatile boolean inChat, thinking;
     static volatile String conversation="";
@@ -158,37 +158,10 @@ public class Mic extends Service {
         },"wake-tone").start();
     }
 
-    private SSLSocket connect() throws Exception {
-        String host;
-        try(BufferedReader br=new BufferedReader(new InputStreamReader(getAssets().open("host")))){
-            host=br.readLine();
-        }
-        KeyStore trust=KeyStore.getInstance(KeyStore.getDefaultType());
-        trust.load(null,null);
-        try(InputStream in=getAssets().open("peer.der")) {
-            trust.setCertificateEntry("pc",CertificateFactory.getInstance("X.509").generateCertificate(in));
-        }
-        TrustManagerFactory tm=TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-        tm.init(trust);
-        SSLContext tls=SSLContext.getInstance("TLS");
-        tls.init(null,tm.getTrustManagers(),null);
-        Socket raw=new Socket();
-        socket=raw;
-        raw.connect(new InetSocketAddress(host,18443),5500);
-        SSLSocket s=(SSLSocket)tls.getSocketFactory().createSocket(raw,host,18443,true);
-        socket=s;
-        SSLParameters params=s.getSSLParameters();
-        params.setEndpointIdentificationAlgorithm("HTTPS");
-        s.setSSLParameters(params);
-        s.setSoTimeout(9000);
-        s.setTcpNoDelay(true);
-        s.startHandshake();
-        return s;
-    }
     private void capture(String pin,String mode,boolean cloud){
         AudioRecord mic=null;
         AcousticEchoCanceler echo=null;
-        try(SSLSocket s=connect()){
+        try(SSLSocket s=Peer.connect(this, link -> socket=link)){
             DataOutputStream out=new DataOutputStream(new BufferedOutputStream(s.getOutputStream()));
             BufferedReader in=new BufferedReader(new InputStreamReader(s.getInputStream(),StandardCharsets.UTF_8));
             out.writeBytes(pin+" "+mode+"\n");out.flush();
@@ -221,6 +194,7 @@ public class Mic extends Service {
             mic.startRecording();
             if(mic.getRecordingState()!=AudioRecord.RECORDSTATE_RECORDING) throw new IOException("Mic denied");
             if(finished) return;
+            capturing=true;
             state=(recordMode?"电脑记录中":"收音中")+(cloud?" · 云端转写":" · 仅局域网");
             ui.post(()->{
                 if(finished) return;
@@ -346,6 +320,7 @@ public class Mic extends Service {
         if(engine!=null){engine.stop();engine.shutdown();}
         if(lock!=null && lock.isHeld()) lock.release();
         stopForeground(STOP_FOREGROUND_REMOVE);
+        capturing=false;
         active=false;
         state="已停止";
         log("收音已停止");

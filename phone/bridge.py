@@ -139,7 +139,10 @@ async def deepseek(client, key, pcm, emit, prior=None, usage=None, prepare=None)
 
 
 class Lab:
-    def __init__(self, root, key=None, archive=None, meter=None):
+    def __init__(self, root, key=None, archive=None, meter=None, memory=None):
+        self.memory = memory
+        self.sync_busy = False
+        self.sync_counts = collections.Counter()
         self.root = root
         self.meter = meter
         self.model = None
@@ -174,6 +177,52 @@ class Lab:
             except Exception:
                 self.note("用量记录失败，不影响收音")
 
+    def diagnostics(self):
+        def probe(store):
+            try:
+                return bool(store and store.probe())
+            except Exception:
+                return False
+
+        try:
+            chat = Conversation()
+            chat.activate(1)
+            dialogue_ready = chat.ticket(2) is not None and chat.tick(2+chat.WINDOW)
+        except Exception:
+            dialogue_ready = False
+        return dict(archive=probe(self.archive), memory=probe(self.memory),
+                    archive_enabled=bool(self.archive), memory_enabled=bool(self.memory),
+                    cloud=bool(self.key), dialogue=dialogue_ready, wake=ADDRESS,
+                    audio=bool(self.model and self.use_audio))
+
+    async def memory_session(self, reader, writer):
+        from memory_store import validate
+        if not self.memory:
+            writer.write(b"DISABLED\n")
+            return
+        if self.sync_busy:
+            writer.write(b"BUSY\n")
+            return
+        self.sync_busy = True
+        try:
+            writer.write(b"READY memory/1\n")
+            await writer.drain()
+            line = await asyncio.wait_for(reader.readline(), 8)
+            if not line.endswith(b"\n") or len(line) > 4096:
+                raise ValueError()
+            item = validate(json.loads(line.decode("utf8")))
+            code = await asyncio.to_thread(self.memory.save, item)
+            self.sync_counts[code] += 1
+            self.note("记忆同步 · " + {"SAVED": "新增", "UPDATED": "更新", "EXISTS": "已存在",
+                      "CONFLICT": "版本冲突", "DELETED": "此编号已删除"}[code])
+            writer.write(f"{code} {item['id']} {item['revision']}\n".encode())
+        except (ValueError, RecursionError, asyncio.TimeoutError):
+            writer.write(b"INVALID\n")
+        except Exception:
+            writer.write(b"STORAGE\n")
+        finally:
+            self.sync_busy = False
+
     async def accept(self, reader, writer):
         owns = False
         try:
@@ -183,11 +232,21 @@ class Lab:
             now = time.monotonic()
             while self.failures and self.failures[0] < now - 60:
                 self.failures.popleft()
+            auth = await asyncio.wait_for(reader.readline(), 5)
             if len(self.failures) >= 5:
                 writer.write(b"WAIT\n")
                 return
-            auth = await asyncio.wait_for(reader.readline(), 5)
+            if not auth:
+                return  # Startup TLS probe, no credentials or session.
             pin, _, mode = auth.strip().partition(b" ")
+            if mode in (b"memory/1", b"check/1") and hmac.compare_digest(pin, self.pin.encode()):
+                if mode == b"memory/1":
+                    await self.memory_session(reader, writer)
+                else:
+                    status = await asyncio.to_thread(self.diagnostics)
+                    writer.write((json.dumps(status) + "\n").encode())
+                await writer.drain()
+                return
             multi = mode in (b"cloud-barge-chat", b"record-cloud-barge-chat", b"auto-cloud-barge-chat")
             if multi:
                 mode = mode.removesuffix(b"-chat")
@@ -481,7 +540,8 @@ class Lab:
             return web.json_response({"busy": self.busy, "events": list(self.events), "wake_word": ADDRESS,
                                       "audio_ready": bool(self.model), "audio_enabled": self.use_audio,
                                       "phonetic": bool(SYLLABLES),
-                                      "archive": bool(self.archive),
+                                      "archive": bool(self.archive), "memory": bool(self.memory),
+                                      "sync": dict(self.sync_counts), "startup": getattr(self, "startup", {}),
                                       **self.metrics},
                                      headers=headers)
         if (request.path == "/wake-mode" and request.method == "POST"
@@ -513,6 +573,11 @@ class Lab:
         return ctx
 
     async def serve(self):
+        self.startup = await asyncio.to_thread(self.diagnostics)
+        for name, title in [("archive", "录音归档"), ("memory", "记忆库"), ("dialogue", "对话状态")]:
+            state = "通过" if self.startup[name] else (
+                "异常" if self.startup.get(name+"_enabled", True) else "未启用")
+            self.note("启动自检 · " + title + " · " + state)
         servers = []
         async with await asyncio.start_server(self.accept, self.host, 18443, ssl=self.context(),
                                               ssl_handshake_timeout=5, limit=8192) as listener:
@@ -539,6 +604,8 @@ class Lab:
                     self.connection.close()
                     while self.busy:
                         await asyncio.sleep(.05)
+                while self.sync_busy:
+                    await asyncio.sleep(.05)
                 for runner in servers:
                     await runner.cleanup()
                 self.note("服务退出")
@@ -550,6 +617,7 @@ def main(meter=None):
     parser.add_argument("--key-file", type=Path)
     parser.add_argument("--wake-model", type=Path)
     parser.add_argument("--archive-dir", type=Path)
+    parser.add_argument("--memory-dir", type=Path)
     args = parser.parse_args()
     key = args.key_file.read_text(encoding="utf-8-sig").strip() if args.key_file else None
     if key and not re.fullmatch(r"sk-[a-zA-Z0-9_-]{20,128}", key):
@@ -558,7 +626,9 @@ def main(meter=None):
     if args.archive_dir:
         from pc_archive import Archive
         archive = Archive(args.archive_dir)
-    lab = Lab(args.work, key, archive, meter)
+    from memory_store import MemoryStore
+    memory = MemoryStore(args.memory_dir) if args.memory_dir else None
+    lab = Lab(args.work, key, archive, meter, memory)
     if args.wake_model:
         try:
             lab.model = Model(args.wake_model)

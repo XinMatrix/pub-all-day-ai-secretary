@@ -22,6 +22,42 @@ final class NoteStore {
         store.load(null);
     }
 
+    static String status(Context context) throws Exception {
+        NoteStore book = new NoteStore(context);
+        boolean exists = book.file.getBaseFile().exists();
+        if (exists != book.store.containsAlias(ALIAS)) throw new IOException("Unavailable");
+        if (!exists) return "等待首条本机记忆";
+        SecretKey secret = book.key(false);
+        Cipher enc = Cipher.getInstance("AES/GCM/NoPadding");
+        enc.init(Cipher.ENCRYPT_MODE, secret);
+        byte[] challenge = new byte[32];
+        new java.security.SecureRandom().nextBytes(challenge);
+        byte[] sealed = enc.doFinal(challenge);
+        Cipher dec = Cipher.getInstance("AES/GCM/NoPadding");
+        dec.init(Cipher.DECRYPT_MODE, secret, new GCMParameterSpec(128, enc.getIV()));
+        if (!java.util.Arrays.equals(challenge, dec.doFinal(sealed))) throw new IOException("Probe failed");
+        return "本机密钥自测通过";
+    }
+
+    static final java.util.concurrent.ExecutorService IO =
+        java.util.concurrent.Executors.newSingleThreadExecutor();
+
+    JSONArray identified() throws Exception {
+        JSONArray notes = load();
+        boolean migrated = false;
+        for (int i=0;i<notes.length();i++) {
+            JSONObject item = notes.getJSONObject(i);
+            if (!item.has("id")) {
+                item.put("id", newId()).put("revision",1);
+                migrated = true;
+            }
+        }
+        if (migrated) save(notes);
+        return notes;
+    }
+
+    static String newId() { return java.util.UUID.randomUUID().toString().replace("-",""); }
+
     private SecretKey key(boolean create) throws Exception {
         if (store.containsAlias(ALIAS)) return (SecretKey)store.getKey(ALIAS, null);
         if (!create) throw new IOException("Key unavailable");

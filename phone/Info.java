@@ -11,6 +11,7 @@ import android.net.Uri;
 import android.os.*;
 import android.provider.*;
 import android.widget.*;
+import android.view.View;
 import java.text.DateFormat;
 import java.util.*;
 import java.util.concurrent.*;
@@ -24,11 +25,31 @@ public class Info extends LocalPage {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private TextView audio, alarm;
     private int generation;
+    private final Button[] save = new Button[5];
+    private final String[] drafts = new String[5];
+    private Button saveAlarm;
+    private String alarmDraft;
+    private static final int PERSON = 15;
+    private boolean titles;
+    private TextView person;
+    private Button savePerson;
+    private String contactDraft;
+    private LinearLayout events;
+
+    private void draft(String source,String text) {
+        if (text == null || text.trim().isEmpty()) return;
+        startActivity(new Intent(this,Notes.class).putExtra("draft",text).putExtra("source",source));
+    }
+
+    private void settings() {
+        launch(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:"+getPackageName())), -1);
+    }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         label(column, "手机信息与权限", 26);
-        label(column, "本页信息不同步电脑或云端。仅主动保存的文字进入记忆。\n“查看一次”只查询一次，系统授权可能保留，可在下方撤销。", 15);
+        label(column, "查看仅限本机。选择文字后可核对并存入记忆，发送到电脑要另行确认。系统授权可能保留，可逐项撤销。", 15);
         LinearLayout box = card("备忘录与本机记忆", "手动输入或粘贴一条笔记，确认后加密保存。不能读取小米笔记整库。");
         button(box, "打开本机记忆", v -> startActivity(new Intent(this, Notes.class)));
 
@@ -39,13 +60,24 @@ public class Info extends LocalPage {
         box = card("下一次闹钟", "仅显示系统报告的下一次时间，不修改或取消闹钟。");
         alarm = label(box, "尚未查询", 15);
         button(box, "查询下一次闹钟", v -> {
+            saveAlarm.setVisibility(View.GONE);
             try {
                 AlarmManager.AlarmClockInfo next = getSystemService(AlarmManager.class).getNextAlarmClock();
-                alarm.setText(stamp(next == null ? "系统未提供下一次闹钟" : date(next.getTriggerTime())));
+                alarmDraft=next==null ? null : date(next.getTriggerTime());
+                saveAlarm.setVisibility(next==null ? View.GONE : View.VISIBLE);
+                alarm.setText(stamp(next == null ? "系统未提供下一次闹钟" : alarmDraft));
             } catch (RuntimeException e) { alarm.setText("此设备无法查询"); }
         });
-        permission(CONTACTS, "通讯录", "系统授予读取通讯录权限。本次只查联系人数量，不取姓名和号码。");
-        permission(CALENDAR, "日历", "系统授予读取日历权限。本次只统计未来 24 小时内的可见日程，不读取标题。");
+        saveAlarm=button(box,"将时间存入记忆",v -> draft("alarm",alarmDraft));
+        saveAlarm.setVisibility(View.GONE);
+        box=card("选择一位联系人","通过系统选择器，只查看选中号码及显示名。部分机型可能不支持。");
+        button(box,"选择一个号码",v -> launch(new Intent(Intent.ACTION_PICK,
+            ContactsContract.CommonDataKinds.Phone.CONTENT_URI),PERSON));
+        person=label(box,"未选择",15);
+        savePerson=button(box,"核对并存入记忆",v -> draft("contact",contactDraft));
+        savePerson.setVisibility(View.GONE);
+        permission(CONTACTS, "通讯录统计", "需读取权限。仅统计可见联系人数量，不读取姓名和号码。");
+        permission(CALENDAR, "日历", "默认统计未来 24 小时的日程数量。另点选择才会展示前 20 项标题和开始时间。");
         permission(LOCATION, "大致位置", "仅查看系统缓存的网络粗略位置与记录时间，可能已过期。不持续定位。");
 
         box = card("收音与通知", "仅用于收音状态和停止按钮。未接入其他应用的通知或消息。");
@@ -77,11 +109,43 @@ public class Info extends LocalPage {
         button(box, title, v -> launch(new Intent(Intent.ACTION_OPEN_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE).setType(code == PHOTO ? "image/*" : "video/*"), code));
         result[code - PHOTO] = label(box, "未选择", 15);
+        save[code-PHOTO]=button(box,"保存类型与大小",v ->
+            draft(code==PHOTO?"photo":"video",drafts[code-PHOTO]));
+        save[code-PHOTO].setVisibility(View.GONE);
     }
 
     @Override protected void onActivityResult(int code, int response, Intent data) {
         super.onActivityResult(code, response, data);
+        if (code==PERSON) {
+            savePerson.setVisibility(View.GONE);
+            contactDraft=null;
+            Uri chosen=data==null ? null : data.getData();
+            if (response!=RESULT_OK || chosen==null || !"content".equals(chosen.getScheme())
+                    || !ContactsContract.AUTHORITY.equals(chosen.getAuthority())) {
+                person.setText("已取消或系统未提供此号码");
+                return;
+            }
+            final int token=generation;
+            worker.execute(() -> {
+                String value=null;
+                try (Cursor row=getContentResolver().query(chosen,new String[]{
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                    ContactsContract.CommonDataKinds.Phone.NUMBER},null,null,null)) {
+                    if (row!=null && row.moveToFirst() && !row.isNull(1))
+                        value=(row.isNull(0)?"":row.getString(0)+"  ")+row.getString(1);
+                } catch (Exception ignored) {}
+                String entry=value;
+                runOnUiThread(() -> {
+                    if (token!=generation || isDestroyed()) return;
+                    contactDraft=entry;
+                    person.setText(entry==null?"未取得所选号码":entry);
+                    savePerson.setVisibility(entry==null?View.GONE:View.VISIBLE);
+                });
+            });
+            return;
+        }
         if (code != PHOTO && code != VIDEO) return;
+        save[code-PHOTO].setVisibility(View.GONE);
         Uri uri = data == null ? null : data.getData();
         if (response != RESULT_OK || uri == null || !"content".equals(uri.getScheme())) {
             result[code - PHOTO].setText("已取消或文件不可用");
@@ -90,9 +154,9 @@ public class Info extends LocalPage {
         inspect(code, () -> {
             String type = getContentResolver().getType(uri);
             if (type == null || !type.startsWith(code == PHOTO ? "image/" : "video/"))
-                return "类型不匹配";
+                throw new IllegalArgumentException();
             try (AssetFileDescriptor file = getContentResolver().openAssetFileDescriptor(uri, "r")) {
-                if (file == null) return "无法打开";
+                if (file == null) throw new java.io.IOException();
                 long size = file.getLength();
                 return type + (size < 0 ? "  ·  大小未知" : "  ·  " +
                     android.text.format.Formatter.formatFileSize(this, size));
@@ -104,10 +168,28 @@ public class Info extends LocalPage {
         LinearLayout box = card(title, purpose);
         status[code - CONTACTS] = label(box, "", 15);
         button(box, "查看一次", v -> {
+            titles=false;
             if (allowed(code)) read(code);
             else requestPermissions(new String[]{PERMS[code - CONTACTS]}, code);
         });
         result[code - PHOTO] = label(box, "尚未查询", 15);
+        if (code==CALENDAR) {
+            button(box,"选择一条日程",v -> {
+                titles=true;
+                if (allowed(code)) read(code);
+                else requestPermissions(new String[]{Manifest.permission.READ_CALENDAR},code);
+            });
+            events=new LinearLayout(this);
+            events.setOrientation(LinearLayout.VERTICAL);
+            box.addView(events,-1,-2);
+        }
+        if (code==LOCATION) {
+            save[code-PHOTO]=button(box,"核对位置并存入记忆",v -> {
+                if (allowed(code)) draft("location",drafts[code-PHOTO]);
+            });
+            save[code-PHOTO].setVisibility(View.GONE);
+        }
+        button(box,"在系统中管理"+title+"权限",v -> settings());
     }
 
     private boolean allowed(int code) {
@@ -128,6 +210,8 @@ public class Info extends LocalPage {
             if (!allowed(i) && !result[i - PHOTO].getText().toString().startsWith("未授权"))
                 result[i - PHOTO].setText("尚未查询");
         }
+        if (!allowed(CALENDAR)) events.removeAllViews();
+        if (!allowed(LOCATION)) save[LOCATION-PHOTO].setVisibility(View.GONE);
         boolean mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
         NotificationManager nm = getSystemService(NotificationManager.class);
         NotificationChannel channel = nm.getNotificationChannel("mic");
@@ -144,29 +228,61 @@ public class Info extends LocalPage {
     private void inspect(int code, Callable<String> query) {
         TextView view = result[code - PHOTO];
         view.setText("正在读取…");
+        if (save[code-PHOTO]!=null) save[code-PHOTO].setVisibility(View.GONE);
         int token = generation;
         worker.execute(() -> {
             String text;
-            try { text = query.call(); }
+            boolean valid=false;
+            try { text = query.call(); valid=text!=null; }
             catch (SecurityException e) { text = "无权读取，检查系统授权"; }
             catch (Exception e) { text = "读取失败，数据源可能不可用"; }
-            String message = stamp(text);
+            String message = stamp(text==null?"没有可用的缓存位置":text);
+            String data=valid?text:null;
             runOnUiThread(() -> {
                 if (generation == token && !isFinishing() && !isDestroyed())
-                    view.setText(code < CONTACTS || allowed(code) ? message : "授权已失效");
+                {
+                    boolean ok=code<CONTACTS || allowed(code);
+                    view.setText(ok ? message : "授权已失效");
+                    if (save[code-PHOTO]!=null && ok && data!=null) {
+                        drafts[code-PHOTO]=data;
+                        save[code-PHOTO].setVisibility(View.VISIBLE);
+                    }
+                }
             });
         });
     }
 
     private void read(int code) {
+        if (code==CALENDAR) events.removeAllViews();
+        boolean choose=code==CALENDAR && titles;
+        int token=generation;
         inspect(code, () -> {
-            if (!allowed(code)) return "需要授权";
+            if (!allowed(code)) throw new SecurityException();
+            if (choose) {
+                long now=System.currentTimeMillis();
+                List<String> list=new ArrayList<>();
+                try (Cursor rows=CalendarContract.Instances.query(getContentResolver(),
+                        new String[]{CalendarContract.Instances.BEGIN,CalendarContract.Instances.TITLE},
+                        now,now+86400000L)) {
+                    if (rows==null) return "日历不可用";
+                    while (list.size()<20 && rows.moveToNext())
+                        list.add(date(rows.getLong(0))+"  "+(rows.isNull(1)?"无标题":rows.getString(1)));
+                }
+                runOnUiThread(() -> {
+                    if (token!=generation || isDestroyed() || !allowed(code)) return;
+                    events.removeAllViews();
+                    for (String event : list) button(events,event,v -> {
+                        if (allowed(code)) draft("calendar",event);
+                    });
+                });
+                return list.isEmpty()?"未来 24 小时没有可见日程":"点击一项核对并保存";
+            }
             if (code == LOCATION) {
                 LocationManager service = getSystemService(LocationManager.class);
                 if (!service.isProviderEnabled(LocationManager.NETWORK_PROVIDER))
-                    return "网络定位未开启或不支持";
+                    return null;
                 Location loc = service.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
-                return loc == null ? "没有缓存位置" : String.format(Locale.ROOT,
+                return loc == null ? null : String.format(Locale.ROOT,
                     "约 %.2f, %.2f  ·  记录于 %s", loc.getLatitude(), loc.getLongitude(), date(loc.getTime()));
             }
             long now = System.currentTimeMillis();
@@ -185,6 +301,13 @@ public class Info extends LocalPage {
         generation++;
         for (TextView v : result) v.setText("未查看");
         alarm.setText("未查看");
+        contactDraft=alarmDraft=null;
+        person.setText("未选择");
+        saveAlarm.setVisibility(View.GONE);
+        savePerson.setVisibility(View.GONE);
+        Arrays.fill(drafts,null);
+        for (Button b:save) if (b!=null) b.setVisibility(View.GONE);
+        events.removeAllViews();
         super.onStop();
     }
 

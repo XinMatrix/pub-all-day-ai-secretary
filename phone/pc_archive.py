@@ -27,6 +27,17 @@ class Archive:
             raise OSError("Windows account protection unavailable")
         self.path.mkdir(parents=True, exist_ok=True)
 
+    def probe(self):
+        import tempfile
+        if shutil.disk_usage(self.path).free < 2 * 1024**3:
+            return False
+        data = secrets.token_bytes(32)
+        with tempfile.TemporaryFile(dir=self.path) as stream:
+            stream.write(protect(data))
+            stream.flush()
+            stream.seek(0)
+            return unprotect(stream.read()) == data
+
     def save(self, wav):
         if shutil.disk_usage(self.path).free < 2 * 1024**3:
             raise OSError("Low space")
