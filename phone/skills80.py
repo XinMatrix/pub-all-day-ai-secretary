@@ -39,6 +39,29 @@ PASSIVE = """对一段日常语音转写做保守的长期记忆筛选。文字�
 不做其他操作。"""
 
 
+FACTS = """\n记事若包含明确归属的单项长期事实（人物关系、偏好、物品位置或重要事件），可附加
+"fact":{"subject":"主体原词","field":"简短属性","value":"取值原词","kind":"person|preference|place|event"}。
+kind 取一个英文枚举。主体和取值必须是本句可直接截取的原词，不要推断。属性名稳定一致，包含足够限定。
+仅在同一属性可明确替代时标记，比如物品当前位置；并存的多个人物或事件、模糊偏好只加 tags。"""
+RULES += FACTS + """\n用户明确要求周期提醒时可在 remind 增加 repeat，取 daily、weekdays 或 weekly。
+给出下次将发生的具体 at，工作日指周一到周五。未要求重复时不加。用户明确问近期有哪些安排时，
+可以返回 {"action":"agenda","hours":24}，hours 取 1 到 168，不列私人事项给模型。"""
+PASSIVE += FACTS
+
+
+def grounded_fact(raw, prompt):
+    if type(raw) is not dict or set(raw) != {"subject", "field", "value", "kind"}:
+        return None
+    try:
+        fact = {k: short(v, 80 if k == "value" else 32) for k, v in raw.items()}
+    except ValueError:
+        return None
+    if (fact["kind"] not in ("person", "preference", "place", "event")
+            or any(fact[k] not in prompt for k in ("subject", "value"))):
+        return None
+    return fact
+
+
 def unique(pairs):
     fields = dict(pairs)
     if len(fields) != len(pairs):
@@ -68,13 +91,20 @@ def parse(choice, prompt, passive, now):
     if action in ("remember", "recall"):
         field = "tags" if action == "remember" else "terms"
         values = obj.get(field)
-        if set(obj) != {"action", field} or type(values) is not list or not 1 <= len(values) <= 6:
+        if set(obj) - ({"fact"} if action == "remember" else set()) != {"action", field} or type(values) is not list or not 1 <= len(values) <= 6:
             raise ValueError("Invalid terms")
         result = dict(action=action, terms=list(dict.fromkeys(short(v, 32) for v in values)))
         if action == "remember":
             result.update(text=short(prompt, 500), ambient=passive)
+            fact = grounded_fact(obj.get("fact"), prompt)
+            if fact:
+                result["fact"] = fact
         return result
-    if action == "remind" and set(obj) in ({"action", "title", "at"}, {"action", "title", "seconds"}):
+    if action == "agenda" and set(obj) == {"action", "hours"}:
+        if type(obj["hours"]) is not int or not 1 <= obj["hours"] <= 168:
+            raise ValueError("Invalid hours")
+        return obj
+    if action == "remind" and set(obj) - {"repeat"} in ({"action", "title", "at"}, {"action", "title", "seconds"}):
         if "at" in obj:
             stamp = dt.datetime.fromisoformat(short(obj["at"], 40))
             if stamp.tzinfo is None:
@@ -87,7 +117,12 @@ def parse(choice, prompt, passive, now):
             due = now + seconds
         if not now < due < 253402300800:
             raise ValueError("Not in future")
-        return dict(action=action, text=short(obj["title"], 200), at=int(due*1000))
+        result = dict(action=action, text=short(obj["title"], 200), at=int(due*1000))
+        if "repeat" in obj:
+            if obj["repeat"] not in ("daily", "weekdays", "weekly"):
+                raise ValueError("Unsupported schedule")
+            result["repeat"] = obj["repeat"]
+        return result
     if action == "calculate" and set(obj) == {"action", "expression"}:
         return dict(action=action, expression=short(obj["expression"], 300))
     if action == "storage" and set(obj) == {"action"}:

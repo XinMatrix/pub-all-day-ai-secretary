@@ -76,7 +76,7 @@ public class Info extends LocalPage {
         savePerson=button(box,"记下来",v -> draft("contact",contactDraft));
         savePerson.setVisibility(View.GONE);
         permission(CONTACTS, "联系人数量", "需读取权限。仅统计可见联系人数量，不读取姓名和号码。");
-        permission(CALENDAR, "日历", "默认统计未来 24 小时的日程数量。另点选择才会展示前 20 项标题和开始时间。");
+        permission(CALENDAR, "日历", "授权后可问近期日程。开启提醒后只在手机上定期查看开始时间，系统省电时可能延迟。");
         permission(LOCATION, "大致位置", "只读上一次的位置，可能已过期。");
 
         box = card("麦克风与提醒", "聆听时会显示通知，你可以随时停止。");
@@ -212,6 +212,23 @@ public class Info extends LocalPage {
                 if (allowed(code)) read(code);
                 else requestPermissions(new String[]{Manifest.permission.READ_CALENDAR},code);
             });
+            Button alerts=calendarAlerts=button(box,Agenda.enabled(this)?"关闭日程提醒":"提前 15 分钟提醒我",null);
+            alerts.setOnClickListener(v -> {
+                if (Agenda.enabled(this)) {
+                    Agenda.configure(this,false);
+                    alerts.setText("提前 15 分钟提醒我");
+                } else if (!allowed(CALENDAR)) {
+                    requestPermissions(new String[]{Manifest.permission.READ_CALENDAR},85);
+                } else if (!Preflight.notifications(this,"remind")) {
+                    if (Build.VERSION.SDK_INT>=33 && !Preflight.granted(this,Manifest.permission.POST_NOTIFICATIONS))
+                        requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},86);
+                    else launch(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE,getPackageName()),-1);
+                } else {
+                    alerts.setText("关闭日程提醒");
+                    NoteStore.IO.execute(()->Agenda.configure(getApplicationContext(),true));
+                }
+            });
             events=new LinearLayout(this);
             events.setOrientation(LinearLayout.VERTICAL);
             box.addView(events,-1,-2);
@@ -225,12 +242,19 @@ public class Info extends LocalPage {
         button(box,"在系统中管理"+title+"权限",v -> settings());
     }
 
+    private Button calendarAlerts;
+
     private boolean allowed(int code) {
         return checkSelfPermission(PERMS[code - CONTACTS]) == PackageManager.PERMISSION_GRANTED;
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] names, int[] grants) {
         super.onRequestPermissionsResult(code, names, grants);
+        if (code==85 || code==86) {
+            if (grants.length==1 && grants[0]==PackageManager.PERMISSION_GRANTED && !Agenda.enabled(this))
+                calendarAlerts.post(()->calendarAlerts.performClick());
+            return;
+        }
         if (code < CONTACTS || code > LOCATION) return;
         if (grants.length == 1 && allowed(code)) read(code);
         else result[code - PHOTO].setText("未授权，未读取。可在下方系统设置中管理");

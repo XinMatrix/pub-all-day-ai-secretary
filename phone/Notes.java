@@ -113,11 +113,11 @@ public class Notes extends LocalPage {
             button(box,"存到电脑",v -> { if (!busy) Sync.send(this,item); });
             long at=Reminder.when(this,id);
             if (at>System.currentTimeMillis()) {
-                label(box,"计划提醒  ·  "+DateFormat.getDateTimeInstance().format(new Date(at)),14);
+                label(box,Schedule.label(Reminder.rule(this,id))+"提醒  ·  "+DateFormat.getDateTimeInstance().format(new Date(at)),14);
                 button(box,"取消提醒",v -> { Reminder.cancel(this,id); render(); });
             } else {
                 button(box,"设置提醒",v -> new AlertDialog.Builder(this)
-                    .setTitle("本机一次性提醒").setMessage("通知隐藏正文，系统可能延迟。重启手机后需重新设置。")
+                    .setTitle("本机一次性提醒").setMessage("通知隐藏正文，系统省电时可能延迟。")
                     .setNegativeButton("取消",null).setPositiveButton("选择时间",(d,w) ->
                         Reminder.choose(this,id,this::render)).show());
             }

@@ -25,6 +25,25 @@ def plan(obj, passive=False, prompt="一条合成文本"):
     return parse(choice(obj), prompt, passive, 1800000000)
 
 
+class PersonalTest(unittest.TestCase):
+    def test_facts_grounded_in_original_words(self):
+        fact = dict(kind="place", subject="box", field="location", value="attic")
+        obj = dict(action="remember", tags=["box"], fact=fact)
+        self.assertEqual(plan(obj, False, "box in attic")["fact"], fact)
+        self.assertNotIn("fact", plan(obj, True, "box in storage"))
+        self.assertNotIn("fact", plan(dict(obj, fact={"other": 1}), False, "box"))
+        self.assertEqual(plan(dict(action="agenda", hours=3)), {"action":"agenda", "hours":3})
+        for obj in (dict(action="agenda", hours=999), dict(action="agenda", hours=True),
+                    dict(action="remind", title="A", seconds=60, repeat="random")):
+            with self.assertRaises(ValueError):
+                plan(obj)
+        for repeat in ("daily", "weekdays", "weekly"):
+            obj = dict(action="remind", title="demo", seconds=10, repeat=repeat)
+            self.assertEqual(plan(obj)["repeat"], repeat)
+            with self.assertRaises(ValueError):
+                plan(obj, True)
+
+
 class Protocol(unittest.TestCase):
     def test_untrusted_control_data(self):
         for obj in [dict(action="delete"), dict(action="run", command="ignored"),

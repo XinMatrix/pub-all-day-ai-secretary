@@ -43,6 +43,24 @@ final class Peer {
     }
 
     static SSLSocket connect(android.content.Context context, java.util.function.Consumer<Socket> track) throws Exception {
+        return dial(context,track,context.getSharedPreferences("network",0).getString("relay",""));
+    }
+
+    static boolean enroll(android.content.Context c,String invite) throws Exception {
+        String[] args=invite.split(" ",-1);
+        if (args.length!=3 || !"secretary80".equals(args[0])
+                || !args[1].matches("[a-zA-Z0-9.-]{1,253}:[0-9]{1,5}") || !args[2].matches("join/1/[a-f0-9]{48}"))
+            return false;
+        try (SSLSocket socket=dial(c,unused->{},args[1])) {
+            BufferedReader in=new BufferedReader(new InputStreamReader(socket.getInputStream(),
+                java.nio.charset.StandardCharsets.UTF_8));
+            if (!"LINKED".equals(authenticate(in,socket.getOutputStream(),args[2]))) return false;
+            return c.getSharedPreferences("network",0).edit().putString("relay",args[1]).commit();
+        }
+    }
+
+    private static SSLSocket dial(android.content.Context context,java.util.function.Consumer<Socket> track,
+                                    String relay) throws Exception {
         String host;
         try(BufferedReader br=new BufferedReader(new InputStreamReader(context.getAssets().open("host")))){
             host=br.readLine();
@@ -59,8 +77,11 @@ final class Peer {
         Socket raw=new Socket();
         try {
             track.accept(raw);
-            raw.connect(new InetSocketAddress(host,18443),5500);
-            SSLSocket s=(SSLSocket)tls.getSocketFactory().createSocket(raw,host,18443,true);
+            String[] route=relay.isEmpty()?new String[]{host,"18443"}:relay.split(":");
+            int port=Integer.parseInt(route[1]);
+            raw.connect(new InetSocketAddress(route[0],port),5500);
+            // The TLS peer is the pinned PC; the relay only forwards bytes.
+            SSLSocket s=(SSLSocket)tls.getSocketFactory().createSocket(raw,host,port,true);
             track.accept(s);
             SSLParameters params=s.getSSLParameters();
             params.setEndpointIdentificationAlgorithm("HTTPS");

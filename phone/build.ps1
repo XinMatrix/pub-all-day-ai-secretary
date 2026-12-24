@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Work, [string]$Sdk=$env:ANDROID_HOME, [string]$CodecDir="$Work\codec")
+param([Parameter(Mandatory)][string]$Work, [string]$Sdk=$env:ANDROID_HOME, [string]$CodecDir="$Work\codec", [string]$VoiceDir="$Work\voice")
 $ErrorActionPreference='Stop'
 $bt=Join-Path $Sdk 'build-tools\35.0.0'
 $platform=Join-Path $Sdk 'platforms\android-35\android.jar'
@@ -24,22 +24,35 @@ if (!(Test-Path $ks)) {
   Invoke-BuildTool 'keytool' @('-genkeypair','-keystore',$ks,'-storepass:file',$passfile,'-alias','lab','-keyalg','RSA','-keysize','3072','-validity','3650','-dname','CN=Secretary Local Test','-storetype','PKCS12')
 }
 Invoke-BuildTool "$bt\aapt2.exe" @('link','-o',"$build\base.apk",'-I',$platform,'--manifest',"$src\AndroidManifest.xml",'-A',"$Work\assets")
-Invoke-BuildTool 'javac' @('-encoding','UTF-8','-source','8','-target','8','-bootclasspath',"$bt\core-lambda-stubs.jar;$platform",'-d',"$build\classes","$src\Main.java","$src\Mic.java","$src\VoiceCodec.java","$src\WakeTone.java","$src\BargeGate.java","$src\LocalPage.java","$src\Info.java","$src\Notes.java","$src\NoteStore.java","$src\Peer.java","$src\Sync.java","$src\VoiceLight.java","$src\Preflight.java","$src\Reminder.java","$src\Assistant.java","$src\Tasks.java","$src\Recall.java","$src\Inbox.java")
+Invoke-BuildTool 'javac' @('-encoding','UTF-8','-classpath',"$VoiceDir\qr.jar",'-source','8','-target','8','-bootclasspath',"$bt\core-lambda-stubs.jar;$platform",'-d',"$build\classes","$src\Main.java","$src\LinkCamera.java","$src\Mic.java","$src\VoiceCodec.java","$src\LocalVoice.java","$src\AudioLink.java","$src\OfflineAudio.java","$src\SpeechGate.java","$src\WakeTone.java","$src\BargeGate.java","$src\LocalPage.java","$src\Info.java","$src\Notes.java","$src\NoteStore.java","$src\Peer.java","$src\Sync.java","$src\VoiceLight.java","$src\Preflight.java","$src\Reminder.java","$src\Memories.java","$src\Schedule.java","$src\Agenda.java","$src\Assistant.java","$src\Tasks.java","$src\Recall.java","$src\Inbox.java")
 Invoke-BuildTool 'jar' @('cf',"$build\classes.jar",'-C',"$build\classes",'.')
-Invoke-BuildTool 'java' @('-cp',"$bt\lib\d8.jar",'com.android.tools.r8.D8','--min-api','26','--lib',$platform,'--output',"$build\dex","$build\classes.jar")
+Invoke-BuildTool 'java' @('-cp',"$bt\lib\d8.jar",'com.android.tools.r8.D8','--min-api','26','--lib',$platform,'--output',"$build\dex","$build\classes.jar","$VoiceDir\qr.jar")
 # Package only the pinned runtime libraries and their redistribution notice.
 $files=@('classes.dex','assets/OPUS-LICENSE.txt')
 New-Item -ItemType Directory -Path "$build\dex\assets" | Out-Null
 Copy-Item -LiteralPath "$CodecDir\OPUS-LICENSE.txt" -Destination "$build\dex\assets"
-foreach ($abi in 'arm64-v8a','x86_64','armeabi-v7a') {
+New-Item -ItemType Directory -Path "$build\dex\assets\models" | Out-Null
+foreach ($name in 'encoder.onnx','decoder.onnx','joiner.onnx','tokens.txt','silero_vad.onnx','keywords.txt') {
+  Copy-Item -LiteralPath "$VoiceDir\models\$name" -Destination "$build\dex\assets\models"
+  $files+="assets/models/$name"
+}
+foreach ($name in 'SHERPA.txt','ORT.txt','ZXING.txt','SILERO.txt') {
+  Copy-Item -LiteralPath "$VoiceDir\$name" -Destination "$build\dex\assets"
+  $files+="assets/$name"
+}
+foreach ($abi in 'arm64-v8a','x86_64') {
   $name="lib/$abi/libvoice80.so"
   if (Test-Path -LiteralPath "$CodecDir\$name") {
     New-Item -ItemType Directory -Path "$build\dex\lib\$abi" | Out-Null
     Copy-Item -LiteralPath "$CodecDir\$name" -Destination "$build\dex\lib\$abi"
     $files+=$name
+    foreach ($so in 'libgate80.so','libsherpa-onnx-c-api.so','libonnxruntime.so') {
+      Copy-Item -LiteralPath "$VoiceDir\jniLibs\$abi\$so" -Destination "$build\dex\lib\$abi"
+      $files+="lib/$abi/$so"
+    }
   }
 }
-if ($files.Count -eq 2) { throw 'Run build-codec.ps1 first' }
+if (!($files -like 'lib/*')) { throw 'Run build-codec.ps1 first' }
 Push-Location "$build\dex"
 try { Invoke-BuildTool "$bt\aapt.exe" (@('add',"$build\base.apk")+$files) } finally { Pop-Location }
 Invoke-BuildTool "$bt\zipalign.exe" @('-f','4',"$build\base.apk","$build\aligned.apk")

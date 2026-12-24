@@ -32,11 +32,13 @@ summary{cursor:pointer;margin:22px 0}img{background:white;padding:12px;border-ra
 <a href="@URL@">@URL@</a>
 <small>请连接同一个私人 Wi-Fi<br>安装包下载地址 1 小时内有效</small>
 <div id="legacy" hidden>手机配对码<code>@PIN@</code></div>
-<p id="phone"></p><button id="forget" hidden>更换手机</button>
+<p id="phone"></p>
+<button id="invite" hidden>连接外出使用的手机</button>
+<div id="pairing" hidden><img id="code" alt="一次性连接二维码"><small>两分钟内，长按手机的聆听按钮，选「扫码连接电脑」。请勿转发。</small></div><button id="forget" hidden>更换手机</button>
 </article><article>
 <h2>本次用量</h2><p id="totals"></p><p id="wakeInfo"></p><button id="wakeMode" hidden>切换唤醒方式</button>
 <details><summary>运行详情</summary>
-<p id="traffic"></p>
+<p id="traffic"></p><p id="monthly"></p>
 <div class="stats"><div>收音时长<b id="secs">0 s</b></div><div>帧数<b id="frames">0</b></div>
 <div>分段<b id="segments">0</b></div><div>缺帧<b id="lost">0</b></div></div>
 <meter id="level" min="-96" max="0" value="-96"></meter>
@@ -52,14 +54,19 @@ async function poll(){
  const s=await r.json();
  el('status').textContent=s.busy?(s.chat_busy?'正在思考':s.chat_active?'对话中':'聆听中'):s.linked?'已就绪':'等待手机';
  el('legacy').hidden=!!s.personal;
- el('phone').textContent=!s.personal?'':s.linked?'已认出你的手机，下次会自动连接。':'打开手机上的秘书，首次连接会自动记住这台手机。';
+ el('invite').hidden=!s.relay;
+ el('phone').textContent=s.relay&&!s.linked?'请扫码连接手机。':!s.personal?'':s.linked?'已认出你的手机，下次会自动连接。':'打开手机上的秘书，首次连接会自动记住这台手机。';
  el('forget').hidden=!s.linked||s.busy;
  el('policy').textContent=(s.archive?'录音加密保存 · 本轮已存 '+(s.saved||0)+' 段':'短测不保存录音 · 两小时后退出')+
  ' · 已识别语音 '+((s.asr_ms||0)/1000).toFixed(1)+' 秒';
  for(const k of ['frames','segments','lost','gap_ms','replies'])el(k).textContent=s[k]||0;
  el('address').textContent=s.wake_word?'唤醒词「'+s.wake_word+'」　':'';
  el('traffic').textContent=s.frames?'手机发送的声音 '+(s.audio_bytes/1e6).toFixed(2)+' MB · '+s.codec+
-    ' · 每秒 '+(s.audio_bytes*0.08/s.frames).toFixed(1)+' 千比特（不含网络开销）':'';
+    ' · 每秒 '+(s.audio_bytes*0.08/s.frames).toFixed(1)+' 千比特 · 静音 '+((s.silent||0)/10).toFixed(1)+' 秒 · 手机唤醒 '+(s.local_wakes||0)+' 次（不含网络开销）':'';
+ const m=s.uplink||{};
+ el('monthly').textContent=m.frames?'本月语音上行 '+((m.bytes+m.offline)/1e6).toFixed(2)+' MB（含补传） · 实时部分节省 '+
+    (100*(1-m.bytes/(m.frames*3204))).toFixed(1)+'% · 按当前平均码率连续聆听 30 天约 '+
+    (m.bytes/m.frames*25920000/1e9).toFixed(1)+' GB'+(m.unsaved?' · 统计暂未写入磁盘':''):'';
  const u=s.totals||{};
  el('totals').textContent='转写 '+((u.asr_ms||0)/1000).toFixed(1)+' 秒 · 模型 '+(u.requests||0)+' 次 · 输入 '+(u.input||0)+
  ' Token（缓存命中 '+(u.cached||0)+'）· 输出 '+(u.output||0)+' Token'+(u.missing_usage?' · 缺少用量 '+u.missing_usage+' 次':'');
@@ -74,8 +81,24 @@ async function poll(){
  el('events').textContent=s.events.join('\n');
  }catch{el('status').textContent='服务未连接';}
 }
+let codeUrl, expiry;
+function hideCode(){
+ clearTimeout(expiry);
+ el('pairing').hidden=true;
+ if(codeUrl) URL.revokeObjectURL(codeUrl);
+}
+el('invite').onclick=async()=>{
+ hideCode();
+ const r=await fetch('/link-phone',{method:'POST',headers:{'X-Invite':'yes'},cache:'no-store'});
+ if(!r.ok){alert('生成失败，请重试。');return;}
+ codeUrl=URL.createObjectURL(await r.blob());
+ el('code').src=codeUrl;
+ el('pairing').hidden=false;
+ expiry=setTimeout(hideCode,120000);
+};
 el('forget').onclick=async()=>{
- if(!confirm('请先关闭旧手机上的秘书。下一台连接的手机将被记住，确定更换？'))return;
+ if(!confirm('请先关闭旧手机上的秘书。确定解除关联？'))return;
+ hideCode();
  const result=await fetch('/forget-phone',{method:'POST',headers:{'X-Forget':'yes'}});
  if(!result.ok)alert('请先停止聆听，稍后再试。');
  await poll();

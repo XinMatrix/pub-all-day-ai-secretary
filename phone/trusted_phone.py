@@ -3,28 +3,39 @@ import asyncio
 import base64
 import os
 import secrets
+import time
+import hmac
 
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 VOICE_MODES = frozenset((b"assist/1", b"assist-auto/1", b"cloud-barge-chat", b"record", b"local"))
-MODES = (VOICE_MODES | {b"opus1/" + name for name in VOICE_MODES} |
-         {b"check/1", b"status/1", b"memory/1", b"text/1", b"confirm/1"})
+MODES = (VOICE_MODES | {prefix + name for name in VOICE_MODES for prefix in (b"opus1/", b"quiet1/")} |
+         {b"offline/1", b"check/1", b"status/1", b"memory/1", b"text/1", b"confirm/1"})
 
 
 class TrustedPhone:
     def __init__(self, root):
         self.file = root / "phone.pub"
         self.generation = 0
+        self.invite = None
+
+    def issue(self):
+        self.generation += 1
+        self.invite = (b"join/1/" + secrets.token_hex(24).encode(), time.monotonic()+120)
+        return self.invite[0].decode()
 
     def forget(self):
+        self.invite = None
         self.generation += 1
         if self.file.exists():
             self.file.unlink()
 
-    async def verify(self, mode, reader, writer):
-        if mode not in MODES:
+    async def verify(self, mode, reader, writer, allow_first=True, relay=False):
+        invite = self.invite
+        joining = bool(relay and invite and hmac.compare_digest(mode, invite[0]) and time.monotonic()<invite[1])
+        if not joining and mode not in MODES:
             return False
         epoch = self.generation
         challenge = b"secretary-device-v1 " + mode + b" " + secrets.token_hex(32).encode()
@@ -41,11 +52,11 @@ class TrustedPhone:
             key.verify(sig, challenge, ec.ECDSA(hashes.SHA256()))
         except (ValueError, InvalidSignature, UnsupportedAlgorithm, TypeError):
             return False
-        if epoch != self.generation:
+        if epoch != self.generation or (joining and (self.invite is not invite or time.monotonic()>=invite[1])):
             return False
         # No await between exclusive creation and readback. Never replace an existing binding.
         if not self.file.exists():
-            if mode != b"check/1":
+            if not joining and (not allow_first or relay or mode != b"check/1"):
                 return False
             try:
                 with self.file.open("xb") as stream:
@@ -54,4 +65,7 @@ class TrustedPhone:
                     os.fsync(stream.fileno())
             except FileExistsError:
                 pass
-        return self.file.read_bytes() == pub
+        matched = self.file.read_bytes() == pub
+        if matched and joining:
+            self.invite = None
+        return matched

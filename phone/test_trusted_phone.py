@@ -43,6 +43,8 @@ class AutoConnect(unittest.IsolatedAsyncioTestCase):
                 return await r.readline()
             w.write(b"device/1 " + mode + b"\n")
             challenge = (await r.readline()).rstrip()
+            if challenge == b"FAIL":
+                return b"FAIL\n"
             self.assertTrue(challenge.startswith(b"secretary-device-v1 " + mode + b" "))
             pub = key.public_key().public_bytes(serialization.Encoding.DER,
                                                 serialization.PublicFormat.SubjectPublicKeyInfo)
@@ -79,6 +81,45 @@ class AutoConnect(unittest.IsolatedAsyncioTestCase):
         answers = await asyncio.gather(self.request(self.first), self.request(self.other))
         self.assertEqual(answers.count(b"FAIL\n"), 1)
         self.assertEqual(sum(a.startswith(b"{") for a in answers), 1)
+
+    async def test_relay_never_auto_claims_and_invite_is_single_use(self):
+        self.lab.relay_address = "test.invalid:45000"
+        self.assertEqual(await self.request(self.first), b"FAIL\n")
+        self.assertFalse(self.lab.phone.file.exists())
+        self.server.close()
+        await self.server.wait_closed()
+        self.server = await asyncio.start_server(self.lab.accept_relay, "127.0.0.1", 0, ssl=self.lab.context())
+        self.assertEqual(await self.request(self.first), b"FAIL\n")
+        self.assertFalse(self.lab.phone.file.exists())
+        invitation = self.lab.phone.issue().encode()
+        self.assertEqual(await self.request(self.first, invitation), b"LINKED\n")
+        self.assertEqual(await self.request(self.first, invitation), b"FAIL\n")
+        self.assertEqual(await self.request(self.other), b"FAIL\n")
+        self.assertTrue(json.loads(await self.request(self.first))["assistant"])
+
+    async def test_invite_qr_is_local_ephemeral_and_not_in_state(self):
+        from aiohttp import web
+        self.lab.relay_address = "test.invalid:45000"
+        req = SimpleNamespace(remote="127.0.0.1", path="/link-phone", method="POST",
+                              headers={"X-Invite":"yes"}, host="not-loopback.invalid")
+        with self.assertRaises(web.HTTPForbidden):
+            await self.lab.monitor(req)
+        req.host="127.0.0.1:18445"
+        reply = await self.lab.monitor(req)
+        self.assertTrue(reply.body.startswith(b"\x89PNG"))
+        self.assertEqual(reply.headers["Cache-Control"], "no-store")
+        req.path="/state"
+        self.assertNotIn(self.lab.phone.invite[0], (await self.lab.monitor(req)).body)
+
+    async def test_expired_invitation(self):
+        self.lab.relay_address = "test.invalid:45000"
+        self.server.close()
+        await self.server.wait_closed()
+        self.server = await asyncio.start_server(self.lab.accept_relay, "127.0.0.1", 0, ssl=self.lab.context())
+        invitation = self.lab.phone.issue().encode()
+        self.lab.phone.invite = (invitation, 0)
+        self.assertEqual(await self.request(self.first, invitation), b"FAIL\n")
+        self.assertFalse(self.lab.phone.file.exists())
 
     async def test_local_switch(self):
         await self.request(self.first)

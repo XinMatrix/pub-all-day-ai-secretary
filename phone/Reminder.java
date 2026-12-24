@@ -17,26 +17,50 @@ public class Reminder extends BroadcastReceiver {
     static void cancel(Context c,String id) {
         c.getSystemService(AlarmManager.class).cancel(alarm(c,id));
         c.getSystemService(NotificationManager.class).cancel(id,80);
-        c.getSharedPreferences("alarms",0).edit().remove(id).apply();
+        c.getSharedPreferences("alarms",0).edit().remove(id).remove("repeat."+id).apply();
     }
 
     static long when(Context c,String id) {
-        SharedPreferences saved=c.getSharedPreferences("alarms",0);
-        int boot=Settings.Global.getInt(c.getContentResolver(),Settings.Global.BOOT_COUNT,-1);
-        return saved.getInt("boot",-2)==boot ? saved.getLong(id,0) : 0;
+        return c.getSharedPreferences("alarms",0).getLong(id,0);
     }
 
-    static void schedule(Context c,String id,long at) {
-        if (at<=System.currentTimeMillis() || !Preflight.notifications(c,"remind"))
-            throw new IllegalStateException("Cannot schedule");
+    static String rule(Context c,String id) {
+        return c.getSharedPreferences("alarms",0).getString("repeat."+id,"");
+    }
+
+    private static void arm(Context c,String id,long at) {
         c.getSystemService(AlarmManager.class).setAndAllowWhileIdle(
             AlarmManager.RTC_WAKEUP,at,alarm(c,id));
+    }
+
+    static void schedule(Context c,String id,long at) {schedule(c,id,at,"");}
+
+    static void schedule(Context c,String id,long at,String repeat) {
+        if (at<=System.currentTimeMillis() || !Preflight.notifications(c,"remind"))
+            throw new IllegalStateException("Cannot schedule");
         SharedPreferences saved=c.getSharedPreferences("alarms",0);
-        int boot=Settings.Global.getInt(c.getContentResolver(),Settings.Global.BOOT_COUNT,-1);
-        SharedPreferences.Editor update=saved.edit();
-        if (saved.getInt("boot",-2)!=boot) update.clear();
-        update.putInt("boot",boot).putLong(id,at);
-        if (!update.commit()) throw new IllegalStateException("Status unavailable");
+        if (!saved.edit().putLong(id,at).putString("repeat."+id,repeat).commit())
+            throw new IllegalStateException("Status unavailable");
+        try {arm(c,id,at);}
+        catch (RuntimeException e) {
+            saved.edit().remove(id).remove("repeat."+id).apply();
+            throw e;
+        }
+    }
+
+    static synchronized void restore(Context c) {
+        long now=System.currentTimeMillis();
+        for (Map.Entry<String,?> item:c.getSharedPreferences("alarms",0).getAll().entrySet()) {
+            String id=item.getKey();
+            if (!id.matches("[0-9a-f]{32}") || !(item.getValue() instanceof Long)) continue;
+            long at=when(c,id);
+            if (at<=0) continue;
+            try {
+                if (at>now) arm(c,id,at);
+                else deliver(c,id);
+            } catch (RuntimeException ignored) {}
+        }
+        Agenda.refresh(c);
     }
 
     static void choose(Activity c,String id,Runnable refresh) {
@@ -74,9 +98,33 @@ public class Reminder extends BroadcastReceiver {
     }
 
     @Override public void onReceive(Context c, Intent i) {
+        String action=i.getAction();
+        if (Intent.ACTION_BOOT_COMPLETED.equals(action) || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
+                || Agenda.REFRESH.equals(action)) {
+            PendingResult pending=goAsync();
+            NoteStore.IO.execute(()->{
+                try {
+                    if (Agenda.REFRESH.equals(action)) Agenda.refresh(c);
+                    else restore(c);
+                } finally {pending.finish();}
+            });
+            return;
+        }
         String id=i.getStringExtra("id");
-        if (id==null || when(c,id)==0) return;
-        c.getSharedPreferences("alarms",0).edit().remove(id).apply();
+        if (id!=null && id.matches("[0-9a-f]{32}")) deliver(c,id);
+    }
+
+    private static synchronized void deliver(Context c,String id) {
+        long at=when(c,id), now=System.currentTimeMillis();
+        if (at<=0 || now<at) return;
+        String repeat=rule(c,id);
+        long next=Schedule.next(at,now,repeat);
+        if (next==0) c.getSharedPreferences("alarms",0).edit().remove(id).remove("repeat."+id).apply();
+        else {
+            c.getSharedPreferences("alarms",0).edit().putLong(id,next).apply();
+            arm(c,id,next);
+        }
+        if (now-at>86400000L) return;
         NotificationManager nm=c.getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel("remind","提醒",NotificationManager.IMPORTANCE_DEFAULT));
         if (!Preflight.notifications(c,"remind")) return;

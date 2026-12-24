@@ -62,3 +62,6 @@ qr.svg
 local.properties
 .gradle/
 phone.pub
+audio-usage.json
+audio-usage.tmp
+*.clip

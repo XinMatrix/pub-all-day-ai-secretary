@@ -50,6 +50,23 @@ class Archive:
             f.write(blob)
         return target
 
+    def recover(self, clip_id, wav, stamp):
+        import os
+        import re
+        if not re.fullmatch("[a-f0-9]{32}", clip_id) or not self.probe():
+            raise OSError("Cannot save recovery")
+        folder = self.path / "offline"
+        folder.mkdir(exist_ok=True)
+        target = folder / (clip_id + ".s80")
+        if not target.exists():
+            pending = folder / (clip_id + ".part")
+            pending.write_bytes(protect(wav))
+            os.replace(pending, target)
+        if unprotect(target.read_bytes()) != wav:
+            raise ValueError("Offline clip conflict")
+        if 946684800000 <= stamp <= 4102444800000:
+            os.utime(target, (stamp / 1000, stamp / 1000))
+
     @staticmethod
     def transcript(target, text):
         with target.with_suffix(".t80").open("xb") as f:

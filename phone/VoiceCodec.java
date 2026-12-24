@@ -30,6 +30,12 @@ final class VoiceCodec implements AutoCloseable {
         out.flush();
     }
 
+    void reset() throws IOException {
+        close();
+        handle=create();
+        if (handle==0) throw new IOException("Voice encoder reset failed");
+    }
+
     @Override public void close() {
         if (handle!=0) destroy(handle);
         handle=0;

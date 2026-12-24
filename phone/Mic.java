@@ -52,7 +52,10 @@ public class Mic extends Service {
         });
     }
     private volatile Socket socket;
-    private volatile int sent;
+    volatile int sent;
+    static volatile boolean reconnecting;
+    private volatile int generation;
+    private volatile AudioLink link;
     private volatile long muteUntil, cueUntil;
     private int lastWake;
     private String waiting = "等待唤醒 · 请看电脑面板";
@@ -177,18 +180,11 @@ public class Mic extends Service {
     private void capture(String mode,boolean cloud){
         AudioRecord mic=null;
         AcousticEchoCanceler echo=null;
-        try(VoiceCodec codec=new VoiceCodec(); SSLSocket s=Peer.connect(this, link -> socket=link)){
-            DataOutputStream out=new DataOutputStream(new BufferedOutputStream(s.getOutputStream()));
-            BufferedReader in=new BufferedReader(new InputStreamReader(s.getInputStream(),StandardCharsets.UTF_8));
-            String first=Peer.authenticate(in,out,"opus1/"+mode);
-            if(cloud && "OK record".equals(first) && (assistantMode || "auto-cloud-barge-chat".equals(mode))) recordMode=true;
-            else if(!(cloud ? "OK cloud".equals(first) : "OK".equals(first))){
-                problem("NO_CODEC".equals(first)?"请在电脑上启用新版语音服务。":
-                    "NO_ARCHIVE".equals(first)?"电脑没有开启录音保存。":
-                    "NO_KEY".equals(first)?"请先在电脑上开启语音服务。":
-                    "BUSY".equals(first)?"电脑正在使用麦克风。":"请检查电脑连接。");
-                return;
-            }
+        try (AudioLink transport=new AudioLink(this,mode,cloud);
+             LocalVoice voice=new LocalVoice(this)) {
+            link=transport;
+            if (finished) return;
+            recordMode=transport.prepare();
             if(finished) return;
             ui.postDelayed(()->{if(!finished){log("本轮已到时限");stopSelf();}},
                 recordMode ? 86400000L : 600000L);
@@ -225,8 +221,9 @@ public class Mic extends Service {
                 catch (SecurityException e) { log("通知权限已失效，停止收音"); stopSelf(); }
             });
             log("配对成功，开始采集 16 kHz 单声道");
-            new Thread(()->receive(in),"receipts").start();
+            transport.start();
             BargeGate gate=new BargeGate();
+            SpeechGate filter=new SpeechGate(transport);
             BargeGate.Sink send=(pcm,cut)->{
                 int flags=cut ? 0x80000000 : (speaking ? 0x40000000 : 0);
                 if(leaveRequested){
@@ -235,7 +232,9 @@ public class Mic extends Service {
                 }
                 // Bits 0..19 cover 24 hours at 10 Hz. Only reply to a numbered wake.
                 flags |= cueReceipt.getAndSet(0);
-                codec.write(out,(++sent) | flags,pcm);
+                int detection=voice.analyze(pcm);
+                if (!cloud || speaking || leaving || inChat) detection &= 1;
+                filter.feed(pcm,flags,detection);
             };
             boolean stopping=false;
             long playbackTail=0;
@@ -283,7 +282,9 @@ public class Mic extends Service {
                     log("播报结束 · 本轮未触发打断的短声累计 "+gate.rejectedCount()+" 次");
                 }
             }
-        }catch(Exception ex){
+        }catch(AudioLink.Refused ex){
+            if (!finished) problem(ex.getMessage());
+        }catch(Exception | LinkageError ex){
             if(!finished) problem("聆听中断了，请检查网络和麦克风。");
         }finally{
             if(echo!=null)echo.release();
@@ -291,16 +292,56 @@ public class Mic extends Service {
             if(!finished)ui.post(()->{if(!finished)stopSelf();});
         }
     }
-    private void receive(BufferedReader in) {
+    static void storageError() {
+        Mic service=running;
+        if (service!=null) service.problem("手机暂存空间不足，未能保存离线片段。");
+    }
+
+    void stopWithMessage(String message) {
+        if (!finished) {problem(message); ui.post(this::stopSelf);}
+    }
+
+    void offline() {
+        generation++;
+        if (finished) return;
+        reconnecting=true;
+        inChat=thinking=leaving=leaveRequested=false;
+        cueReceipt.set(0);
+        ui.post(()->{
+            if (finished || !reconnecting) return;
+            if (engine!=null) engine.stop();
+            notice.setContentTitle("正在重新连接电脑").setContentText(recordMode?"断网期间在手机加密暂存语音":"断网期间不保存声音");
+            try {getSystemService(NotificationManager.class).notify(80,notice.build());}
+            catch (SecurityException e) { stopSelf(); }
+        });
+    }
+
+    void linked(BufferedReader input,Socket current) {
+        if (finished) return;
+        socket=current;
+        sent=lastWake=0;
+        reconnecting=false;
+        int token=++generation;
+        ui.post(()->{
+            if (finished || generation!=token) return;
+            notice.setContentTitle(recordMode?"正在聆听并保存到电脑":"正在聆听")
+                .setContentText(cloudMode?"有声片段交给 DeepSeek 处理":"仅传给自己的电脑");
+            try {getSystemService(NotificationManager.class).notify(80,notice.build());}
+            catch (SecurityException e) {stopSelf();}
+        });
+        new Thread(()->receive(input,current,token),"receipts").start();
+    }
+
+    private void receive(BufferedReader in,Socket current,int token) {
         try{
             while(!finished){
                 String line=in.readLine();
-                if(line==null)break;
+                if(line==null || finished || generation!=token)break;
                 JSONObject event=new JSONObject(line);
                 if (event.has("assistant") && assistantMode) {
                     JSONObject task=event.getJSONObject("assistant");
-                    boolean privateAnswer="recall".equals(task.optString("action"));
-                    Assistant.accept(this,task,true,() -> !finished && !leaving && running==this,reply -> {
+                    boolean privateAnswer="recall".equals(task.optString("action")) || "agenda".equals(task.optString("action"));
+                    Assistant.accept(this,task,true,() -> !finished && !leaving && token==generation && running==this,reply -> {
                         if (privateAnswer) {
                             if (!Assistant.unlocked(this)) return;
                             privatePlayback=true;
@@ -337,7 +378,7 @@ public class Mic extends Service {
                         String reply=event.getString("answer");
                         long turn=Assistant.screen;
                         ui.post(()->{
-                            if (finished || leaving) return;
+                            if (finished || leaving || token!=generation) return;
                             if (Assistant.unlocked(this)) Assistant.display(turn,reply,null);
                             speak(reply);
                         });
@@ -345,10 +386,14 @@ public class Mic extends Service {
                 }
             }
         }catch(Exception ex){ /* stop below */ }
-        if(!finished)ui.post(()->{if(!finished){problem("电脑断开了，已停止聆听。");stopSelf();}});
+        try {current.close();} catch (IOException ignored) {}
     }
     @Override public void onDestroy(){
         finished=true;
+        generation++;
+        reconnecting=false;
+        AudioLink stream=link;
+        if(stream!=null)new Thread(stream::close,"stop-link").start();
         if (running==this) running=null;
         speaking=manualCut=false;
         ready=false;

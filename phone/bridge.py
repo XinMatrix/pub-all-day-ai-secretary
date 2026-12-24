@@ -18,6 +18,8 @@ from pathlib import Path
 
 import aiohttp
 import skills80
+from voice_codec import QuietDecoder
+from traffic import VoiceUsage
 from trusted_phone import TrustedPhone, VOICE_MODES
 from aiohttp import web
 from conversation import ADDRESS, Conversation, Decision, SYSTEM, SYLLABLES, wake_prompt
@@ -145,6 +147,7 @@ async def deepseek(client, key, pcm, emit, prior=None, usage=None, prepare=None,
 class Lab:
     def __init__(self, root, key=None, archive=None, meter=None, memory=None, personal=False):
         self.phone = TrustedPhone(root) if personal else None
+        self.relay_address = None
         self.opus = None
         self.memory = memory
         self.desk = skills80.Desk(root, memory)
@@ -153,8 +156,10 @@ class Lab:
         self.text_busy = False
         self.cloud_sessions = 0
         self.sync_busy = False
+        self.recovering = False
         self.sync_counts = collections.Counter()
         self.root = root
+        self.voice_usage = VoiceUsage(root)
         self.meter = meter
         self.model = None
         self.use_audio = True
@@ -303,11 +308,54 @@ class Lab:
         finally:
             self.sync_busy = False
 
-    async def accept(self, reader, writer):
+    async def recover_audio(self, reader, writer):
+        if not self.archive or not self.opus or self.recovering:
+            writer.write(b"DISABLED\n")
+            await writer.drain()
+            return
+        self.recovering = True
+        try:
+            writer.write(b"READY offline/1\n")
+            await writer.drain()
+            header = await asyncio.wait_for(reader.readexactly(36), 8)
+            clip_id = header[:32]
+            size = int.from_bytes(header[32:], "big")
+            if not re.fullmatch(b"[a-f0-9]{32}", clip_id) or not 10 < size <= 64210:
+                raise ValueError("Invalid recovery header")
+            body = await asyncio.wait_for(reader.readexactly(size), 12)
+            self.voice_usage.add(36+size, offline=True)
+            stamp, count = struct.unpack(">QH", body[:10])
+            if not 1 <= count <= 50 or stamp > 253402300799000:
+                raise ValueError("Invalid recovery length")
+            data = asyncio.StreamReader()
+            data.feed_data(body[10:])
+            data.feed_eof()
+            dec = self.opus.decoder()
+            pcm = bytearray()
+            for seq in range(1, count + 1):
+                packet, _ = await dec.read(data)
+                if int.from_bytes(packet[:4], "big") != seq:
+                    raise ValueError("Invalid recovery sequence")
+                pcm.extend(packet[4:])
+            if not data.at_eof():
+                raise ValueError("Extra recovery frames")
+            await asyncio.to_thread(self.archive.recover, clip_id.decode(), wav_bytes(pcm), stamp)
+            writer.write(b"SAVED " + clip_id + b"\n")
+            await writer.drain()
+        finally:
+            self.recovering = False
+
+    async def accept_relay(self, reader, writer):
+        await self.accept(reader, writer, relay=True)
+
+    async def accept(self, reader, writer, relay=False):
         owns = False
         try:
             peer = ipaddress.ip_address(writer.get_extra_info("peername")[0])
-            if peer not in self.network:
+            if relay:
+                if not (peer.is_loopback and self.phone and self.relay_address):
+                    return
+            elif peer not in self.network:
                 return
             now = time.monotonic()
             while self.failures and self.failures[0] < now - 60:
@@ -320,12 +368,17 @@ class Lab:
                 return  # Startup TLS probe, no credentials or session.
             pin, _, mode = auth.strip().partition(b" ")
             if self.phone:
-                allowed = pin == b"device/1" and await self.phone.verify(mode, reader, writer)
+                allowed = pin == b"device/1" and await self.phone.verify(
+                    mode, reader, writer, allow_first=self.relay_address is None, relay=relay)
             else:
                 allowed = hmac.compare_digest(pin, self.pin.encode())
             if not allowed:
                 self.failures.append(time.monotonic())
                 writer.write(b"FAIL\n")
+                await writer.drain()
+                return
+            if relay and mode.startswith(b"join/1/"):
+                writer.write(b"LINKED\n")
                 await writer.drain()
                 return
             if self.phone and mode == b"status/1":
@@ -342,14 +395,18 @@ class Lab:
                     writer.write((json.dumps(status) + "\n").encode())
                 await writer.drain()
                 return
+            if mode == b"offline/1" and self.phone:
+                await self.recover_audio(reader, writer)
+                return
             decoder = None
-            if mode.startswith(b"opus1/"):
-                mode = mode[6:]
+            quiet = mode.startswith(b"quiet1/")
+            if quiet or mode.startswith(b"opus1/"):
+                mode = mode.split(b"/", 1)[1]
                 if not self.phone or mode not in VOICE_MODES or not self.opus:
                     writer.write(b"NO_CODEC\n")
                     await writer.drain()
                     return
-                decoder = self.opus.decoder()
+                decoder = QuietDecoder(self.opus) if quiet else self.opus.decoder()
             assistant_mode = mode if mode in (b"assist/1", b"assist-auto/1") else None
             if assistant_mode:
                 mode = b"auto-cloud-barge-chat"
@@ -392,6 +449,7 @@ class Lab:
             pass
         finally:
             if owns:
+                self.voice_usage.flush()
                 self.busy = False
                 self.connection = None
                 if cloud:
@@ -403,7 +461,8 @@ class Lab:
 
     async def stream(self, reader, writer, cloud, started, record=False, barge=False, multi=False,
                      assistant_mode=None, decoder=None):
-        self.metrics.update(codec="Opus" if decoder else "PCM", audio_bytes=0)
+        sparse = isinstance(decoder, QuietDecoder)
+        self.metrics.update(silent=0, local_wakes=0, codec="Opus" if decoder else "PCM", audio_bytes=0)
         queue = asyncio.Queue(maxsize=3)
         detector = Segmenter()
         previous = None
@@ -570,7 +629,7 @@ class Lab:
                     self.note("连续 6 秒未收到完整帧，已断开")
                     break
                 now = time.monotonic()
-                if previous is not None:
+                if previous is not None and not sparse:
                     gap = round((now - previous) * 1000)
                     self.metrics["gap_ms"] = max(self.metrics["gap_ms"], gap)
                     if gap >= 1000:
@@ -594,6 +653,9 @@ class Lab:
                 last = seq
                 self.metrics["frames"] += 1
                 self.metrics["audio_bytes"] += received
+                self.voice_usage.add(received)
+                if sparse and decoder.silent:
+                    self.metrics["silent"] += 1
                 if leave:
                     generation += 1
                     chat.close()
@@ -615,6 +677,16 @@ class Lab:
                     clip_generation = generation
                 clip = detector.feed(packet[4:], cut=cut and multi)
                 self.metrics["db"] = detector.db
+                if (sparse and decoder.wake and chat and not playing and not local_hit
+                        and not chat.active and not leave):
+                    generation += 1
+                    clip_generation = generation
+                    chat.activate(now)
+                    onset = chat.epoch
+                    local_hit = True
+                    self.metrics["local_wakes"] += 1
+                    announce(self.metrics["segments"] + 1, "手机", 0)
+                    await asyncio.wait_for(writer.drain(), 3)
                 if (kws and detector.frames and not local_hit and not playing and
                         clip_generation == generation):
                     try:
@@ -664,7 +736,7 @@ class Lab:
                     if chat.tick(now, playing and not cut, busy):
                         self.note("对话超时 · 等待唤醒")
                     self.metrics.update(chat.status(now, busy))
-                if seq == 1 or self.metrics["frames"] % 5 == 0:
+                if seq == 1 or (sparse and decoder.silent and not decoder.remaining) or (self.metrics["frames"] % 5 == 0 and not (sparse and decoder.silent)):
                     await send(self.metrics)
                     if chat and self.metrics["frames"] == 1:
                         await emit(f"本轮唤醒词「{ADDRESS}」· 听到双响后再提问")
@@ -695,9 +767,10 @@ class Lab:
         if request.host != "127.0.0.1:18445":
             raise web.HTTPForbidden()
         headers = {"Cache-Control": "no-store", "X-Frame-Options": "DENY",
-                   "Content-Security-Policy": "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"}
+                   "Content-Security-Policy": "default-src 'self'; img-src 'self' blob:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"}
         if request.path == "/state":
-            return web.json_response({"personal": bool(self.phone),
+            return web.json_response({"personal": bool(self.phone), "relay": bool(self.relay_address),
+                                      "uplink": self.voice_usage.snapshot(),
                                       "linked": bool(self.phone and self.phone.file.exists()),
                                       "busy": self.busy, "events": list(self.events), "wake_word": ADDRESS,
                                       "audio_ready": bool(self.model), "audio_enabled": self.use_audio,
@@ -714,9 +787,16 @@ class Lab:
             self.use_audio = request.headers["X-Wake"] == "audio"
             self.note("下轮唤醒 · " + ("声音优先" if self.use_audio else "仅转写"))
             return web.Response(text="OK")
+        if (self.relay_address and self.phone and request.path == "/link-phone" and request.method == "POST"
+                and request.headers.get("X-Invite") == "yes"):
+            import segno
+            data = io.BytesIO()
+            qr = segno.make_qr("secretary80 " + self.relay_address + " " + self.phone.issue(), error="m")
+            qr.save(data, kind="png", scale=7)
+            return web.Response(body=data.getvalue(), content_type="image/png", headers=headers)
         if (self.phone and request.path == "/forget-phone" and request.method == "POST"
                 and request.headers.get("X-Forget") == "yes"):
-            if self.busy or self.text_busy or self.sync_busy:
+            if self.busy or self.text_busy or self.sync_busy or self.recovering:
                 raise web.HTTPConflict()
             self.phone.forget()
             self.desk.pending.clear()
@@ -750,13 +830,18 @@ class Lab:
                 "异常" if self.startup.get(name+"_enabled", True) else "未启用")
             self.note("启动自检 · " + title + " · " + state)
         servers = []
+        remote = None
         async with await asyncio.start_server(self.accept, self.host, 18443, ssl=self.context(),
                                               ssl_handshake_timeout=5, limit=8192) as listener:
             try:
+                if self.relay_address:
+                    remote = await asyncio.start_server(self.accept_relay, "127.0.0.1", 18446, ssl=self.context(),
+                                                        ssl_handshake_timeout=5, limit=8192)
                 for host, port, handler in [(self.host, 18444, self.apk), ("127.0.0.1", 18445, self.monitor)]:
                     app = web.Application(client_max_size=2048)
                     app.router.add_get("/{path:.*}", handler)
                     if port == 18445:
+                        app.router.add_post("/link-phone", handler)
                         app.router.add_post("/forget-phone", handler)
                         app.router.add_post("/stop", handler)
                         app.router.add_post("/wake-mode", handler)
@@ -772,11 +857,14 @@ class Lab:
                     pass
             finally:
                 listener.close()
+                if remote:
+                    remote.close()
+                    await remote.wait_closed()
                 if self.connection:
                     self.connection.close()
                     while self.busy:
                         await asyncio.sleep(.05)
-                while self.sync_busy or self.text_busy:
+                while self.sync_busy or self.text_busy or self.recovering:
                     await asyncio.sleep(.05)
                 for runner in servers:
                     await runner.cleanup()
@@ -791,6 +879,7 @@ def main(meter=None):
     parser.add_argument("--wake-model", type=Path)
     parser.add_argument("--archive-dir", type=Path)
     parser.add_argument("--memory-dir", type=Path)
+    parser.add_argument("--relay", help="FRP public DNS:port. Enable QR enrollment and local relay-only port 18446")
     parser.add_argument("--personal", action="store_true", help="Automatically trust the first phone on this private network")
     args = parser.parse_args()
     key = args.key_file.read_text(encoding="utf-8-sig").strip() if args.key_file else None
@@ -803,6 +892,12 @@ def main(meter=None):
     from memory_store import MemoryStore
     memory = MemoryStore(args.memory_dir) if args.memory_dir else None
     lab = Lab(args.work, key, archive, meter, memory, personal=args.personal)
+    if args.relay:
+        import segno
+        if not args.personal or not re.fullmatch(r"[a-zA-Z0-9.-]{1,253}:[0-9]{1,5}", args.relay) or not (
+                1 <= int(args.relay.rsplit(":", 1)[1]) <= 65535):
+            parser.error("Use --personal and --relay host:port")
+        lab.relay_address = args.relay
     if args.opus_dll:
         from voice_codec import Opus
         lab.opus = Opus(args.opus_dll)

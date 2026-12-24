@@ -2,3 +2,4 @@ aiohttp>=3.11.10,<4
 pypinyin==0.55.0
 cryptography>=44,<50
 pywin32>=308; sys_platform == "win32"
+segno==1.6.6

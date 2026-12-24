@@ -41,3 +41,44 @@ class Decoder:
                 raise ValueError("Expected exactly 20 ms of mono Opus")
             offset += size
         return header[:4] + bytes(self.output), len(header) + len(data)
+
+
+class QuietDecoder:
+    """Expand only bounded runs of silence. Network gaps still count as missing frames."""
+    def __init__(self, opus):
+        self.opus = opus
+        self.voice = None
+        self.remaining = self.seq = 0
+        self.wake = self.silent = False
+
+    async def read(self, reader):
+        self.wake = False
+        size = 0
+        if not self.remaining:
+            kind = (await reader.readexactly(1))[0]
+            if kind == 0:
+                self.remaining = (await reader.readexactly(1))[0]
+                if not 1 <= self.remaining <= 28:
+                    raise ValueError("Invalid quiet duration")
+                size = 2
+                self.voice = None
+            elif kind in (1, 2):
+                self.wake = kind == 2
+                self.silent = False
+                if self.voice is None:
+                    self.voice = self.opus.decoder()
+                packet, size = await self.voice.read(reader)
+                self.seq = int.from_bytes(packet[:4], "big") & 0xfffff
+                return packet, size + 1
+            elif kind == 3:
+                flags = await reader.readexactly(4)
+                self.seq = int.from_bytes(flags, "big") & 0xfffff
+                self.voice = None
+                self.silent = True
+                return flags + bytes(3200), 5
+            else:
+                raise ValueError("Unknown voice frame")
+        self.silent = True
+        self.remaining -= 1
+        self.seq += 1
+        return self.seq.to_bytes(4, "big") + bytes(3200), size

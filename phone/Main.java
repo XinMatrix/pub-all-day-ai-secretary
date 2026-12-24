@@ -36,6 +36,7 @@ public class Main extends LocalPage {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         choices=getSharedPreferences("choices",MODE_PRIVATE);
+        NoteStore.IO.execute(()->Reminder.restore(getApplicationContext()));
         column.setFocusableInTouchMode(true);
         status=center("正在连接",13);
         status.setMinHeight(dp(40));
@@ -120,15 +121,22 @@ public class Main extends LocalPage {
 
     private boolean options() {
         new AlertDialog.Builder(this).setTitle("聆听与权限")
-            .setItems(new String[]{"管理权限","这次也帮我记下日常对话","语音对话，不保存录音","只测声音","仅在电脑保存录音"},
+            .setItems(new String[]{"管理权限","这次也帮我记下日常对话","语音对话，不保存录音","只测声音","仅在电脑保存录音","扫码连接电脑","改回家庭网络"},
                 (d,i) -> {
                     if (i==0) { open(Info.class); return; }
                     if (Mic.active) { toast("请先停止聆听"); return; }
+                    if (i==5) {open(LinkCamera.class);return;}
+                    if (i==6) {
+                        getSharedPreferences("network",0).edit().remove("relay").apply();
+                        connected=false;
+                        check();
+                        return;
+                    }
                     if (!ready()) return;
                     String mode=new String[]{"","assist-auto/1","cloud-barge-chat","local","record"}[i];
                     String message=i<=2 ? audioNotice()+(i==1 ?
                         "\n额外按量计费。没叫我时也会分析对话，可能把旁人的话记在手机里。" : "\n这次不保存录音，最多 10 分钟。")
-                        : "请先征得在场的人同意。声音只传到电脑，"+(i==3?"不保存，最多 10 分钟。":"加密保存，最长 24 小时。");
+                        : "请先征得在场的人同意。声音只传到电脑，"+(i==3?"不保存，最多 10 分钟。":"加密保存，断网时手机暂存后补传，最长 24 小时。");
                     new AlertDialog.Builder(this).setMessage(message).setNegativeButton("取消",null)
                         .setPositiveButton("同意并开始",(x,w) -> permit(mode)).show();
                 }).setNegativeButton("关闭",null).show();
@@ -136,19 +144,19 @@ public class Main extends LocalPage {
     }
 
     private String audioNotice() {
-        return "请先征得在场的人同意。开启后，即使没叫我，含背景声的有声片段也会交给 DeepSeek 处理，按用量计费。追问会带上最近 6 轮对话。手机解锁时可能读出私密内容。";
+        return "请先征得在场的人同意。开启后，即使没叫我，含背景声的有声片段也会交给 DeepSeek 处理，按用量计费。追问会带上最近 6 轮对话。手机解锁时可能读出私密内容。安静时只发状态，开口时会带上前一小段声音。";
     }
 
     private void toggle() {
         if (Mic.active) { stopService(new Intent(this,Mic.class)); return; }
         if (!ready()) return;
         Assistant.clear();
-        if (choices.getBoolean("voice",false)) { permit("assist/1"); return; }
+        if (choices.getBoolean("voice13",false)) { permit("assist/1"); return; }
         new AlertDialog.Builder(this).setTitle("开始聆听？")
-            .setMessage(audioNotice()+"电脑开启保存时，会加密保存录音和文字。长按聆听按钮可以更改权限。")
+            .setMessage(audioNotice()+"电脑开启保存时，会加密保存录音和文字。断网时手机加密暂存，重连只补存录音。长按聆听按钮可以更改权限。")
             .setNeutralButton("权限",(d,w) -> open(Info.class)).setNegativeButton("取消",null)
             .setPositiveButton("同意并开始",(d,w) -> {
-                choices.edit().putBoolean("voice",true).apply();
+                choices.edit().putBoolean("voice13",true).apply();
                 permit("assist/1");
             }).show();
     }
@@ -177,6 +185,7 @@ public class Main extends LocalPage {
     private void toast(String text) { Toast.makeText(this,text,Toast.LENGTH_SHORT).show(); }
 
     private boolean ready() {
+        if (Mic.reconnecting) { toast("正在重新连接电脑"); return false; }
         if (connected || Mic.capturing) return true;
         check();
         toast(issue.isEmpty()?"正在连接电脑":issue);
@@ -204,7 +213,7 @@ public class Main extends LocalPage {
         boolean initialized, wasActive;
         public void run() {
             long now=SystemClock.elapsedRealtime();
-            boolean active=Mic.active, online=connected || Mic.capturing;
+            boolean active=Mic.active, online=!Mic.reconnecting && (connected || Mic.capturing);
             if (!active && now>=nextCheck) check();
             if (!Assistant.unlocked(Main.this) || (Assistant.draft!=null ?
                 now>=Assistant.expiry : !Assistant.last.isEmpty() && now>=Assistant.until)) Assistant.clear();
@@ -212,14 +221,14 @@ public class Main extends LocalPage {
             String answer=Assistant.sending?"正在处理…":Assistant.last;
             if (shown!=null) answer+="\n"+shown.optString("body");
             boolean empty=answer.isEmpty();
-            update(status,online?"●  已连接":issue.isEmpty()?"正在连接":"电脑未连接");
+            update(status,Mic.reconnecting?"正在重连":online?"●  已连接":issue.isEmpty()?"正在连接":"电脑未连接");
             status.setTextColor(Color.parseColor(online?"#89DBC3":MUTED));
             light.listening(Mic.capturing);
             int hour=java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
             String hello=hour<6?"夜深了":hour<12?"早上好":hour<18?"下午好":"晚上好";
             update(greeting,!active?hello:!Mic.capturing?"正在连接":Mic.speaking?"正在回答":
                 Mic.thinking?"让我想想":Mic.inChat?"我在听":"聆听中");
-            update(hint,!online && !issue.isEmpty() ? ("电脑未连接".equals(issue)?"请打开电脑端，连接同一 Wi-Fi":issue)
+            update(hint,Mic.reconnecting?(Mic.recordMode?"语音正加密暂存在手机":"断网期间不保存声音"):!online && !issue.isEmpty() ? ("电脑未连接".equals(issue)?getSharedPreferences("network",0).contains("relay")?"请检查网络和电脑上的连接服务":"请打开电脑端，或长按聆听按钮扫码":issue)
                 : !active?"今天想聊些什么？":!Mic.cloudMode?"声音正在传到电脑":Mic.inChat?"可以直接说话":"说「"+wake+"」叫我");
             greeting.setVisibility(empty?View.VISIBLE:View.GONE);
             hint.setVisibility(empty?View.VISIBLE:View.GONE);
