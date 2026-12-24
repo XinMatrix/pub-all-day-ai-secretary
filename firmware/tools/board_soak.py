@@ -1,4 +1,4 @@
-"""Extended hardware acceptance for an isolated XM80 0.2.0 USB board."""
+"""Extended hardware acceptance for an isolated XM80 0.2.0/0.3.0 USB board."""
 import argparse
 import asyncio
 import re
@@ -17,7 +17,7 @@ import ble_test as ble
 def status(dev):
     for line in bench.command(dev, "status"):
         match = re.fullmatch(
-            r"XM80 fw=0\.2\.0 chip=esp32s3 cores=2 flash=16777216 flash_read=ESP_OK "
+            r"XM80 fw=0\.[23]\.0 chip=esp32s3 cores=2 flash=16777216 flash_read=ESP_OK "
             r"psram=8388608 free=(\d+) audio=idle wifi=off reset=\d+", line)
         if match:
             return int(match[1])

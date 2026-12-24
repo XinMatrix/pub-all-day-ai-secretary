@@ -1,6 +1,6 @@
 // BLE transport exerciser. No audio samples, network settings or device controls
 // are exposed over GATT. The NimBLE host event queue owns the entire run state.
-#include "board.h"
+#include "voice.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -16,7 +16,9 @@
 // 8080000x-1f3b-489a-99a4-80c612ad73b1, encoded little-endian.
 #define ID(x) BLE_UUID128_INIT(0xb1,0x73,0xad,0x12,0xc6,0x80,0xa4,0x99, \
                                0x9a,0x48,0x3b,0x1f,x,0x00,0x80,0x80)
-static const ble_uuid128_t service=ID(0), ctl=ID(1), up=ID(2), down=ID(3);
+static const ble_uuid128_t service=ID(0), ctl=ID(1), up=ID(2), down=ID(3), speech=ID(4);
+static uint16_t speech_handle;
+static atomic_bool voice_ready;
 enum { PACKET=68, MAX_FRAMES=3000, WINDOW_MS=180000 };
 static uint16_t connection=BLE_HS_CONN_HANDLE_NONE, notify_handle;
 static bool subscribed, synced, terminating, ready;
@@ -65,7 +67,7 @@ static void emit(uint32_t time)
 static int control(uint16_t handle,uint16_t attr,struct ble_gatt_access_ctxt *ctx,void *arg)
 {
     (void)attr; (void)arg;
-    if (handle!=connection || !enabled()) return BLE_ATT_ERR_UNLIKELY;
+    if (voice_busy() || handle!=connection || !enabled()) return BLE_ATT_ERR_UNLIKELY;
     if (ctx->op==BLE_GATT_ACCESS_OP_READ_CHR) {
         uint8_t reply[20]={1,run.id};
         const uint16_t fields[]={ble_att_mtu(handle),run.limit,run.tx,run.failed,
@@ -79,7 +81,7 @@ static int control(uint16_t handle,uint16_t attr,struct ble_gatt_access_ctxt *ct
     if (b[0]==0 && b[1]==run.id) {run.active=false; return 0;}
     uint16_t n=read16(b+2);
     if (b[0]!=1 || !b[1] || b[1]==run.id || run.active || n<1 || n>MAX_FRAMES ||
-        !subscribed || ble_att_mtu(handle)<PACKET+3)
+        atomic_load(&voice_ready) || !subscribed || ble_att_mtu(handle)<PACKET+3)
         return BLE_ATT_ERR_UNLIKELY;
     uint32_t first=now()+100;
     memset(&run,0,sizeof run);
@@ -108,12 +110,29 @@ bad:
     return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
 }
 
+bool voice_link(void)
+{
+    return atomic_load(&voice_ready) && enabled();
+}
+
+static int speech_data(uint16_t handle,uint16_t attr,struct ble_gatt_access_ctxt *ctx,void *arg)
+{
+    (void)arg; (void)attr;
+    uint8_t packet[VOICE_PACKET];
+    if (handle!=connection || !voice_link() || ctx->op!=BLE_GATT_ACCESS_OP_WRITE_CHR ||
+        OS_MBUF_PKTLEN(ctx->om)!=sizeof packet ||
+        os_mbuf_copydata(ctx->om,0,sizeof packet,packet)) return BLE_ATT_ERR_UNLIKELY;
+    return voice_in(packet)?0:BLE_ATT_ERR_UNLIKELY;
+}
+
 static const struct ble_gatt_svc_def services[]={
     {.type=BLE_GATT_SVC_TYPE_PRIMARY,.uuid=&service.u,
      .characteristics=(struct ble_gatt_chr_def[]){
         {.uuid=&ctl.u,.access_cb=control,.flags=BLE_GATT_CHR_F_READ|BLE_GATT_CHR_F_WRITE},
         {.uuid=&up.u,.access_cb=control,.val_handle=&notify_handle,.flags=BLE_GATT_CHR_F_NOTIFY},
         {.uuid=&down.u,.access_cb=receive,.flags=BLE_GATT_CHR_F_WRITE_NO_RSP},
+        {.uuid=&speech.u,.access_cb=speech_data,.val_handle=&speech_handle,
+         .flags=BLE_GATT_CHR_F_NOTIFY|BLE_GATT_CHR_F_WRITE_NO_RSP},
         {0}}},
     {0}
 };
@@ -121,6 +140,8 @@ static const struct ble_gatt_svc_def services[]={
 static void clear_connection(void)
 {
     connection=BLE_HS_CONN_HANDLE_NONE;
+    atomic_store(&voice_ready,false);
+    voice_abort();
     subscribed=terminating=false;
     memset(&run,0,sizeof run);
     atomic_store(&state,0);
@@ -143,6 +164,12 @@ static int gap(struct ble_gap_event *event,void *arg)
         if (connection==BLE_HS_CONN_HANDLE_NONE) atomic_store(&state,0);
         break;
     case BLE_GAP_EVENT_SUBSCRIBE:
+        if (event->subscribe.conn_handle==connection && event->subscribe.attr_handle==speech_handle) {
+            bool ok=event->subscribe.cur_notify && !run.active &&
+                    ble_att_mtu(connection)>=VOICE_MTU;
+            atomic_store(&voice_ready,ok);
+            if (!ok) voice_abort();
+        }
         if (event->subscribe.conn_handle==connection && event->subscribe.attr_handle==notify_handle) {
             subscribed=event->subscribe.cur_notify;
             if (!subscribed) run.active=false;
@@ -197,7 +224,14 @@ static void tick(struct ble_npl_event *event)
             run.due+=FRAME_MS;
         }
     }
-    unsigned ms=run.active?10:100;
+    if (synced && voice_link() && voice_busy()) {
+        uint8_t bytes[VOICE_PACKET];
+        for (int i=0;i<4 && voice_out(bytes);i++) {
+            struct os_mbuf *p=ble_hs_mbuf_from_flat(bytes,sizeof bytes);
+            if (!p || ble_gatts_notify_custom(connection,speech_handle,p)) voice_tx_error();
+        }
+    }
+    unsigned ms=(run.active || voice_busy())?10:100;
     ble_npl_callout_reset(&timer,ble_npl_time_ms_to_ticks32(ms));
 }
 
@@ -234,6 +268,7 @@ void ble_report(void)
 esp_err_t ble_window(bool on)
 {
     if (!ready) return ESP_ERR_INVALID_STATE;
+    if (!on) voice_abort();
     atomic_store(&deadline,on?now()+WINDOW_MS:0);
     return ESP_OK;
 }
@@ -255,4 +290,9 @@ esp_err_t ble_boot(void)
     ble_window(true);
     nimble_port_freertos_init(host);
     return ESP_OK;
+}
+
+bool ble_idle(void)
+{
+    return ready && !enabled() && atomic_load(&state)==0 && !voice_busy();
 }

@@ -1,4 +1,4 @@
-#include "board.h"
+#include "voice.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -159,4 +159,34 @@ esp_err_t audio_start(bool playback)
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
+}
+
+// Only the authenticated stream worker uses these while it owns the audio path.
+esp_err_t audio_live_open(void)
+{
+    atomic_store(&overruns,0);
+    TRY(codec_probe());
+    TRY(codec_start(true));
+    TRY(open_i2s());
+    for (int i=0;i<15;i++) {
+        if (!voice_link()) return ESP_ERR_INVALID_STATE;
+        TRY(exchange());
+    }
+    return codec_output(true);
+}
+
+esp_err_t audio_live_step(int16_t *mic,const int16_t *play)
+{
+    for (int i=0;i<SAMPLES;i++) out[2*i]=out[2*i+1]=play[i]/4;
+    TRY(exchange());
+    if (atomic_load(&overruns)) return ESP_ERR_INVALID_RESPONSE;
+    for (int i=0;i<SAMPLES;i++) mic[i]=in[2*i];
+    return ESP_OK;
+}
+
+esp_err_t audio_live_close(void)
+{
+    esp_err_t rc=codec_down();
+    close_i2s();
+    return rc;
 }

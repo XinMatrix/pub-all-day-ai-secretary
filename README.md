@@ -11,6 +11,7 @@
 | 目录 | 从哪里开始 |
 |---|---|
 | [firmware/](firmware/) | ESP32-S3 耳麦端固件、构建参数、出厂备份与 USB 验收工具 |
+| [0.3.0 耳麦数据链路](docs/voice.md) | Opus、USB 授权、双向 BLE、丢帧补偿、打断与唤醒 |
 | [BLE 双向测试](docs/ble.md) | 0.2.0 通信协议、模拟帧和手机中继边界 |
 | [系统架构](docs/architecture.md) | 各端职责、实现边界和选择依据 |
 | [研发记录](docs/hardware-log.md) | 硬件测试结果、排障与下一步 |

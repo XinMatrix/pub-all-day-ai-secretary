@@ -1,3 +1,4 @@
 esptool==4.9.0
 pyserial==3.5
 bleak==1.1.1
+cryptography==51.0.1

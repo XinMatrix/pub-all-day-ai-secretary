@@ -1,4 +1,5 @@
-#include "board.h"
+#include "voice.h"
+#include "esp_sleep.h"
 #include <stdio.h>
 #include <string.h>
 #include "driver/uart.h"
@@ -22,7 +23,7 @@ static void status(void)
     printf("XM80 fw=%s chip=esp32s3 cores=%d flash=%lu flash_read=%s psram=%u free=%lu "
            "audio=%s wifi=%s reset=%d\n",esp_app_get_description()->version,chip.cores,
            (unsigned long)flash,esp_err_to_name(e),(unsigned)esp_psram_get_size(),
-           (unsigned long)esp_get_free_heap_size(),audio_busy()?"busy":"idle",
+           (unsigned long)esp_get_free_heap_size(),(audio_busy() || voice_busy())?"busy":"idle",
            network_on()?"on":"off",esp_reset_reason());
 }
 
@@ -30,22 +31,44 @@ static esp_err_t command(const char *s)
 {
     if (!strcmp(s,"status")) {status(); return ESP_OK;}
     if (!strcmp(s,"ping")) {puts("PONG XM80"); return ESP_OK;}
+    if (!strcmp(s,"wake")) {
+        printf("WAKE timer=%d\n",esp_sleep_get_wakeup_cause()==ESP_SLEEP_WAKEUP_TIMER);
+        return ESP_OK;
+    }
+    if (!strcmp(s,"voice status")) {voice_status(); return ESP_OK;}
+    if (!strcmp(s,"cut")) { voice_cut(); return ESP_OK; }
     if (!strcmp(s,"ble status")) { ble_report(); return ESP_OK; }
     if (!strcmp(s,"ble on")) return ble_window(true);
     if (!strcmp(s,"ble off")) return ble_window(false);
     if (!strcmp(s,"help")) {
-        puts("status ping ble on|off|status led 48|38 scan off stop probe level replay");
+        puts("status ping ble on|off|status led 48|38 scan off stop probe level replay voice status cut wake nap 5");
         puts("Verify electrical levels and headset first. probe arms one level/replay for 60s.");
         return ESP_OK;
     }
     if (!strcmp(s,"stop") || !strcmp(s,"off")) {
         armed_until=0;
         ble_window(false);
+        voice_abort();
         audio_stop();
         network_off();
         return ESP_OK;
     }
-    if (audio_busy()) return ESP_ERR_INVALID_STATE;
+    if (audio_busy() || voice_busy()) return ESP_ERR_INVALID_STATE;
+    if (!strcmp(s,"nap 5")) {
+        if (!ble_idle() || network_on() || armed_until>esp_timer_get_time())
+            return ESP_ERR_INVALID_STATE;
+        esp_err_t rc=esp_sleep_enable_timer_wakeup(5000000);
+        if (rc!=ESP_OK) return rc;
+        puts("SLEEP timer=5");
+        uart_wait_tx_done(UART_NUM_0,pdMS_TO_TICKS(100));
+        esp_deep_sleep_start();
+    }
+    if (!strncmp(s,"voice bench ",12)) return voice_start(s+12,false);
+    if (!strncmp(s,"voice live ",11)) {
+        if (esp_timer_get_time()>=armed_until) return ESP_ERR_INVALID_STATE;
+        armed_until=0;
+        return voice_start(s+11,true);
+    }
     if (!strcmp(s,"led 48") || !strcmp(s,"led 38")) return led_test(s[4]=='4'?48:38);
     if (!strcmp(s,"scan")) return network_scan();
     if (!strncmp(s,"join ",5)) return network_join(s+5);

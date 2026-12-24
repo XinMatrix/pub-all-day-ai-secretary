@@ -1,6 +1,6 @@
-# 80 号桌面样机固件 0.2.0
+# 80 号桌面样机固件 0.3.0
 
-ESP32-S3 经 BLE 和手机交换数据，手机负责联网。0.2.0 用电脑模拟手机收发测试帧。手机和后台仍为 0.32，尚未接入板端。上电提供 USB 串口和 180 秒 BLE 测试窗口，麦克风、Wi-Fi 和 RGB 默认关闭。音频只使用自己的语音或已获同意的测试语音。
+ESP32-S3 经 BLE 和手机交换数据，手机负责联网。0.3.0 用电脑模拟手机，支持原有测试帧和独立的 [Opus 数据通道](../docs/voice.md)。手机和后台仍为 0.32，尚未接入板端。上电提供 USB 串口和 180 秒 BLE 测试窗口，麦克风、Wi-Fi 和 RGB 默认关闭。音频只使用自己的语音或已获同意的测试语音。
 
 | 入口 | 内容 |
 |---|---|
@@ -14,13 +14,17 @@ ESP32-S3 经 BLE 和手机交换数据，手机负责联网。0.2.0 用电脑模
 
 目标为 ESP32-S3，16 MiB Flash、8 MiB Octal PSRAM。DIO 80 MHz，主频 240 MHz。先确认实际 Flash。其他变体需调整配置。工具、构建目录和大文件放在单独的数据盘。原生方式使用已导出环境的 ESP-IDF 5.5 和 Python 3.12，命令从 firmware 目录执行。
 
+先在仓库外选两个数据目录 CACHE_DIR 和 TOOLS_DIR，运行准备脚本会校验官方摘要。将环境变量 XM80_OPUS_DIR 设为输出的完整源码目录（PowerShell 示例见[语音协议](../docs/voice.md)）。编译保留上游源码包里的 COPYING。使用全新构建目录，避免继承旧固件的配置。
+
 ```sh
-idf.py build
+python tools/prepare_opus.py --cache CACHE_DIR --tools TOOLS_DIR
+# Set XM80_OPUS_DIR before continuing.
+idf.py -B build03 -D SDKCONFIG=build03/sdkconfig build
 python -m pip install -r tools/requirements.txt
 python -m unittest discover -s tools -p "test_*.py"
 ```
 
-建议主机工具使用单独的 Python 虚拟环境，避免替换 SDK 自带的 esptool。也可用 PlatformIO Core 6.2 和仓库内 platformio.ini 运行 `pio run -e ble02`。两条构建路径只选一条。板卡预设名称中的 N8 不代表实物容量，需核对生成的 sdkconfig。仓库保留 sdkconfig.defaults，不提交构建目录、设备数据、Wi-Fi 配置或二进制备份。
+建议主机工具使用单独的 Python 虚拟环境，避免替换 SDK 自带的 esptool。也可用 PlatformIO Core 6.2 和仓库内 platformio.ini 运行 `pio run -e voice03`。两条构建路径只选一条。板卡预设名称中的 N8 不代表实物容量，需核对生成的 sdkconfig。仓库保留 sdkconfig.defaults，不提交构建目录、设备数据、Wi-Fi 配置或二进制备份。
 
 ## 首次安装与恢复准备
 
@@ -31,7 +35,7 @@ python -m unittest discover -s tools -p "test_*.py"
 
 ## 已有 XM80 固件的升级
 
-原生 ESP-IDF 请使用全新的构建目录和 sdkconfig，避免沿用 0.1.0 未开启蓝牙的旧配置。例如 `idf.py -B build02 -D SDKCONFIG=build02/sdkconfig build`。保留上次实装的三段镜像和 flasher_args.json。仅在同一块已备份的板上，保持原先 USB 供电条件运行。
+原生 ESP-IDF 请使用全新的构建目录和 sdkconfig，避免沿用 0.1.0 未开启蓝牙的旧配置。例如 `idf.py -B build03 -D SDKCONFIG=build03/sdkconfig build`。保留上次实装的三段镜像和 flasher_args.json。仅在同一块已备份的板上，保持原先 USB 供电条件运行。
 
 ```sh
 python tools/update.py --port PORT --factory BACKUP_DIR --current CURRENT_DIR --build BUILD_DIR --deployed NEW_PRIVATE_DIR --update-app
@@ -40,6 +44,8 @@ python tools/update.py --port PORT --factory BACKUP_DIR --current CURRENT_DIR --
 工具检查双备份、芯片、分区、原有镜像，再只写入 0x10000 的应用，回读全部三段。NEW_PRIVATE_DIR 必须是仓库外的新目录，使用原引导和分区表配合新应用。仅在回读通过后，将该目录作为下一次 CURRENT_DIR 及 verify_board 的 BUILD_DIR。中断或比对失败先检查实物和实际镜像。
 
 ## 测试顺序
+
+[0.3.0 验收说明](../docs/voice.md)覆盖无声 Opus 双向数据、打断、恢复、定时睡眠及后续独立耳麦测试。
 
 [BLE 双向模拟测试](../docs/ble.md)可独立运行。电脑蓝牙开启后执行 `python tools/ble_test.py --port PORT`，无需音频板、配网或运行手机应用。
 
@@ -76,4 +82,4 @@ python tools/bench.py --port PORT selftest
 - main/audio.c 用一对共享时钟的 I²S 通道，每帧 20 ms。回放数据来自刚采集的用户样本，杜绝把即时麦克风输入直接送耳机。结束后擦除临时片段。
 - main/ble_link.c 提供 NimBLE 外设、连接窗口和双向测试帧。关闭窗口会停止广播并断开连接，蓝牙栈仍驻留。
 - main/network.c 只做 RAM 配网和一次受限回包。main/led.c 用 RMT 驱动单个已确认的 GRB 像素。
-- 后续还需要真机音频长测、回声消除、打断、无线语音传输、手机端接入和独立电源验证。
+- 后续还需要真机音频长测、回声消除、打断、真实耳麦无线验证、手机端接入和独立电源验证。
