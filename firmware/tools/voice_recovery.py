@@ -13,9 +13,9 @@ import voice_test as wire
 
 async def recover(dev):
     bench.command(dev, "ping")
-    if not any(x.startswith("XM80 fw=0.3.0 ") and "audio=idle wifi=off " in x
+    if not any(x.startswith(("XM80 fw=0.3.0 ", "XM80 fw=0.4.0 ")) and "audio=idle wifi=off " in x
                for x in bench.command(dev, "status")):
-        raise RuntimeError("Expected idle 0.3.0")
+        raise RuntimeError("Expected idle 0.3.0 or 0.4.0")
     name, mode, _ = ble_test.board(dev)
     if mode == "2":
         raise RuntimeError("Disconnect other client before the test")

@@ -1,4 +1,5 @@
 #include "voice.h"
+#include "echo.h"
 #include "esp_sleep.h"
 #include <stdio.h>
 #include <string.h>
@@ -36,12 +37,13 @@ static esp_err_t command(const char *s)
         return ESP_OK;
     }
     if (!strcmp(s,"voice status")) {voice_status(); return ESP_OK;}
+    if (!strcmp(s,"key")) return voice_press();
     if (!strcmp(s,"cut")) { voice_cut(); return ESP_OK; }
     if (!strcmp(s,"ble status")) { ble_report(); return ESP_OK; }
     if (!strcmp(s,"ble on")) return ble_window(true);
     if (!strcmp(s,"ble off")) return ble_window(false);
     if (!strcmp(s,"help")) {
-        puts("status ping ble on|off|status led 48|38 scan off stop probe level replay voice status cut wake nap 5");
+        puts("status ping ble on|off|status led 48|38 scan off stop probe level replay voice status cut wake nap 5 key echo check");
         puts("Verify electrical levels and headset first. probe arms one level/replay for 60s.");
         return ESP_OK;
     }
@@ -63,11 +65,19 @@ static esp_err_t command(const char *s)
         uart_wait_tx_done(UART_NUM_0,pdMS_TO_TICKS(100));
         esp_deep_sleep_start();
     }
-    if (!strncmp(s,"voice bench ",12)) return voice_start(s+12,false);
-    if (!strncmp(s,"voice live ",11)) {
+    if (!strcmp(s,"echo check")) return echo_check();
+    if (!strncmp(s,"echo set ",9)) {
+        unsigned delay,level,count;
+        char tail;
+        if (sscanf(s+9,"%3u %5u %3u%c",&delay,&level,&count,&tail)!=3) return ESP_ERR_INVALID_ARG;
+        return echo_config(delay,level,count);
+    }
+    if (!strncmp(s,"voice bench ",12)) return voice_start(s+12,DRY);
+    if (!strncmp(s,"voice demo ",11)) return voice_start(s+11,DEMO);
+    if (!strncmp(s,"voice live ",11) || !strncmp(s,"voice auto ",11) || !strncmp(s,"voice note ",11)) {
         if (esp_timer_get_time()>=armed_until) return ESP_ERR_INVALID_STATE;
         armed_until=0;
-        return voice_start(s+11,true);
+        return voice_start(s+11,s[6]=='n'?NOTE:s[6]=='a'?INTERJECT:LIVE_IO);
     }
     if (!strcmp(s,"led 48") || !strcmp(s,"led 38")) return led_test(s[4]=='4'?48:38);
     if (!strcmp(s,"scan")) return network_scan();

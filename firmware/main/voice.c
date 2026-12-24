@@ -1,6 +1,7 @@
 // Authenticated 20 ms Opus transport. Only a physical USB command can arm audio.
 // Only the worker touches the codec, key material and jitter buffer.
 #include "voice.h"
+#include "echo.h"
 #include "esp_timer.h"
 #include "esp_random.h"
 #include "esp_heap_caps.h"
@@ -16,7 +17,9 @@
 
 enum { BODY=60, HEAD=8, DEPTH=24, PRELOAD=8, MAX_PLC=3, BENCH=200, LIVE=1500 };
 enum { UP=1, DOWN=2, CUT=3, HELLO=4, RESUME=5, KEEPALIVE=6, FINISH=7 };
-enum { IDLE, AUTH, BUFFERING, PLAYING, MUTED, STOPPING };
+enum { IDLE, AUTH, BUFFERING, PLAYING, MUTED, STOPPING, ARMED, RECORDING, HELD, SENDING };
+enum { NOTE_LIMIT=3000 };
+static unsigned lag=5, threshold=500, hold=4;
 typedef struct {
     uint8_t nonce[8], key[32], slots[DEPTH][BODY];
     OpusEncoder *enc;
@@ -26,6 +29,10 @@ typedef struct {
     unsigned first, size, missing, next, last_rx;
     unsigned rx, reject, bad, gap, plc, overflow, starts, cuts, sent, peak_us, late;
     unsigned decode_peak, input_peak, clipped, played, active_frames;
+    Echo *echo;
+    uint8_t *note;
+    unsigned barge, dsp_peak;
+    bool manual;
     bool live, muted, have_seq, playing, finish;
 } stream_t;
 
@@ -44,7 +51,7 @@ void voice_cut(void) { atomic_store(&cut,true); }
 void voice_tx_error(void) { atomic_fetch_add(&tx_fail,1); }
 void voice_status(void)
 {
-    static const char *const names[]={"idle","auth","buffering","playing","muted","stopping"};
+    static const char *const names[]={"idle","auth","buffering","playing","muted","stopping","armed","recording","held","sending"};
     printf("VOICE state=%s tx_fail=%u queue_full=%u\n",names[atomic_load(&phase)],
            atomic_load(&tx_fail),atomic_load(&q_full));
 }
@@ -114,6 +121,7 @@ static bool receive(stream_t *s,const uint8_t *p,bool handshake)
     if (handshake) {
         ok=p[1]==HELLO && seq==0;
     } else if (p[1]!=HELLO && seq>=s->next && seq<60000) {
+        if (s->manual && p[1]!=KEEPALIVE && p[1]!=FINISH) goto done;
         if (p[1]==FINISH) {
             s->finish=true;
         } else if (p[1]==KEEPALIVE) {
@@ -158,6 +166,11 @@ static bool encode(stream_t *s,unsigned seq)
         iv,sizeof iv,p,HEAD,body,p+HEAD,16,p+HEAD+BODY);
     wipe(body,sizeof body);
     if (!ok) return false;
+    if (s->manual) {
+        if (!s->note || seq>=NOTE_LIMIT) return false;
+        memcpy(s->note+seq*VOICE_PACKET,p,VOICE_PACKET);
+        return true;
+    }
     if (xQueueSend(to_ble,p,0)==pdTRUE) ++s->sent;
     else voice_tx_error();
     return true;
@@ -202,6 +215,106 @@ static void playout(stream_t *s)
     if (data) wipe(data,BODY);
 }
 
+// Both a validated physical short press and the USB test command use this edge.
+// An edge outside a local, already-authorized session cannot open the microphone.
+static atomic_bool edge;
+static atomic_uint last_press;
+esp_err_t voice_press(void)
+{
+    unsigned state=atomic_load(&phase);
+    if (state!=ARMED && state!=RECORDING && state!=HELD) return ESP_ERR_INVALID_STATE;
+    unsigned t=now_ms(),last=atomic_load(&last_press);
+    if ((last && t-last<300) || atomic_exchange(&edge,true)) return ESP_ERR_INVALID_STATE;
+    atomic_store(&last_press,t);
+    return ESP_OK;
+}
+
+static bool note_alive(stream_t *s)
+{
+    uint8_t p[VOICE_PACKET];
+    for (int i=0;i<DEPTH && xQueueReceive(from_ble,p,0);i++)
+        receive(s,p,false);
+    return !atomic_load(&cancel) && voice_link() && now_ms()-s->last_rx<3000;
+}
+
+static esp_err_t note_run(stream_t *s,bool *opened)
+{
+    // Ciphertext only in external PSRAM. No notification at all before commit.
+    s->note=heap_caps_calloc(NOTE_LIMIT,VOICE_PACKET,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    if (!s->note) return ESP_ERR_NO_MEM;
+    atomic_store(&edge,false);
+    atomic_store(&last_press,0);
+    atomic_store(&phase,ARMED);
+    uint32_t start=now_ms();
+    while (!atomic_exchange(&edge,false)) {
+        if (!note_alive(s) || now_ms()-start>45000 || s->finish) return ESP_ERR_TIMEOUT;
+        vTaskDelay(1);
+    }
+    if (!note_alive(s) || s->finish) return ESP_ERR_INVALID_STATE;
+    if (s->live) {
+        *opened=true;
+        esp_err_t rc=audio_note_open();
+        if (rc!=ESP_OK) return rc;
+    }
+    atomic_store(&phase,RECORDING);
+    int64_t due=esp_timer_get_time();
+    unsigned frames=0;
+    for (;frames<NOTE_LIMIT;frames++) {
+        if (!note_alive(s) || s->finish) return ESP_ERR_INVALID_STATE;
+        if (frames && atomic_exchange(&edge,false)) break;
+        if (s->live) {
+            esp_err_t rc=audio_live_step(s->mic,s->play);
+            if (rc!=ESP_OK) return rc;
+        } else {
+            // Deterministic data before and after three seconds of all-zero input.
+            for (int i=0;i<SAMPLES;i++) s->mic[i]=
+                frames>=25 && frames<175 ? 0 : (int16_t)((i*37+frames*13)%1024-512);
+        }
+        if (!encode(s,frames)) return ESP_FAIL;
+        if (!s->live) {
+            due+=20000;
+            while (esp_timer_get_time()<due) vTaskDelay(1);
+        }
+    }
+    if (*opened) {
+        esp_err_t rc=audio_live_close();
+        *opened=false;
+        if (rc!=ESP_OK) return rc;
+    }
+    if (frames==NOTE_LIMIT) {
+        // The time cap stops capture. It must never substitute for consent.
+        atomic_store(&phase,HELD);
+        start=now_ms();
+        while (!atomic_exchange(&edge,false)) {
+            if (!note_alive(s) || s->finish || now_ms()-start>30000) return ESP_ERR_TIMEOUT;
+            vTaskDelay(1);
+        }
+    }
+    if (!note_alive(s) || s->finish) return ESP_ERR_INVALID_STATE;
+    atomic_store(&phase,SENDING);
+    ble_window(true);
+    for (unsigned i=0;i<frames;i++) {
+        if (!note_alive(s) || s->finish || atomic_load(&tx_fail)) return ESP_ERR_INVALID_STATE;
+        if (!xQueueSend(to_ble,s->note+i*VOICE_PACKET,pdMS_TO_TICKS(100))) return ESP_FAIL;
+        ++s->sent;
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    // The host must check all sequence numbers plus the final count before acceptance.
+    uint8_t end[VOICE_PACKET]={3,8,(uint8_t)frames,(uint8_t)(frames>>8)};
+    uint8_t iv[12]={0},body[BODY]={0};
+    memcpy(iv,s->nonce,8);
+    memcpy(iv+8,end,4);
+    if (mbedtls_gcm_crypt_and_tag(&s->gcm,MBEDTLS_GCM_ENCRYPT,BODY,iv,sizeof iv,
+        end,HEAD,body,end+HEAD,16,end+HEAD+BODY) ||
+        !xQueueSend(to_ble,end,pdMS_TO_TICKS(100))) return ESP_FAIL;
+    start=now_ms();
+    while (now_ms()-start<4000 && note_alive(s) && !atomic_load(&tx_fail)) {
+        if (s->finish) return ESP_OK;
+        vTaskDelay(1);
+    }
+    return ESP_ERR_TIMEOUT;
+}
+
 static esp_err_t process(stream_t *s,bool *opened)
 {
     uint8_t packet[VOICE_PACKET];
@@ -213,6 +326,7 @@ static esp_err_t process(stream_t *s,bool *opened)
         if (xQueueReceive(from_ble,packet,pdMS_TO_TICKS(50)) &&
             receive(s,packet,true)) break;
     }
+    if (s->manual) return note_run(s,opened);
     flush(s,false);
     if (s->live) {
         *opened=true;
@@ -238,6 +352,18 @@ static esp_err_t process(stream_t *s,bool *opened)
         if (s->live) {
             esp_err_t rc=audio_live_step(s->mic,s->play);
             if (rc!=ESP_OK) return rc;
+            if (s->echo) {
+                int64_t a=esp_timer_get_time();
+                bool interrupt=echo_frame(s->echo,s->mic,s->play,s->playing && !s->muted);
+                unsigned elapsed=(unsigned)(esp_timer_get_time()-a);
+                if (elapsed>s->dsp_peak) s->dsp_peak=elapsed;
+                if (interrupt) {
+                    ++s->barge;
+                    ++s->cuts;
+                    flush(s,true);
+                    puts("VOICE barge=1");
+                }
+            }
             uint32_t energy=0;
             for (unsigned i=0;i<SAMPLES;i++) {
                 int v=s->mic[i];
@@ -292,6 +418,15 @@ static void worker(void *arg)
            s->sent,s->rx,s->reject,s->bad,s->gap,s->plc,s->overflow,s->starts,
            s->cuts,atomic_load(&tx_fail),atomic_load(&q_full),s->peak_us,s->late,s->decode_peak,s->played,s->input_peak,s->clipped,s->active_frames,
            (unsigned)uxTaskGetStackHighWaterMark(NULL));
+    if (s->echo) {
+        printf("ECHO interrupts=%u dsp_peak_us=%u\n",s->barge,s->dsp_peak);
+        wipe(s->echo,sizeof *s->echo);
+        heap_caps_free(s->echo);
+    }
+    if (s->note) {
+        wipe(s->note,NOTE_LIMIT*VOICE_PACKET);
+        heap_caps_free(s->note);
+    }
     wipe(s,sizeof *s);
     heap_caps_free(s);
     printf("END voice %s shutdown=%s\n",esp_err_to_name(rc),esp_err_to_name(down));
@@ -306,7 +441,15 @@ static int digit(char c)
     return -1;
 }
 
-esp_err_t voice_start(const char *hex,bool live)
+esp_err_t echo_config(unsigned delay,unsigned level,unsigned count)
+{
+    if (voice_busy() || delay>=HISTORY || level<64 || level>5000 || count<2 || count>20)
+        return ESP_ERR_INVALID_ARG;
+    lag=delay; threshold=level; hold=count;
+    return ESP_OK;
+}
+
+esp_err_t voice_start(const char *hex,voice_mode_t mode)
 {
     if (voice_busy() || !voice_link() || audio_busy() || network_on())
         return ESP_ERR_INVALID_STATE;
@@ -320,7 +463,17 @@ esp_err_t voice_start(const char *hex,bool live)
     stream_t *s=heap_caps_calloc(1,sizeof *s,MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
     if (!s) return ESP_ERR_NO_MEM;
     for (int i=0;i<32;i++) s->key[i]=digit(hex[2*i])*16+digit(hex[2*i+1]);
-    s->live=live;
+    s->live=(mode==LIVE_IO || mode==INTERJECT || mode==NOTE);
+    s->manual=(mode==DEMO || mode==NOTE);
+    if (mode==INTERJECT) {
+        s->echo=heap_caps_malloc(sizeof(Echo),MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
+        if (!s->echo) {
+            wipe(s,sizeof *s);
+            heap_caps_free(s);
+            return ESP_ERR_NO_MEM;
+        }
+        echo_init(s->echo,lag,threshold,hold);
+    }
     esp_fill_random(s->nonce,sizeof s->nonce);
     printf("VOICE nonce=");
     for (int i=0;i<8;i++) printf("%02x",s->nonce[i]);
@@ -332,6 +485,7 @@ esp_err_t voice_start(const char *hex,bool live)
     atomic_store(&phase,AUTH);
     if (xTaskCreatePinnedToCore(worker,"voice",49152,s,6,NULL,1)!=pdPASS) {
         atomic_store(&phase,IDLE);
+        heap_caps_free(s->echo);
         wipe(s,sizeof *s);
         heap_caps_free(s);
         return ESP_ERR_NO_MEM;

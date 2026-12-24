@@ -9,9 +9,9 @@ import ble_test
 
 def exercise(dev):
     bench.command(dev, "ping")
-    if not any(line.startswith("XM80 fw=0.3.0 ") and "audio=idle wifi=off" in line
+    if not any(line.startswith(("XM80 fw=0.3.0 ", "XM80 fw=0.4.0 ")) and "audio=idle wifi=off" in line
                for line in bench.command(dev, "status")):
-        raise RuntimeError("Expected idle 0.3.0")
+        raise RuntimeError("Expected idle 0.3.0 or 0.4.0")
     if ble_test.board(dev)[1] == "2":
         raise RuntimeError("Close the active BLE link first")
     bench.command(dev, "ble off")

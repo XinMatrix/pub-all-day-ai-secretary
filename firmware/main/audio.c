@@ -190,3 +190,17 @@ esp_err_t audio_live_close(void)
     close_i2s();
     return rc;
 }
+
+// Manual capture never enables the headphone path.
+esp_err_t audio_note_open(void)
+{
+    atomic_store(&overruns,0);
+    TRY(codec_probe());
+    TRY(codec_start(false));
+    TRY(open_i2s());
+    for (int i=0;i<15;i++) {
+        if (!voice_link()) return ESP_ERR_INVALID_STATE;
+        TRY(exchange());
+    }
+    return ESP_OK;
+}

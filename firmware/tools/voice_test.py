@@ -45,10 +45,14 @@ class Channel:
         return self.box.decrypt(self.nonce + packet[:4], packet[8:], packet[:8])
 
 
-def authorize(dev, *, headset=False):
+def authorize(dev, *, headset=False, mode=None):
     # This USB must be trusted. Do not enable serial logging.
     key = secrets.token_bytes(32)
     cmd = "voice live " if headset else "voice bench "
+    if mode is not None:
+        if mode not in ("auto", "demo", "note"):
+            raise ValueError("Unknown capture mode")
+        cmd = "voice " + mode + " "
     lines = bench.command(dev, cmd + key.hex())
     for line in lines:
         m = re.fullmatch(r"VOICE nonce=([a-f0-9]{16})", line)
@@ -112,9 +116,9 @@ async def exercise(dev, client, challenge):
 
 async def run(dev, challenge):
     bench.command(dev, "ping")
-    if not any(x.startswith("XM80 fw=0.3.0 ") and "audio=idle wifi=off " in x
+    if not any(x.startswith(("XM80 fw=0.3.0 ", "XM80 fw=0.4.0 ")) and "audio=idle wifi=off " in x
                for x in bench.command(dev, "status")):
-        raise RuntimeError("Expected an idle XM80 0.3.0")
+        raise RuntimeError("Expected an idle XM80 0.3.0 or 0.4.0")
     name, mode, _ = ble_test.board(dev)
     if mode == "2":
         raise RuntimeError("Disconnect existing BLE client first")

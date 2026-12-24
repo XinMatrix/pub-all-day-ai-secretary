@@ -40,11 +40,11 @@ async def return_clip(client, channel, queue):
         clip.clear()
 
 
-async def test(dev):
+async def test(dev, auto=False):
     bench.command(dev, "ping")
-    if not any(x.startswith("XM80 fw=0.3.0 ") and "audio=idle wifi=off " in x
+    if not any(x.startswith(("XM80 fw=0.3.0 ", "XM80 fw=0.4.0 ")) and "audio=idle wifi=off " in x
                for x in bench.command(dev, "status")):
-        raise RuntimeError("Expected idle 0.3.0")
+        raise RuntimeError("Expected idle 0.3.0 or 0.4.0")
     name, mode, _ = ble_test.board(dev)
     if mode == "2":
         raise RuntimeError("An existing BLE client is connected")
@@ -55,12 +55,16 @@ async def test(dev):
             await client.start_notify(wire.VOICE, lambda _, b: data.put_nowait(bytes(b)))
             await asyncio.sleep(.25)
             bench.command(dev, "probe")
-            channel = wire.authorize(dev, headset=True)
+            channel = wire.authorize(dev, headset=True, mode="auto" if auto else None)
             print("Speak a short phrase after the board starts. First playback off ears.")
             await client.write_gatt_char(wire.VOICE, channel.packet(wire.HELLO, 0), response=False)
             await return_clip(client, channel, data)
             stats = await asyncio.to_thread(wire.result, dev)
-            if not stats["mic_peak"] or stats["rx"] != 150 or stats["decoded"] < 150:
+            if auto and stats["cuts"]:
+                print("Playback cut, captured frames continued", stats["sent"])
+                if not stats["mic_peak"] or not stats["starts"] or stats["sent"] < 340:
+                    raise RuntimeError("Check automatic interruption and capture")
+            elif not stats["mic_peak"] or stats["rx"] != 150 or stats["decoded"] < 150:
                 raise RuntimeError("Check mic, selected input and playback counts")
             if any(stats[k] for k in ("bad", "reject", "gap", "tx_fail", "full", "overflow", "clip")):
                 raise RuntimeError("Inspect levels and transport counters")
@@ -77,6 +81,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", required=True)
     parser.add_argument("--verified-wiring-and-consent", action="store_true", required=True)
+    parser.add_argument("--auto-interrupt", action="store_true",
+                        help="enable adaptive echo suppression and local barge-in")
     args = parser.parse_args()
     backup.verify_port(args.port)
     dev = serial.Serial(None, 115200, timeout=.5, write_timeout=1)
@@ -85,4 +91,4 @@ if __name__ == "__main__":
     with dev:
         time.sleep(2)
         dev.reset_input_buffer()
-        asyncio.run(test(dev))
+        asyncio.run(test(dev, args.auto_interrupt))

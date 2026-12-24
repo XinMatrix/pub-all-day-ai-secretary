@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 set(IDF_TARGET "esp32s3")
-set(PROJECT_VER "0.3.0")
+set(PROJECT_VER "0.4.0")
 set(COMPONENTS main)
 if(EXISTS "$ENV{IDF_PATH}/components/__pio_env/CMakeLists.txt")
     list(APPEND COMPONENTS __pio_env)

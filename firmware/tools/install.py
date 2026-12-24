@@ -15,7 +15,7 @@ EXPECTED = {"0x0": "bootloader/bootloader.bin",
             "0x10000": "secretary80.bin"}
 
 
-def validate_build(build):
+def validate_build(build, *, incoming=False):
     spec = json.loads((build / "flasher_args.json").read_text(encoding="utf-8"))
     if spec.get("flash_files") != EXPECTED or spec.get("extra_esptool_args", {}).get("chip") != "esp32s3":
         raise RuntimeError("Wrong target or layout")
@@ -34,6 +34,8 @@ def validate_build(build):
             raise RuntimeError("Image validation failed")
         if key == "0x10000" and "Project name: secretary80\0" not in info:
             raise RuntimeError("Wrong application")
+    if incoming:
+        check_release((build / EXPECTED["0x10000"]).read_bytes())
     table = (build / EXPECTED["0x8000"]).read_bytes()
     if table[96:112] != b"\xeb\xeb" + b"\xff"*14 or table[112:128] != hashlib.md5(
             table[:96], usedforsecurity=False).digest():
@@ -53,8 +55,17 @@ def validate_reads(factory):
     return a
 
 
+def check_release(image):
+    # Check only incoming images. Old deployments must remain readable for recovery.
+    # ESP-IDF app descriptor version for the single app profile verified above.
+    if image[48:80].split(b"\0", 1)[0] == b"0.4.0":
+        for marker in (b"echo check", b"voice demo ", b"voice auto ", b"voice note "):
+            if marker not in image:
+                raise RuntimeError("Incomplete 0.4.0 image. Rebuild affected objects before writing.")
+
+
 def install(port, factory, build):
-    validate_build(build)
+    validate_build(build, incoming=True)
     original = validate_reads(factory)
     backup.inspect_security(backup.invoke(port, "get_security_info"))
     backup.inspect_size(backup.invoke(port, "flash_id"))

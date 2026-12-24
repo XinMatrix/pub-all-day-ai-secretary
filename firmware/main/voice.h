@@ -4,7 +4,11 @@
 enum { VOICE_PACKET=84, VOICE_MTU=87 };
 bool voice_busy(void);
 bool voice_link(void);
-esp_err_t voice_start(const char *hex_key, bool live);
+typedef enum { DRY, LIVE_IO, INTERJECT, NOTE, DEMO } voice_mode_t;
+esp_err_t voice_start(const char *hex_key, voice_mode_t mode);
+esp_err_t voice_press(void);
+esp_err_t audio_note_open(void);
+esp_err_t echo_config(unsigned delay,unsigned level,unsigned count);
 void voice_abort(void);
 void voice_cut(void);
 void voice_status(void);

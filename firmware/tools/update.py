@@ -15,6 +15,7 @@ def update(port, factory, current, build, deployed):
         install.validate_build(directory)
     table = install.EXPECTED["0x8000"]
     app = install.EXPECTED["0x10000"]
+    install.check_release((build / app).read_bytes())
     if (current / table).read_bytes() != (build / table).read_bytes():
         raise RuntimeError("Partition changes require separate review")
     if deployed.is_relative_to(Path(__file__).resolve().parents[2]):
