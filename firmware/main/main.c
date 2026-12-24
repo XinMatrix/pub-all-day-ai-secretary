@@ -1,5 +1,6 @@
 #include "voice.h"
 #include "echo.h"
+#include "level.h"
 #include "esp_sleep.h"
 #include <stdio.h>
 #include <string.h>
@@ -37,13 +38,16 @@ static esp_err_t command(const char *s)
         return ESP_OK;
     }
     if (!strcmp(s,"voice status")) {voice_status(); return ESP_OK;}
+    if (!strcmp(s,"health")) {voice_health(); return ESP_OK;}
+    if (!strcmp(s,"key down")) return voice_button(true);
+    if (!strcmp(s,"key up")) return voice_button(false);
     if (!strcmp(s,"key")) return voice_press();
     if (!strcmp(s,"cut")) { voice_cut(); return ESP_OK; }
     if (!strcmp(s,"ble status")) { ble_report(); return ESP_OK; }
     if (!strcmp(s,"ble on")) return ble_window(true);
     if (!strcmp(s,"ble off")) return ble_window(false);
     if (!strcmp(s,"help")) {
-        puts("status ping ble on|off|status led 48|38 scan off stop probe level replay voice status cut wake nap 5 key echo check");
+        puts("status ping ble on|off|status led 48|38 scan off stop probe level replay voice status cut wake nap 5 key [down|up] echo check level check health");
         puts("Verify electrical levels and headset first. probe arms one level/replay for 60s.");
         return ESP_OK;
     }
@@ -65,6 +69,7 @@ static esp_err_t command(const char *s)
         uart_wait_tx_done(UART_NUM_0,pdMS_TO_TICKS(100));
         esp_deep_sleep_start();
     }
+    if (!strcmp(s,"level check")) return level_check();
     if (!strcmp(s,"echo check")) return echo_check();
     if (!strncmp(s,"echo set ",9)) {
         unsigned delay,level,count;

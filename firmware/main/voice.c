@@ -2,6 +2,7 @@
 // Only the worker touches the codec, key material and jitter buffer.
 #include "voice.h"
 #include "echo.h"
+#include "level.h"
 #include "esp_timer.h"
 #include "esp_random.h"
 #include "esp_heap_caps.h"
@@ -16,9 +17,9 @@
 #include <string.h>
 
 enum { BODY=60, HEAD=8, DEPTH=24, PRELOAD=8, MAX_PLC=3, BENCH=200, LIVE=1500 };
-enum { UP=1, DOWN=2, CUT=3, HELLO=4, RESUME=5, KEEPALIVE=6, FINISH=7 };
+enum { UP=1, DOWN=2, CUT=3, HELLO=4, RESUME=5, KEEPALIVE=6, FINISH=7, ACK=9 };
 enum { IDLE, AUTH, BUFFERING, PLAYING, MUTED, STOPPING, ARMED, RECORDING, HELD, SENDING };
-enum { NOTE_LIMIT=3000 };
+enum { NOTE_LIMIT=15000 };
 static unsigned lag=5, threshold=500, hold=4;
 typedef struct {
     uint8_t nonce[8], key[32], slots[DEPTH][BODY];
@@ -29,6 +30,10 @@ typedef struct {
     unsigned first, size, missing, next, last_rx;
     unsigned rx, reject, bad, gap, plc, overflow, starts, cuts, sent, peak_us, late;
     unsigned decode_peak, input_peak, clipped, played, active_frames;
+    unsigned ack, attempts;
+    uint32_t mask;
+    bool terminal;
+    Leveler level;
     Echo *echo;
     uint8_t *note;
     unsigned barge, dsp_peak;
@@ -36,7 +41,7 @@ typedef struct {
     bool live, muted, have_seq, playing, finish;
 } stream_t;
 
-static atomic_uint phase, tx_fail, q_full;
+static atomic_uint phase, tx_fail, q_full, backpressure;
 static atomic_bool cancel, cut;
 static QueueHandle_t from_ble, to_ble;
 
@@ -64,7 +69,19 @@ bool voice_in(const uint8_t *p)
 }
 bool voice_out(uint8_t *p)
 {
-    return accepting() && to_ble && xQueueReceive(to_ble,p,0)==pdTRUE;
+    return accepting() && to_ble && xQueuePeek(to_ble,p,0)==pdTRUE;
+}
+
+bool voice_consumed(bool sent)
+{
+    // A stored note can wait for the next BLE event. Real-time frames cannot.
+    if (!sent && atomic_load(&phase)==SENDING) {
+        atomic_fetch_add(&backpressure,1);
+        return false;
+    }
+    uint8_t frame[VOICE_PACKET];
+    if (!sent) voice_tx_error();
+    return xQueueReceive(to_ble,frame,0)==pdTRUE;
 }
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time()/1000); }
 static void wipe(void *p,size_t n) { mbedtls_platform_zeroize(p,n); }
@@ -111,7 +128,7 @@ static bool receive(stream_t *s,const uint8_t *p,bool handshake)
     unsigned seq=p[2]|((unsigned)p[3]<<8);
     memcpy(iv,s->nonce,8);
     memcpy(iv+8,p,4);
-    if (p[0]!=3 || p[1]<DOWN || p[1]>FINISH ||
+    if (p[0]!=3 || p[1]<DOWN || (p[1]>FINISH && p[1]!=ACK) ||
         mbedtls_gcm_auth_decrypt(&s->gcm,BODY,iv,sizeof iv,p,HEAD,p+HEAD+BODY,16,
                                   p+HEAD,body)) {
         ++s->bad;
@@ -121,8 +138,19 @@ static bool receive(stream_t *s,const uint8_t *p,bool handshake)
     if (handshake) {
         ok=p[1]==HELLO && seq==0;
     } else if (p[1]!=HELLO && seq>=s->next && seq<60000) {
-        if (s->manual && p[1]!=KEEPALIVE && p[1]!=FINISH) goto done;
-        if (p[1]==FINISH) {
+        if (s->manual && p[1]!=KEEPALIVE && p[1]!=FINISH && p[1]!=ACK) goto done;
+        if (p[1]==ACK) {
+            if (!s->manual || atomic_load(&phase)!=SENDING || s->terminal) goto done;
+            unsigned base=body[0]|((unsigned)body[1]<<8);
+            uint32_t bits;
+            memcpy(&bits,body+2,4);
+            if (base<s->ack || base>s->sent || (bits&1u)) goto done;
+            if (s->sent-base<32 && (bits>>(s->sent-base))) goto done;
+            s->ack=base;
+            s->mask=bits;
+        } else if (p[1]==FINISH) {
+            if (s->manual && (!s->terminal || (body[0]|((unsigned)body[1]<<8))!=s->sent))
+                goto done;
             s->finish=true;
         } else if (p[1]==KEEPALIVE) {
             // The control sequence advances without queuing audio.
@@ -219,10 +247,63 @@ static void playout(stream_t *s)
 // An edge outside a local, already-authorized session cannot open the microphone.
 static atomic_bool edge;
 static atomic_uint last_press;
+enum { HOLD_MS=900, DEBOUNCE_MS=35, WINDOW=32, MAX_RETRY=4 };
+static atomic_uint held_at, recorded, confirmed, retries, total_sessions, failed_sessions;
+static atomic_int last_code;
+static atomic_bool user_cancel;
+static atomic_uint outcome;
+static const char *const result_name[]={"none","running","delivered","cancelled","failed"};
+
+void voice_health(void)
+{
+    printf("HEALTH outcome=%s code=%s frames=%u ack=%u retry=%u sessions=%u failed=%u "
+           "psram_max=%u internal_min=%u tx_fail=%u queue_full=%u busy_ticks=%u\n",
+           result_name[atomic_load(&outcome)],esp_err_to_name(atomic_load(&last_code)),
+           atomic_load(&recorded),atomic_load(&confirmed),atomic_load(&retries),
+           atomic_load(&total_sessions),atomic_load(&failed_sessions),
+           (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM),
+           (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT),
+           atomic_load(&tx_fail),atomic_load(&q_full),atomic_load(&backpressure));
+}
+
+static bool can_press(void)
+{
+    unsigned state=atomic_load(&phase);
+    return state==ARMED || state==RECORDING || state==HELD;
+}
+
+static void discard_note(void)
+{
+    atomic_store(&user_cancel,true);
+    voice_abort();
+}
+
+esp_err_t voice_button(bool down)
+{
+    if (!can_press()) return ESP_ERR_INVALID_STATE;
+    unsigned time=now_ms();
+    if (down) {
+        unsigned empty=0;
+        return atomic_compare_exchange_strong(&held_at,&empty,time?time:1) ?
+               ESP_OK:ESP_ERR_INVALID_STATE;
+    }
+    unsigned at=atomic_exchange(&held_at,0);
+    if (!at || time-at<DEBOUNCE_MS) return ESP_ERR_INVALID_STATE;
+    if (time-at>=HOLD_MS) {discard_note(); return ESP_OK;}
+    return voice_press();
+}
+
+static void check_hold(void)
+{
+    unsigned at=atomic_load(&held_at);
+    if (at && now_ms()-at>=HOLD_MS && atomic_compare_exchange_strong(&held_at,&at,0))
+        discard_note();
+}
+
 esp_err_t voice_press(void)
 {
     unsigned state=atomic_load(&phase);
-    if (state!=ARMED && state!=RECORDING && state!=HELD) return ESP_ERR_INVALID_STATE;
+    if (atomic_load(&held_at) || (state!=ARMED && state!=RECORDING && state!=HELD)) return ESP_ERR_INVALID_STATE;
     unsigned t=now_ms(),last=atomic_load(&last_press);
     if ((last && t-last<300) || atomic_exchange(&edge,true)) return ESP_ERR_INVALID_STATE;
     atomic_store(&last_press,t);
@@ -231,10 +312,73 @@ esp_err_t voice_press(void)
 
 static bool note_alive(stream_t *s)
 {
+    check_hold();
     uint8_t p[VOICE_PACKET];
     for (int i=0;i<DEPTH && xQueueReceive(from_ble,p,0);i++)
         receive(s,p,false);
     return !atomic_load(&cancel) && voice_link() && now_ms()-s->last_rx<3000;
+}
+
+// A cumulative ACK and a 32-bit selective ACK mask describe one receive window.
+// Retries resend identical ciphertext. Never re-encrypt under a used nonce.
+static esp_err_t transfer(stream_t *s,unsigned frames)
+{
+    atomic_store(&phase,SENDING);
+    ble_window(true);
+    unsigned next=0,round=0,burst=2,mark=0;
+    uint32_t began=now_ms(),progress=began,refresh=began;
+    while (s->ack<frames) {
+        if (!note_alive(s) || s->finish) return ESP_ERR_INVALID_STATE;
+        uint32_t t=now_ms();
+        if (t-began>330000) return ESP_ERR_TIMEOUT;
+        if (t-refresh>=60000) {ble_window(true); refresh=t;}
+        if (s->ack>mark) {
+            mark=s->ack;
+            progress=t;
+            round=0;
+            atomic_store(&confirmed,mark);
+        }
+        if (t-progress>=500) {
+            if (++round>MAX_RETRY) return ESP_ERR_TIMEOUT;
+            next=s->ack;
+            progress=t;
+            burst=1;
+            atomic_fetch_add(&retries,1);
+        }
+        if (next<s->ack) next=s->ack;
+        unsigned queued=0;
+        while (next<frames && next<s->ack+WINDOW && queued<burst) {
+            if ((s->mask>>(next-s->ack))&1u) {
+                ++next;
+                continue;
+            }
+            if (!xQueueSend(to_ble,s->note+next*VOICE_PACKET,0)) break;
+            ++queued;
+            ++next;
+            ++s->attempts;
+            if (next>s->sent) s->sent=next;
+        }
+        vTaskDelay(1);
+    }
+    atomic_store(&confirmed,frames);
+    uint8_t end[VOICE_PACKET]={3,8,(uint8_t)frames,(uint8_t)(frames>>8)};
+    uint8_t iv[12]={0},body[BODY]={0};
+    memcpy(iv,s->nonce,8);
+    memcpy(iv+8,end,4);
+    if (mbedtls_gcm_crypt_and_tag(&s->gcm,MBEDTLS_GCM_ENCRYPT,BODY,iv,sizeof iv,
+        end,HEAD,body,end+HEAD,16,end+HEAD+BODY)) return ESP_FAIL;
+    s->terminal=true;
+    for (unsigned n=0;n<=MAX_RETRY;n++) {
+        if (n) atomic_fetch_add(&retries,1);
+        if (!xQueueSend(to_ble,end,pdMS_TO_TICKS(100))) return ESP_FAIL;
+        uint32_t t=now_ms();
+        while (now_ms()-t<600) {
+            if (!note_alive(s)) return ESP_ERR_INVALID_STATE;
+            if (s->finish) return ESP_OK;
+            vTaskDelay(1);
+        }
+    }
+    return ESP_ERR_TIMEOUT;
 }
 
 static esp_err_t note_run(stream_t *s,bool *opened)
@@ -256,6 +400,7 @@ static esp_err_t note_run(stream_t *s,bool *opened)
         esp_err_t rc=audio_note_open();
         if (rc!=ESP_OK) return rc;
     }
+    ble_window(true);
     atomic_store(&phase,RECORDING);
     int64_t due=esp_timer_get_time();
     unsigned frames=0;
@@ -270,7 +415,14 @@ static esp_err_t note_run(stream_t *s,bool *opened)
             for (int i=0;i<SAMPLES;i++) s->mic[i]=
                 frames>=25 && frames<175 ? 0 : (int16_t)((i*37+frames*13)%1024-512);
         }
+        if (frames && frames%3000==0 && !atomic_load(&cancel)) ble_window(true);
+        level_process(&s->level,s->mic);
+        int64_t enc=esp_timer_get_time();
         if (!encode(s,frames)) return ESP_FAIL;
+        unsigned cost=(unsigned)(esp_timer_get_time()-enc);
+        if (cost>s->peak_us) s->peak_us=cost;
+        if (cost>=20000) ++s->late;
+        atomic_store(&recorded,frames+1);
         if (!s->live) {
             due+=20000;
             while (esp_timer_get_time()<due) vTaskDelay(1);
@@ -291,28 +443,7 @@ static esp_err_t note_run(stream_t *s,bool *opened)
         }
     }
     if (!note_alive(s) || s->finish) return ESP_ERR_INVALID_STATE;
-    atomic_store(&phase,SENDING);
-    ble_window(true);
-    for (unsigned i=0;i<frames;i++) {
-        if (!note_alive(s) || s->finish || atomic_load(&tx_fail)) return ESP_ERR_INVALID_STATE;
-        if (!xQueueSend(to_ble,s->note+i*VOICE_PACKET,pdMS_TO_TICKS(100))) return ESP_FAIL;
-        ++s->sent;
-        vTaskDelay(pdMS_TO_TICKS(20));
-    }
-    // The host must check all sequence numbers plus the final count before acceptance.
-    uint8_t end[VOICE_PACKET]={3,8,(uint8_t)frames,(uint8_t)(frames>>8)};
-    uint8_t iv[12]={0},body[BODY]={0};
-    memcpy(iv,s->nonce,8);
-    memcpy(iv+8,end,4);
-    if (mbedtls_gcm_crypt_and_tag(&s->gcm,MBEDTLS_GCM_ENCRYPT,BODY,iv,sizeof iv,
-        end,HEAD,body,end+HEAD,16,end+HEAD+BODY) ||
-        !xQueueSend(to_ble,end,pdMS_TO_TICKS(100))) return ESP_FAIL;
-    start=now_ms();
-    while (now_ms()-start<4000 && note_alive(s) && !atomic_load(&tx_fail)) {
-        if (s->finish) return ESP_OK;
-        vTaskDelay(1);
-    }
-    return ESP_ERR_TIMEOUT;
+    return transfer(s,frames);
 }
 
 static esp_err_t process(stream_t *s,bool *opened)
@@ -373,6 +504,7 @@ static esp_err_t process(stream_t *s,bool *opened)
                 energy+=a;
             }
             if (energy>128*SAMPLES) ++s->active_frames;
+            level_process(&s->level,s->mic);
         } else {
             for (unsigned i=0;i<SAMPLES;i++) {
                 value=1664525u*value+1013904223u;
@@ -422,6 +554,16 @@ static void worker(void *arg)
         printf("ECHO interrupts=%u dsp_peak_us=%u\n",s->barge,s->dsp_peak);
         wipe(s->echo,sizeof *s->echo);
         heap_caps_free(s->echo);
+    }
+    if (s->manual) {
+        bool dropped=atomic_load(&user_cancel);
+        unsigned outcome_id=dropped?3:rc==ESP_OK && down==ESP_OK?2:4;
+        atomic_store(&last_code,down!=ESP_OK?down:rc);
+        atomic_store(&outcome,outcome_id);
+        if (outcome_id==4) atomic_fetch_add(&failed_sessions,1);
+        printf("NOTE outcome=%s recorded=%u ack=%u attempts=%u retry=%u quiet=%u limited=%u\n",
+            result_name[outcome_id],atomic_load(&recorded),atomic_load(&confirmed),
+            s->attempts,atomic_load(&retries),s->level.quiet,s->level.limited);
     }
     if (s->note) {
         wipe(s->note,NOTE_LIMIT*VOICE_PACKET);
@@ -480,10 +622,27 @@ esp_err_t voice_start(const char *hex,voice_mode_t mode)
     puts("");
     atomic_store(&cut,false);
     atomic_store(&tx_fail,0);
+    atomic_store(&backpressure,0);
     atomic_store(&q_full,0);
     atomic_store(&cancel,false);
+    level_init(&s->level);
+    if (s->manual) {
+        atomic_store(&held_at,0);
+        atomic_store(&user_cancel,false);
+        atomic_store(&last_code,ESP_OK);
+        atomic_store(&recorded,0);
+        atomic_store(&confirmed,0);
+        atomic_store(&retries,0);
+        atomic_store(&outcome,1);
+        atomic_fetch_add(&total_sessions,1);
+    }
     atomic_store(&phase,AUTH);
     if (xTaskCreatePinnedToCore(worker,"voice",49152,s,6,NULL,1)!=pdPASS) {
+        if (s->manual) {
+            atomic_store(&last_code,ESP_ERR_NO_MEM);
+            atomic_store(&outcome,4);
+            atomic_fetch_add(&failed_sessions,1);
+        }
         atomic_store(&phase,IDLE);
         heap_caps_free(s->echo);
         wipe(s,sizeof *s);

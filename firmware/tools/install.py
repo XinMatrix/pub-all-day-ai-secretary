@@ -58,6 +58,11 @@ def validate_reads(factory):
 def check_release(image):
     # Check only incoming images. Old deployments must remain readable for recovery.
     # ESP-IDF app descriptor version for the single app profile verified above.
+    if image[48:80].split(b"\0", 1)[0] == b"0.5.0":
+        for marker in (b"echo check", b"voice demo ", b"voice auto ", b"voice note ",
+                       b"level check", b"key down", b"key up", b"HEALTH outcome="):
+            if marker not in image:
+                raise RuntimeError("Incomplete 0.5.0 image. Rebuild before writing.")
     if image[48:80].split(b"\0", 1)[0] == b"0.4.0":
         for marker in (b"echo check", b"voice demo ", b"voice auto ", b"voice note "):
             if marker not in image:

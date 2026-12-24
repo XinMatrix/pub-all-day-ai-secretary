@@ -42,9 +42,9 @@ async def return_clip(client, channel, queue):
 
 async def test(dev, auto=False):
     bench.command(dev, "ping")
-    if not any(x.startswith(("XM80 fw=0.3.0 ", "XM80 fw=0.4.0 ")) and "audio=idle wifi=off " in x
+    if not any(x.startswith(("XM80 fw=0.3.0 ", "XM80 fw=0.4.0 ", "XM80 fw=0.5.0 ")) and "audio=idle wifi=off " in x
                for x in bench.command(dev, "status")):
-        raise RuntimeError("Expected idle 0.3.0 or 0.4.0")
+        raise RuntimeError("Expected idle 0.3.0 to 0.5.0")
     name, mode, _ = ble_test.board(dev)
     if mode == "2":
         raise RuntimeError("An existing BLE client is connected")

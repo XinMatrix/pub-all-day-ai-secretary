@@ -93,9 +93,9 @@ def board(dev):
 
 async def test(dev, count, rounds):
     bench.command(dev, "ping")
-    if not any(x.startswith(("XM80 fw=0.2.0 ", "XM80 fw=0.3.0 ", "XM80 fw=0.4.0 ")) and "audio=idle wifi=off " in x
+    if not any(x.startswith(("XM80 fw=0.2.0 ", "XM80 fw=0.3.0 ", "XM80 fw=0.4.0 ", "XM80 fw=0.5.0 ")) and "audio=idle wifi=off " in x
                for x in bench.command(dev, "status")):
-        raise RuntimeError("Expected 0.2.0 through 0.4.0, idle audio, Wi-Fi off")
+        raise RuntimeError("Expected 0.2.0 through 0.5.0, idle audio, Wi-Fi off")
     name = board(dev)[0]
     try:
         bench.command(dev, "ble on")

@@ -228,7 +228,8 @@ static void tick(struct ble_npl_event *event)
         uint8_t bytes[VOICE_PACKET];
         for (int i=0;i<4 && voice_out(bytes);i++) {
             struct os_mbuf *p=ble_hs_mbuf_from_flat(bytes,sizeof bytes);
-            if (!p || ble_gatts_notify_custom(connection,speech_handle,p)) voice_tx_error();
+            bool sent=p && ble_gatts_notify_custom(connection,speech_handle,p)==0;
+            if (!voice_consumed(sent)) break;
         }
     }
     unsigned ms=(run.active || voice_busy())?10:100;

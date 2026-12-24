@@ -17,7 +17,7 @@ import ble_test as ble
 def status(dev):
     for line in bench.command(dev, "status"):
         match = re.fullmatch(
-            r"XM80 fw=0\.[234]\.0 chip=esp32s3 cores=2 flash=16777216 flash_read=ESP_OK "
+            r"XM80 fw=0\.[2345]\.0 chip=esp32s3 cores=2 flash=16777216 flash_read=ESP_OK "
             r"psram=8388608 free=(\d+) audio=idle wifi=off reset=\d+", line)
         if match:
             return int(match[1])

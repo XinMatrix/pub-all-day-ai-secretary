@@ -20,3 +20,6 @@ esp_err_t audio_live_open(void);
 esp_err_t audio_live_step(int16_t *mic, const int16_t *play);
 esp_err_t audio_live_close(void);
 bool ble_idle(void);
+esp_err_t voice_button(bool down);
+void voice_health(void);
+bool voice_consumed(bool sent);

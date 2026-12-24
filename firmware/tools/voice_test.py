@@ -30,7 +30,7 @@ class Channel:
             if self.hello or seq != 0:
                 raise ValueError("One HELLO per channel")
             self.hello = True
-        elif kind not in (DOWN, CUT, RESUME, KEEPALIVE, FINISH) or not self.hello or not self.last < seq < 60000:
+        elif kind not in (DOWN, CUT, RESUME, KEEPALIVE, FINISH, 9) or not self.hello or not self.last < seq < 60000:
             raise ValueError("Invalid type or non-increasing sequence")
         else:
             self.last = seq
@@ -116,9 +116,9 @@ async def exercise(dev, client, challenge):
 
 async def run(dev, challenge):
     bench.command(dev, "ping")
-    if not any(x.startswith(("XM80 fw=0.3.0 ", "XM80 fw=0.4.0 ")) and "audio=idle wifi=off " in x
+    if not any(x.startswith(("XM80 fw=0.3.0 ", "XM80 fw=0.4.0 ", "XM80 fw=0.5.0 ")) and "audio=idle wifi=off " in x
                for x in bench.command(dev, "status")):
-        raise RuntimeError("Expected an idle XM80 0.3.0 or 0.4.0")
+        raise RuntimeError("Expected an idle XM80 0.3.0 to 0.5.0")
     name, mode, _ = ble_test.board(dev)
     if mode == "2":
         raise RuntimeError("Disconnect existing BLE client first")
