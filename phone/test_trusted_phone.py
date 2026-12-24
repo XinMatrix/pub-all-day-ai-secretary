@@ -1,6 +1,10 @@
 """Generated identities and an isolated local TLS server. No external network or user data."""
 import asyncio
 import base64
+import hashlib
+from unittest.mock import patch
+
+import app_update
 import ipaddress
 import json
 import ssl
@@ -51,6 +55,12 @@ class AutoConnect(unittest.IsolatedAsyncioTestCase):
             sig = key.sign(challenge, ec.ECDSA(hashes.SHA256()))
             proof = base64.b64encode(pub) + b" " + base64.b64encode(sig)
             w.write((b"invalid" if malformed else proof) + b"\n")
+            if mode == b"update/1" and payload is not None:
+                ack = await r.readline()
+                if ack != b"READY update/1\n":
+                    return ack
+                w.write(payload.encode() + b"\n")
+                return await asyncio.wait_for(r.read(), 5)
             if payload is not None:
                 self.assertEqual(await r.readline(), b"READY agent/1\n")
                 w.write(json.dumps(payload).encode() + b"\n")
@@ -58,6 +68,51 @@ class AutoConnect(unittest.IsolatedAsyncioTestCase):
         finally:
             w.close()
             await w.wait_closed()
+
+    async def test_updates_require_enrolled_signer_and_exact_digest(self):
+        apk = b"sample" * 40000
+        entry = dict(package="test.app", name="1.5", code=5, size=len(apk),
+                     sha256=hashlib.sha256(apk).hexdigest())
+        (self.root / "Secretary.apk").write_bytes(apk)
+        (self.root / "Secretary.update.json").write_text(json.dumps(entry))
+        self.lab.release = app_update.release(self.root)
+        self.assertEqual(self.lab.release, entry)
+        self.assertEqual(await self.request(self.first, b"update/1"), b"FAIL\n")
+        info = json.loads(await self.request(self.first))
+        self.assertEqual(info["update"], entry)
+        self.assertEqual(json.loads(await self.request(self.first, b"status/1"))["update"], entry)
+        self.assertEqual(await self.request(self.other, b"update/1"), b"FAIL\n")
+        self.assertEqual(await self.request(self.first, b"update/1", payload="0"*64), b"")
+        self.assertEqual(await self.request(self.first, b"update/1", payload=entry["sha256"]), apk)
+        self.assertFalse(self.lab.updating)
+        (self.root / "Secretary.apk").write_bytes(b"X" + apk[1:])
+        self.assertIsNone(app_update.release(self.root))
+
+    async def test_combined_code_has_no_secret_in_http_target(self):
+        from urllib.parse import urlsplit
+        import segno
+        from aiohttp import web
+        req = SimpleNamespace(path="/link-phone", method="POST", headers={"X-Invite": "combined"},
+                              host="127.0.0.1:18445")
+        with patch("segno.make_qr", wraps=segno.make_qr) as qr:
+            reply = await self.lab.monitor(req)
+            self.assertEqual(reply.content_type, "image/png")
+            value = urlsplit(qr.call_args.args[0])
+        self.assertEqual(value._replace(fragment="").geturl(), self.lab.url)
+        token = self.lab.phone.invite[0]
+        self.assertEqual(value.fragment, "s80/home/" + token.decode().split("/")[-1])
+        self.assertEqual(await self.request(self.first, token), b"LINKED\n")
+        self.assertEqual(await self.request(self.first, token), b"FAIL\n")
+        self.assertEqual(await self.request(self.other), b"FAIL\n")
+        req.host = "invalid"
+        with self.assertRaises(web.HTTPForbidden):
+            await self.lab.monitor(req)
+
+    async def test_invalid_manifest_disables_updates(self):
+        path = self.root / "Secretary.update.json"
+        for raw in (b"{}", b"null", b"[]", b"not json", b"0"*2049):
+            path.write_bytes(raw)
+            self.assertIsNone(app_update.release(self.root))
 
     async def test_agent_only_for_known_phone(self):
         from agent import Agent

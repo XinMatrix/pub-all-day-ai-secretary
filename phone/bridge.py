@@ -19,6 +19,7 @@ from pathlib import Path
 import aiohttp
 import skills80
 import cloud_link
+import app_update
 from voice_codec import QuietDecoder
 from traffic import VoiceUsage
 from trusted_phone import TrustedPhone, VOICE_MODES
@@ -155,6 +156,8 @@ class Lab:
         self.desk = skills80.Desk(root, memory)
         self.secretary = None
         self.agent = None
+        self.release = None
+        self.updating = False
         self.lan_ready = False
         self.operations = collections.Counter()
         self.totals = collections.Counter()
@@ -390,9 +393,17 @@ class Lab:
                 writer.write(b"FAIL\n")
                 await writer.drain()
                 return
-            if relay and mode.startswith(b"join/1/"):
+            if self.phone and mode.startswith(b"join/1/"):
                 writer.write(b"LINKED\n")
                 await writer.drain()
+                return
+            if self.phone and mode == b"update/1":
+                if self.release and not self.updating and not self.stop.is_set():
+                    self.updating = True
+                    try:
+                        await asyncio.wait_for(app_update.send(self.root, self.release, reader, writer), 240)
+                    finally:
+                        self.updating = False
                 return
             if self.phone and mode == b"agent/1":
                 if self.agent:
@@ -400,7 +411,10 @@ class Lab:
                     await writer.drain()
                 return
             if self.phone and mode == b"status/1":
-                writer.write((json.dumps({"wake": ADDRESS}) + "\n").encode())
+                info = {"wake": ADDRESS}
+                if self.release:
+                    info["update"] = self.release
+                writer.write((json.dumps(info) + "\n").encode())
                 await writer.drain()
                 return
             if mode in (b"memory/1", b"check/1", b"text/1", b"confirm/1"):
@@ -410,6 +424,8 @@ class Lab:
                     await self.memory_session(reader, writer)
                 else:
                     status = await asyncio.to_thread(self.diagnostics)
+                    if self.phone and self.release:
+                        status["update"] = self.release
                     writer.write((json.dumps(status) + "\n").encode())
                 await writer.drain()
                 return
@@ -823,7 +839,8 @@ class Lab:
         if request.path == "/state":
             return web.json_response({"personal": bool(self.phone), "relay": bool(self.relay_address),
                                       "agent": self.agent.diagnostics() if self.agent else None,
-                                      "lan": self.lan_ready, "install": time.monotonic() - self.started < 3600,
+                                      "version": self.release["name"] if self.release else "",
+                                      "updating": self.updating, "lan": self.lan_ready, "install": time.monotonic() - self.started < 3600,
                                       "uplink": self.voice_usage.snapshot(),
                                       "linked": bool(self.phone and self.phone.file.exists()),
                                       "busy": self.busy, "events": list(self.events), "wake_word": ADDRESS,
@@ -841,16 +858,23 @@ class Lab:
             self.use_audio = request.headers["X-Wake"] == "audio"
             self.note("下轮唤醒 · " + ("声音优先" if self.use_audio else "仅转写"))
             return web.Response(text="OK")
-        if (self.relay_address and self.phone and request.path == "/link-phone" and request.method == "POST"
-                and request.headers.get("X-Invite") == "yes"):
+        if (self.phone and request.path == "/link-phone" and request.method == "POST"
+                and (request.headers.get("X-Invite") == "combined"
+                     or (self.relay_address and request.headers.get("X-Invite") == "yes"))):
             import segno
             data = io.BytesIO()
-            qr = segno.make_qr("secretary80 " + self.relay_address + " " + self.phone.issue(), error="m")
+            invite = self.phone.issue()
+            if request.headers["X-Invite"] == "combined":
+                # URL fragments are not sent to the LAN HTTP installation endpoint.
+                code = self.url + "#s80/" + (self.relay_address or "home") + "/" + invite.split("/")[-1]
+            else:
+                code = "secretary80 " + self.relay_address + " " + invite
+            qr = segno.make_qr(code, error="m")
             qr.save(data, kind="png", scale=7)
             return web.Response(body=data.getvalue(), content_type="image/png", headers=headers)
         if (self.phone and request.path == "/forget-phone" and request.method == "POST"
                 and request.headers.get("X-Forget") == "yes"):
-            if self.busy or self.text_busy or self.sync_busy or self.recovering or (self.agent and self.agent.busy):
+            if self.busy or self.text_busy or self.sync_busy or self.recovering or self.updating or (self.agent and self.agent.busy):
                 raise web.HTTPConflict()
             self.phone.forget()
             self.desk.pending.clear()
@@ -917,6 +941,8 @@ class Lab:
                 await runner.cleanup()
 
     async def serve(self):
+        if self.phone:
+            self.release = await asyncio.to_thread(app_update.release, self.root)
         self.startup = await asyncio.to_thread(self.diagnostics)
         for name, title in [("archive", "录音归档"), ("memory", "记忆库"), ("dialogue", "对话状态")]:
             state = "通过" if self.startup[name] else (
@@ -965,7 +991,7 @@ class Lab:
                     await asyncio.sleep(.05)
             if worker:
                 await worker
-            while self.sync_busy or self.text_busy or self.recovering or (self.agent and self.agent.busy):
+            while self.sync_busy or self.text_busy or self.recovering or self.updating or (self.agent and self.agent.busy):
                 await asyncio.sleep(.05)
             await runner.cleanup()
             self.note("服务退出")

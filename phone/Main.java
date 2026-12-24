@@ -20,7 +20,7 @@ public class Main extends LocalPage {
     private Button interrupt,leave;
     private boolean connected, checking, checked;
     private long nextCheck;
-    private String pendingMode, wake="马斯克", issue="";
+    private String pendingMode, wake="马斯克", issue="", updateVersion="";
     private org.json.JSONObject shown;
     private SharedPreferences choices;
 
@@ -41,7 +41,16 @@ public class Main extends LocalPage {
         column.setFocusableInTouchMode(true);
         status=center("正在连接",13);
         status.setMinHeight(dp(40));
-        status.setOnClickListener(v -> check());
+        status.setOnClickListener(v -> {
+            if(Mic.active) {toast("请先停止聆听");return;}
+            if(!updateVersion.isEmpty()) {open(Updater.class);return;}
+            new AlertDialog.Builder(this).setTitle("连接与更新")
+                .setItems(new String[]{"扫码连接与更新","检查更新","重新连接"},(d,i)->{
+                    if(i==0) open(LinkCamera.class);
+                    else if(i==1) open(Updater.class);
+                    else check();
+                }).setNegativeButton("取消",null).show();
+        });
         spacer(.7f);
         light=new VoiceLight(this);
         int height=getResources().getConfiguration().screenHeightDp;
@@ -137,13 +146,14 @@ public class Main extends LocalPage {
 
     private boolean options() {
         new AlertDialog.Builder(this).setTitle("聆听与权限")
-            .setItems(new String[]{"管理权限","这次也帮我记下日常对话","语音对话，不保存录音","只测声音","仅在电脑保存录音","扫码连接电脑","改回家庭网络","仅在手机查找","今天与提醒"},
+            .setItems(new String[]{"管理权限","这次也帮我记下日常对话","语音对话，不保存录音","只测声音","仅在电脑保存录音","扫码连接与更新","改回家庭网络","仅在手机查找","今天与提醒","检查更新"},
                 (d,i) -> {
                     if (i==8) {open(Today.class);return;}
                     if (i==7) {phoneActions.local(input.getText().toString());return;}
                     if (i==0) { open(Info.class); return; }
                     if (Mic.active) { toast("请先停止聆听"); return; }
                     if (i==5) {open(LinkCamera.class);return;}
+                    if (i==9) {open(Updater.class);return;}
                     if (i==6) {
                         getSharedPreferences("network",0).edit().remove("relay").apply();
                         connected=false;
@@ -218,6 +228,7 @@ public class Main extends LocalPage {
             checked=r.connected;
             checking=false;
             connected=r.connected;
+            updateVersion=r.update;
             if (connected) Today.connected(this);
             issue=r.connected?"":r.summary;
             wake=r.wake;
@@ -248,7 +259,8 @@ public class Main extends LocalPage {
             String words=active && now<Mic.captionUntil ? Mic.caption : "";
             update(caption,words.isEmpty()?"":"你说  "+words);
             caption.setVisibility(words.isEmpty()?View.GONE:View.VISIBLE);
-            update(status,Mic.reconnecting?"正在重连":online?"●  已连接":issue.isEmpty()?"正在连接":"电脑未连接");
+            String link=active?"●  已连接":updateVersion.isEmpty()?"●  已连接   ·   扫码":"●  可更新至 "+updateVersion;
+            update(status,Mic.reconnecting?"正在重连":online?link:issue.isEmpty()?"正在连接":"电脑未连接   ·   扫码");
             status.setTextColor(Color.parseColor(online?"#89DBC3":MUTED));
             light.listening(Mic.capturing);
             int hour=java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);

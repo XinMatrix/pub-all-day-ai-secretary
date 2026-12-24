@@ -47,15 +47,30 @@ final class Peer {
     }
 
     static boolean enroll(android.content.Context c,String invite) throws Exception {
+        if(invite.startsWith("http://")) {
+            java.net.URI qr=new java.net.URI(invite);
+            String host;
+            try(BufferedReader r=new BufferedReader(new InputStreamReader(c.getAssets().open("host")))) {
+                host=r.readLine();
+            }
+            String fragment=qr.getRawFragment();
+            if(!host.equals(qr.getHost()) || qr.getPort()!=18444 || qr.getRawUserInfo()!=null ||
+                qr.getRawQuery()!=null || !qr.getRawPath().matches("/[a-zA-Z0-9_-]{22}/Secretary\\.apk")
+                || fragment==null || !fragment.matches("s80/(home|[a-zA-Z0-9.-]{1,253}:[0-9]{1,5})/[a-f0-9]{48}"))
+                return false;
+            String[] parts=fragment.split("/");
+            invite="secretary80 "+parts[1]+" join/1/"+parts[2];
+        }
         String[] args=invite.split(" ",-1);
         if (args.length!=3 || !"secretary80".equals(args[0])
-                || !args[1].matches("[a-zA-Z0-9.-]{1,253}:[0-9]{1,5}") || !args[2].matches("join/1/[a-f0-9]{48}"))
+                || !args[1].matches("home|[a-zA-Z0-9.-]{1,253}:[0-9]{1,5}") || !args[2].matches("join/1/[a-f0-9]{48}"))
             return false;
-        try (SSLSocket socket=dial(c,unused->{},args[1])) {
+        String relay="home".equals(args[1])?"":args[1];
+        try (SSLSocket socket=dial(c,unused->{},relay)) {
             BufferedReader in=new BufferedReader(new InputStreamReader(socket.getInputStream(),
                 java.nio.charset.StandardCharsets.UTF_8));
             if (!"LINKED".equals(authenticate(in,socket.getOutputStream(),args[2]))) return false;
-            return c.getSharedPreferences("network",0).edit().putString("relay",args[1]).commit();
+            return c.getSharedPreferences("network",0).edit().putString("relay",relay).commit();
         }
     }
 

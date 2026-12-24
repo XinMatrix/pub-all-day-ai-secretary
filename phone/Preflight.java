@@ -23,6 +23,7 @@ final class Preflight {
     static final class Result {
         final String[] lines = new String[NAMES.length];
         String summary;
+        String update="";
         boolean connected;
         String wake="马斯克";
     }
@@ -71,6 +72,8 @@ final class Preflight {
             if (ack!=null && ack.startsWith("{")) {
                 pc=new JSONObject(ack);
                 result.connected=true;
+                JSONObject offer=pc.optJSONObject("update");
+                if(Updater.newer(c,offer)) result.update=offer.optString("name");
                 result.wake=pc.optString("wake",result.wake);
                 link="已连接";
             } else link="WAIT".equals(ack)?"请稍后重试":"请在电脑上检查手机连接";

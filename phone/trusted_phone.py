@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 VOICE_MODES = frozenset((b"assist/1", b"assist-auto/1", b"cloud-barge-chat", b"record", b"local"))
 MODES = (VOICE_MODES | {prefix + name for name in VOICE_MODES for prefix in (b"opus1/", b"quiet1/")} |
-         {b"agent/1", b"offline/1", b"check/1", b"status/1", b"memory/1", b"text/1", b"confirm/1"})
+         {b"update/1", b"agent/1", b"offline/1", b"check/1", b"status/1", b"memory/1", b"text/1", b"confirm/1"})
 
 
 class TrustedPhone:
@@ -34,7 +34,7 @@ class TrustedPhone:
 
     async def verify(self, mode, reader, writer, allow_first=True, relay=False):
         invite = self.invite
-        joining = bool(relay and invite and hmac.compare_digest(mode, invite[0]) and time.monotonic()<invite[1])
+        joining = bool((relay or allow_first) and invite and hmac.compare_digest(mode, invite[0]) and time.monotonic()<invite[1])
         if not joining and mode not in MODES:
             return False
         epoch = self.generation

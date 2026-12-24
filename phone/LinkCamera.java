@@ -34,7 +34,7 @@ public class LinkCamera extends Activity implements SurfaceHolder.Callback {
         hint.setTextColor(0xffefedff);
         hint.setGravity(Gravity.CENTER);
         hint.setPadding(32,60,32,40);
-        hint.setText(getIntent().getBooleanExtra("obs",false)?"对准电脑上的 OBS 接收码":"对准电脑上的连接二维码");
+        hint.setText(getIntent().getBooleanExtra("obs",false)?"对准电脑上的 OBS 接收码":"扫描电脑上的二维码，连接并检查更新");
         screen.addView(hint,-1,-2);
         surface=new SurfaceView(this);
         surface.getHolder().addCallback(this);
@@ -114,8 +114,8 @@ public class LinkCamera extends Activity implements SurfaceHolder.Callback {
                 setResult(RESULT_OK,new android.content.Intent().putExtra("ticket",scanned));
                 finish();return;
             }
-            if (!scanned.startsWith("secretary80 ")) {
-                hint.setText("请扫连接二维码，安装二维码不能用于连接");
+            if (!scanned.startsWith("secretary80 ") && !(scanned.startsWith("http://") && scanned.contains("#s80/"))) {
+                hint.setText("请扫描电脑维护页上的新二维码");
                 working=false;return;
             }
             release();
@@ -127,7 +127,8 @@ public class LinkCamera extends Activity implements SurfaceHolder.Callback {
                 boolean linked=ok;
                 runOnUiThread(()->{
                     if (isDestroyed() || isFinishing()) return;
-                    Toast.makeText(this,linked?"已连接电脑":"未能连接，请重新生成二维码再试",Toast.LENGTH_LONG).show();
+                    if(linked && visible) startActivity(new android.content.Intent(this,Updater.class).putExtra("linked",true));
+                    else Toast.makeText(this,linked?"已连接电脑":"连接未完成，请刷新电脑上的二维码再试",Toast.LENGTH_LONG).show();
                     finish();
                 });
             });

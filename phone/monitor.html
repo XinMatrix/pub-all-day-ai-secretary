@@ -22,21 +22,25 @@ header,article,button{border-color:#30313b}article{background:#1b1d25}
 #status{background:#19392f;color:#99e4c9}
 p,small{color:#b6bac9}summary,a{color:#c4b6ff}
 summary{cursor:pointer;margin:22px 0}img{background:white;padding:12px;border-radius:14px;margin-bottom:12px}
+[hidden]{display:none!important}
 </style><main>
 <header><strong>80 号秘书</strong><span id="status">连接中</span></header>
 <h1>电脑后台</h1>
 <p id="agent"></p><p id="voice" role="status"></p>
 <p><strong id="address"></strong>听到两声提示音后，就可以说话了。</p>
 <section><article>
-<h2>手机扫码安装</h2>
+<h2 id="mobile">手机连接与更新</h2>
 <button hidden id="renew">重新生成安装码</button>
-<div id="install"><img src="/qr.svg" alt="请使用下方局域网地址">
-<a href="@URL@">@URL@</a>
+<div id="pairing" hidden><img id="code" alt="安装、连接与更新二维码">
+<small id="how">首次安装或从旧版升级，用系统相机扫。</small>
+<small>已装 0.24 及以上，打开应用点顶部扫码。<br>连接授权两分钟内有效，请勿转发。</small></div>
+<div id="install"><img id="basic" hidden alt="首次安装二维码">
+<a href="@URL@">下载安卓安装包</a>
 <small>请连接同一个私人 Wi-Fi<br>安装包下载地址 1 小时内有效</small></div>
 <div id="legacy" hidden>手机配对码<code>@PIN@</code></div>
 <p id="phone"></p>
-<button id="invite" hidden>连接外出使用的手机</button>
-<div id="pairing" hidden><img id="code" alt="一次性连接二维码"><small>两分钟内，长按手机的聆听按钮，选「扫码连接电脑」。请勿转发。</small></div><button id="forget" hidden>更换手机</button>
+<button id="invite" hidden>刷新二维码</button>
+<button id="forget" hidden>更换手机</button>
 </article><article>
 <h2>本次用量</h2><p id="totals"></p><p id="wakeInfo"></p><button id="wakeMode" hidden>切换唤醒方式</button>
 <details><summary>运行详情</summary>
@@ -54,7 +58,7 @@ async function poll(){
  try {
  const r=await fetch('/state',{cache:'no-store'});
  const s=await r.json();
- el('status').textContent=s.busy?(s.chat_busy?'正在思考':s.chat_active?'对话中':'聆听中'):s.linked?'已就绪':'等待手机';
+ el('status').textContent=s.updating?'正在更新':s.busy?(s.chat_busy?'正在思考':s.chat_active?'对话中':'聆听中'):s.linked?'已就绪':'等待手机';
  el('voice').textContent=s.voice_error||s.voice_status||'';
  el('voice').style.color=s.voice_error?'#ec8b85':'';
  el('legacy').hidden=!!s.personal;
@@ -63,12 +67,21 @@ async function poll(){
    el('agent').textContent='提醒'+(s.agent.reminders?'正常':'自检中或异常')+' · 文件'+(s.agent.configured?names[s.agent.transfer]:'未配置')+' · 在手机上查看和处理';
    if(!s.lan) el('agent').textContent+=' · 等待家庭网络';
    el('install').hidden=!s.lan||!s.install;
+   el('how').textContent=!s.lan?'家庭网络暂不可用，首次安装请稍后再试。':s.install?'首次安装或从旧版升级，用系统相机扫。':'当前仅可在应用内扫码。首次安装请先恢复下载。';
+   if(!s.install) el('renew').textContent='恢复安装下载';
    el('renew').hidden=!s.lan||s.install;
    el('renew').onclick=async()=>{if((await fetch('/renew',{method:'POST',headers:{'X-Renew':'yes'}})).ok) location.reload();};
  }
- el('invite').hidden=!s.relay;
+ el('mobile').textContent=s.version?'手机端  '+s.version:'手机连接与更新';
+ el('invite').hidden=!s.personal;
+ if(!initialCode){
+   initialCode=true;
+   if(s.personal) el('invite').click();
+   else {el('basic').src='/qr.svg';el('basic').hidden=false;}
+ }
  el('phone').textContent=s.relay&&!s.linked?'请扫码连接手机。':!s.personal?'':s.linked?'已认出你的手机，下次会自动连接。':'打开手机上的秘书，首次连接会自动记住这台手机。';
- el('forget').hidden=!s.linked||s.busy;
+ el('forget').hidden=!s.linked||s.busy||s.updating;
+ if(s.updating) el('phone').textContent='手机正在下载更新，请保持连接。';
  el('policy').textContent=(s.archive?'录音加密保存 · 本轮已存 '+(s.saved||0)+' 段':s.agent?'不保存录音 · 后台运行':'短测不保存录音 · 两小时后退出')+
  ' · 已识别语音 '+((s.asr_ms||0)/1000).toFixed(1)+' 秒';
  for(const k of ['frames','segments','lost','gap_ms','replies'])el(k).textContent=s[k]||0;
@@ -93,7 +106,7 @@ async function poll(){
  el('events').textContent=s.events.join('\n');
  }catch{el('status').textContent='服务未连接';}
 }
-let codeUrl, expiry;
+let codeUrl, expiry, initialCode=false;
 function hideCode(){
  clearTimeout(expiry);
  el('pairing').hidden=true;
@@ -101,16 +114,18 @@ function hideCode(){
 }
 el('invite').onclick=async()=>{
  hideCode();
- const r=await fetch('/link-phone',{method:'POST',headers:{'X-Invite':'yes'},cache:'no-store'});
+ const r=await fetch('/link-phone',{method:'POST',headers:{'X-Invite':'combined'},cache:'no-store'});
  if(!r.ok){alert('生成失败，请重试。');return;}
  codeUrl=URL.createObjectURL(await r.blob());
  el('code').src=codeUrl;
  el('pairing').hidden=false;
- expiry=setTimeout(hideCode,120000);
+ el('invite').textContent='刷新二维码';
+ expiry=setTimeout(()=>{hideCode();el('invite').textContent='二维码已过期，点击刷新';},120000);
 };
 el('forget').onclick=async()=>{
  if(!confirm('请先关闭旧手机上的秘书。确定解除关联？'))return;
  hideCode();
+ initialCode=false;
  const result=await fetch('/forget-phone',{method:'POST',headers:{'X-Forget':'yes'}});
  if(!result.ok)alert('请先停止聆听，稍后再试。');
  await poll();
