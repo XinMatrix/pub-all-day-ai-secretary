@@ -1,0 +1,99 @@
+#include "board.h"
+#include <stdio.h>
+#include <string.h>
+#include "driver/uart.h"
+#include "esp_app_desc.h"
+#include "esp_chip_info.h"
+#include "esp_flash.h"
+#include "esp_psram.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+static int64_t armed_until;
+
+static void status(void)
+{
+    esp_chip_info_t chip;
+    esp_chip_info(&chip);
+    uint32_t flash=0;
+    esp_err_t e=esp_flash_get_physical_size(NULL,&flash);
+    printf("XM80 fw=%s chip=esp32s3 cores=%d flash=%lu flash_read=%s psram=%u free=%lu "
+           "audio=%s wifi=%s reset=%d\n",esp_app_get_description()->version,chip.cores,
+           (unsigned long)flash,esp_err_to_name(e),(unsigned)esp_psram_get_size(),
+           (unsigned long)esp_get_free_heap_size(),audio_busy()?"busy":"idle",
+           network_on()?"on":"off",esp_reset_reason());
+}
+
+static esp_err_t command(const char *s)
+{
+    if (!strcmp(s,"status")) {status(); return ESP_OK;}
+    if (!strcmp(s,"ping")) {puts("PONG XM80"); return ESP_OK;}
+    if (!strcmp(s,"help")) {
+        puts("status ping led 48|38 scan off stop probe level replay");
+        puts("Verify electrical levels and headset first. probe arms one level/replay for 60s.");
+        return ESP_OK;
+    }
+    if (!strcmp(s,"stop") || !strcmp(s,"off")) {
+        armed_until=0;
+        audio_stop();
+        network_off();
+        return ESP_OK;
+    }
+    if (audio_busy()) return ESP_ERR_INVALID_STATE;
+    if (!strcmp(s,"led 48") || !strcmp(s,"led 38")) return led_test(s[4]=='4'?48:38);
+    if (!strcmp(s,"scan")) return network_scan();
+    if (!strncmp(s,"join ",5)) return network_join(s+5);
+    if (!strncmp(s,"check ",6)) return network_check(s+6);
+    if (!strcmp(s,"probe")) {
+        armed_until=0;
+        esp_err_t e=codec_probe();
+        if (e==ESP_OK) {
+            armed_until=esp_timer_get_time()+60000000;
+            puts("ACK 0x1a; address only. level or replay once within 60s.");
+        }
+        return e;
+    }
+    if (!strcmp(s,"level") || !strcmp(s,"replay")) {
+        if (esp_timer_get_time()>=armed_until) return ESP_ERR_INVALID_STATE;
+        armed_until=0;
+        return audio_start(!strcmp(s,"replay"));
+    }
+    return ESP_ERR_INVALID_ARG;
+}
+
+void app_main(void)
+{
+    setvbuf(stdout,NULL,_IONBF,0);
+    ESP_ERROR_CHECK(uart_driver_install(UART_NUM_0,1024,0,0,NULL,0));
+    status();
+    puts("READY XM80 / help / audio and radio off");
+    char line[224]={0};
+    size_t used=0;
+    bool discard=false;
+    int64_t last=0;
+    for (;;) {
+        uint8_t ch;
+        network_on();
+        int n=uart_read_bytes(UART_NUM_0,&ch,1,pdMS_TO_TICKS(100));
+        if (used && esp_timer_get_time()-last>3000000) {
+            memset(line,0,sizeof line);
+            used=0; discard=true;
+        }
+        if (n!=1) continue;
+        last=esp_timer_get_time();
+        if (ch=='\r' || ch=='\n') {
+            if (used || discard) {
+                line[used]=0;
+                esp_err_t e=discard ? ESP_ERR_INVALID_ARG : command(line);
+                memset(line,0,sizeof line);
+                printf("RESULT %s\n",esp_err_to_name(e));
+            }
+            discard=false;
+            used=0;
+        } else if (ch<32 || ch>126 || used>=sizeof line-1) {
+            discard=true;
+        } else if (!discard) line[used++]=(char)ch;
+    }
+}

@@ -10,6 +10,9 @@
 
 | 目录 | 从哪里开始 |
 |---|---|
+| [firmware/](firmware/) | ESP32-S3 耳麦端固件、构建参数、出厂备份与 USB 验收工具 |
+| [系统架构](docs/architecture.md) | 各端职责、实现边界和选择依据 |
+| [研发记录](docs/hardware-log.md) | 硬件测试结果、排障与下一步 |
 | [phone/](phone/) | 原生 Android 应用、Windows 接收服务、电脑面板、加密录音归档与联调测试 |
 | [src/](src/) | 桌面练习的消息分类、清单和任务处理 |
 | [tools/](tools/) | Python 计算、口语数字转换和回执工具 |
