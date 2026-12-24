@@ -43,6 +43,8 @@ python tools/update.py --port PORT --factory BACKUP_DIR --current CURRENT_DIR --
 
 [BLE 双向模拟测试](../docs/ble.md)可独立运行。电脑蓝牙开启后执行 `python tools/ble_test.py --port PORT`，无需音频板、配网或运行手机应用。
 
+扩展验收见 [USB 并发、蓝牙中断和多轮会话](../docs/ble.md#主板扩展验收)。其中 board_soak.py 会通过串口控制线复位主板，运行前先断开外设。
+
 完整单板验收执行 `python tools/verify_board.py --port PORT --build BUILD_DIR --private PRIVATE_DIRECTORY`。临时目录须已存在并位于仓库外，读取范围中可能包含设备私有数据。脚本比对三个实际写入区域，测试异常命令与 60 次应答，复位后自动运行 selftest。不会写 Flash。
 
 每次只用一个串口客户端。USB 转串口控制线有可能令设备重启。主机工具会先确认 VID/PID 与固件的 PONG 回复。直接使用串口终端时选 115200、8N1、换行结尾。主板不回显输入。
