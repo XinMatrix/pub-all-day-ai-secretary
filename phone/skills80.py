@@ -48,11 +48,14 @@ RULES += FACTS + """\n用户明确要求周期提醒时可在 remind 增加 repe
 可以返回 {"action":"agenda","hours":24}，hours 取 1 到 168，不列私人事项给模型。"""
 PASSIVE += FACTS
 
-PHONE_KINDS = {"contacts", "notifications", "calendar", "alarm", "files", "photos", "videos"}
+PHONE_KINDS = {"contacts", "notifications", "calendar", "alarm", "files", "photos", "videos",
+               "location", "battery", "network", "phone_storage", "device", "audio"}
 RULES += """
 用户明确查询本机资料时可用 {"action":"phone","kind":"类别","query":"检索原词"}。
 contacts 按姓名或号码片段找联系人，必须有关键词。notifications 最近获准的新通知，
 calendar 未来七天日历标题，alarm 下个闹钟，files 已选文件，photos 已选照片，videos 已选视频。
+location 本机当前位置坐标，battery 手机电量和充电，network 联网方式，phone_storage 手机可用存储，
+device 手机型号、系统和时区，audio 可用音频设备。以上设备状态均用空 query，不推测地址或路线。
 仅在本句有明确检索词时原样摘取，不带类别与提问套话，否则 query 用空串。结果仅在手机上显示。
 需要写入、发送、拨打时不得假装能执行。普通交谈不要查询，个人记忆仍用 recall。"""
 

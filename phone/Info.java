@@ -24,7 +24,7 @@ public class Info extends LocalPage {
     private final TextView[] result = new TextView[5];
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private TextView audio, alarm;
-    private int generation;
+    private volatile int generation;
     private final Button[] save = new Button[5];
     private final String[] drafts = new String[5];
     private Button saveAlarm;
@@ -87,7 +87,7 @@ public class Info extends LocalPage {
         savePerson.setVisibility(View.GONE);
         permission(CONTACTS, "通讯录", "授权后可查人数，也能在对话中按姓名或号码片段查找。结果只在解锁后的本机显示。");
         permission(CALENDAR, "日历", "授权后可问近期日程。开启提醒后只在手机上定期查看开始时间，系统省电时可能延迟。");
-        permission(LOCATION, "大致位置", "只读上一次的位置，可能已过期。");
+        permission(LOCATION, "位置", "仅在前台主动查询，最多等约 10 秒。你可以只允许大致位置。");
 
         box = card("麦克风与提醒", "聆听时会显示通知，你可以随时停止。");
         audio = label(box, "", 15);
@@ -255,6 +255,12 @@ public class Info extends LocalPage {
             box.addView(events,-1,-2);
         }
         if (code==LOCATION) {
+            button(box,"请求精确位置",v->{
+                if (DeviceData.precise(this)) read(LOCATION);
+                else requestPermissions(new String[]{Manifest.permission.ACCESS_COARSE_LOCATION,
+                    Manifest.permission.ACCESS_FINE_LOCATION},87);
+            });
+            button(box,"打开定位设置",v->launch(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS),-1));
             save[code-PHOTO]=button(box,"记下位置",v -> {
                 if (allowed(code)) draft("location",drafts[code-PHOTO]);
             });
@@ -271,6 +277,11 @@ public class Info extends LocalPage {
 
     @Override public void onRequestPermissionsResult(int code, String[] names, int[] grants) {
         super.onRequestPermissionsResult(code, names, grants);
+        if (code==87) {
+            if (allowed(LOCATION)) read(LOCATION);
+            else result[LOCATION-PHOTO].setText("未获得位置权限。");
+            return;
+        }
         if (code==85 || code==86) {
             if (grants.length==1 && grants[0]==PackageManager.PERMISSION_GRANTED && !Agenda.enabled(this))
                 calendarAlerts.post(()->calendarAlerts.performClick());
@@ -290,6 +301,7 @@ public class Info extends LocalPage {
                 result[i - PHOTO].setText("尚未查询");
         }
         if (!allowed(CALENDAR)) events.removeAllViews();
+        if (allowed(LOCATION)) status[LOCATION-CONTACTS].setText(DeviceData.precise(this)?"已允许精确位置":"仅允许大致位置");
         if (!allowed(LOCATION)) save[LOCATION-PHOTO].setVisibility(View.GONE);
         boolean mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
         NotificationManager nm = getSystemService(NotificationManager.class);
@@ -309,7 +321,7 @@ public class Info extends LocalPage {
             boolean valid=false;
             try { text = query.call(); valid=text!=null; }
             catch (SecurityException e) { text = "无权读取，检查系统授权"; }
-            catch (Exception e) { text = "读取失败，数据源可能不可用"; }
+            catch (Exception e) { text = code==LOCATION ? "未获得新位置，请检查定位开关或稍后重试。" : "读取失败，数据源可能不可用"; }
             String message = stamp(text==null?"没有可用的缓存位置":text);
             String data=valid?text:null;
             runOnUiThread(() -> {
@@ -352,12 +364,9 @@ public class Info extends LocalPage {
                 return list.isEmpty()?"未来 24 小时没有可见日程":"点击一项核对并保存";
             }
             if (code == LOCATION) {
-                LocationManager service = getSystemService(LocationManager.class);
-                if (!service.isProviderEnabled(LocationManager.NETWORK_PROVIDER))
-                    return null;
-                Location loc = service.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
-                return loc == null ? null : String.format(Locale.ROOT,
-                    "约 %.2f, %.2f  ·  记录于 %s", loc.getLatitude(), loc.getLongitude(), date(loc.getTime()));
+                PhoneData.Result value=PhoneData.query(this,"location","",()->generation==token);
+                if (!"ok".equals(value.status)) throw new java.io.IOException(value.message);
+                return value.render();
             }
             long now = System.currentTimeMillis();
             try (Cursor rows = code == CONTACTS ?

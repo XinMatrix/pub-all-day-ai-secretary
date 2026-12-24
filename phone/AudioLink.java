@@ -1,6 +1,8 @@
 package top.xinmatrix.secretarylab;
 
 import java.io.*;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.*;
@@ -17,6 +19,24 @@ final class AudioLink implements SpeechGate.Output, AutoCloseable {
     private DataOutputStream out;
     private BufferedReader input;
     private boolean recording;
+    private volatile Network route;
+    private volatile boolean changed;
+    private final ConnectivityManager.NetworkCallback watcher=new ConnectivityManager.NetworkCallback(){
+        @Override public void onAvailable(Network network) {
+            Network previous=route;
+            route=network;
+            if (!closed && !network.equals(previous)) {
+                changed=true;
+                if (previous!=null && connected) disconnect();
+            }
+        }
+        @Override public void onLost(Network network) {
+            if (!closed && network.equals(route)) {
+                route=null;
+                if (connected) disconnect();
+            }
+        }
+    };
     private OfflineAudio offline;
     private static final class Piece {
         byte[] pcm;
@@ -53,6 +73,11 @@ final class AudioLink implements SpeechGate.Output, AutoCloseable {
 
     void start() {
         connected=true;
+        try {
+            ConnectivityManager manager=mic.getSystemService(ConnectivityManager.class);
+            route=manager.getActiveNetwork();
+            manager.registerDefaultNetworkCallback(watcher);
+        } catch (RuntimeException ignored) { /* Timed retries remain available. */ }
         new Thread(this::pump,"voice-transport").start();
     }
 
@@ -61,7 +86,7 @@ final class AudioLink implements SpeechGate.Output, AutoCloseable {
         try {
             while (!closed) {
                 try (VoiceCodec codec=new VoiceCodec()) {
-                    if (!connected) open(false);
+                    if (!connected) {changed=false;open(false);}
                     if (closed) break;
                     connected=true;
                     if (offline!=null) { offline.finish(); offline.upload(); }
@@ -110,7 +135,7 @@ final class AudioLink implements SpeechGate.Output, AutoCloseable {
                 mic.offline();
                 long end=android.os.SystemClock.elapsedRealtime()+backoff*1000L;
                 backoff=Math.min(15,backoff*2);
-                while (!closed && android.os.SystemClock.elapsedRealtime()<end) {
+                while (!closed && !changed && android.os.SystemClock.elapsedRealtime()<end) {
                     Piece item=queue.poll(200,TimeUnit.MILLISECONDS);
                     if (item!=null && item.pcm!=null && offline!=null) offline.append(item.pcm);
                 }
@@ -157,6 +182,8 @@ final class AudioLink implements SpeechGate.Output, AutoCloseable {
 
     public void close() {
         closed=true;
+        try {mic.getSystemService(ConnectivityManager.class).unregisterNetworkCallback(watcher);}
+        catch (RuntimeException ignored) {}
         disconnect();
     }
 }

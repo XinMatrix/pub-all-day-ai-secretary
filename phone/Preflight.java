@@ -42,7 +42,7 @@ final class Preflight {
     }
 
     private static boolean networkLocation(Context c) {
-        try { return c.getSystemService(LocationManager.class).isProviderEnabled(LocationManager.NETWORK_PROVIDER); }
+        try { return DeviceData.available(c); }
         catch (RuntimeException ignored) { return false; }
     }
 
@@ -99,7 +99,7 @@ final class Preflight {
         r[7] = granted(c,Manifest.permission.READ_CALENDAR) ? "已授权 · 可按需查看" : "待授权 · 未读取日程";
         r[8] = (granted(c,Manifest.permission.ACCESS_COARSE_LOCATION) ?
             networkLocation(c)
-            ? "粗略位置已授权" : "网络定位不可用" : "位置待授权") +
+            ? (DeviceData.precise(c)?"精确位置已授权":"大致位置已授权") : "定位不可用" : "位置待授权") +
             (c.getSystemService(AlarmManager.class) != null ? " · 闹钟服务可用" : " · 闹钟服务异常");
         r[9] = installed(c,Notes.class) ? "可手动录入 · 不读取其他应用笔记" : "入口异常";
         r[10] = pc == null ? "待连接 · 无自动发送" : pc.optBoolean("memory") ?

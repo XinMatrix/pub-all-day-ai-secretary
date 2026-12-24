@@ -17,8 +17,13 @@ import org.json.*;
 /** Read-only, handset-side queries. Neither rows nor permission grants go back to the model. */
 final class PhoneData {
     static final int LIMIT=5, FILE_LIMIT=64;
-    static final Set<String> TYPES=Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
-        "contacts","calendar","photos","videos","files","notifications","alarm")));
+    static final Set<String> TYPES;
+    static {
+        Set<String> kinds=new HashSet<>(Arrays.asList(
+        "contacts","calendar","photos","videos","files","notifications","alarm"));
+        Collections.addAll(kinds,DeviceData.KINDS);
+        TYPES=Collections.unmodifiableSet(kinds);
+    }
     static final ExecutorService READERS=Executors.newFixedThreadPool(2);
 
     static String clean(String s,int limit) {
@@ -54,6 +59,7 @@ final class PhoneData {
 
     static boolean allowed(Context c,String kind) {
         switch(kind) {
+            case "location": return Preflight.granted(c,Manifest.permission.ACCESS_COARSE_LOCATION);
             case "contacts": return Preflight.granted(c,Manifest.permission.READ_CONTACTS);
             case "calendar": return Preflight.granted(c,Manifest.permission.READ_CALENDAR);
             case "notifications": return Inbox.authorized(c);
@@ -66,6 +72,9 @@ final class PhoneData {
     static boolean matches(String s,String q) {return Recall.key(s).contains(Recall.key(q));}
 
     static Result query(Context c,String kind,String q) {
+        return query(c,kind,q,()->true);
+    }
+    static Result query(Context c,String kind,String q,java.util.function.BooleanSupplier live) {
         Result r=new Result(kind);
         try {
             if (!Assistant.unlocked(c)) return r.fail("locked","请解锁手机。");
@@ -81,7 +90,8 @@ final class PhoneData {
                     if (a==null) return r.fail("empty","系统没有提供下一次闹钟。");
                     r.add("下一次闹钟  "+date(a.getTriggerTime()),new JSONObject().put("at",a.getTriggerTime()));
                     break;
-                default: files(c,r,q);
+                case "files": case "photos": case "videos": files(c,r,q);break;
+                default: DeviceData.read(c,r,live);
             }
             if (!allowed(c,kind) || !Assistant.unlocked(c)) throw new SecurityException();
             return r;
@@ -180,7 +190,8 @@ final class PhoneData {
         long deadline=SystemClock.elapsedRealtime()+20000;
         READERS.execute(()->{
             if (!live.getAsBoolean() || turn!=Assistant.screen || !Assistant.visible) return;
-            Result result=query(c,kind,task.optString("query"));
+            Result result=query(c,kind,task.optString("query"),
+                ()->live.getAsBoolean() && Assistant.visible && turn==Assistant.screen);
             Assistant.UI.post(()->{
                 if (!live.getAsBoolean() || turn!=Assistant.screen || !Assistant.visible || !Assistant.unlocked(c)) return;
                 boolean valid=SystemClock.elapsedRealtime()<deadline && (!"ok".equals(result.status) || allowed(c,kind));

@@ -26,6 +26,15 @@ def plan(obj, passive=False, prompt="一条合成文本"):
 
 
 class PersonalTest(unittest.TestCase):
+    def test_handset_state_queries(self):
+        for kind in ("location", "battery", "network", "phone_storage", "device", "audio"):
+            obj=dict(action="phone", kind=kind, query="")
+            self.assertEqual(plan(obj), obj)
+            with self.assertRaises(ValueError):
+                plan(obj, True)
+            with self.assertRaises(ValueError):
+                plan(dict(obj, background=True))
+
     def test_local_phone_queries(self):
         for kind in ("contacts", "calendar", "notifications", "photos", "videos", "files", "alarm"):
             obj = dict(action="phone", kind=kind, query="sample")
