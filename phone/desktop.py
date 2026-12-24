@@ -19,6 +19,7 @@ import aiohttp
 from cryptography.exceptions import InvalidTag
 
 import skills80
+from personal import Library, describe, seed
 from bridge import token_counts
 from desktop_media import exercise, map_link
 from desktop_vault import LocalBucket, export_originals, restore
@@ -100,6 +101,7 @@ class Desktop:
         self.window = window
         self.root = root
         self.notes = MemoryStore(root / "notes")
+        self.library = Library(root)
         self.desk = skills80.Desk(root, self.notes)
         self.meter = Meter(root)
         self.recovered = self.synced = None
@@ -108,7 +110,7 @@ class Desktop:
         self.sandbox = tempfile.TemporaryDirectory(dir=root)
         self.buttons = []
         self.mode = "查找"
-        window.title("个人秘书   ·   0.18.2")
+        window.title("个人秘书   ·   0.19")
         window.geometry("920x680")
         window.minsize(800, 620)
         window.configure(bg=BG)
@@ -117,7 +119,8 @@ class Desktop:
         self.label(header, "80    /    个人秘书", INK, 15).pack(side="left")
         from obs_panel import open_transfer
         self.button(header, "从手机接收   /   OBS", lambda: open_transfer(self), True)
-        self.label(header, "DEMO   /   0.18.2", SUB, 10).pack(side="right")
+        self.button(header, "导入资料", self.import_data)
+        self.label(header, "DEMO   /   0.19", SUB, 10).pack(side="right")
         actions = self.row(2)
         for name, command in [("一键演示", self.demo), ("备份样本", self.backup),
                               ("恢复副本", self.restore), ("导出原件", self.export),
@@ -309,6 +312,15 @@ class Desktop:
             except Exception:
                 self.show("连接失败", "请核对目录和 Windows 账户。")
 
+    def import_data(self):
+        path = filedialog.askopenfilename(title="选择授权整理的 JSON 资料",
+                                          filetypes=[("个人资料", "*.json")])
+        if not path or not messagebox.askyesno("替换资料", "用选定文件替换当前人物、项目和记录？本机笔记及手机原件保持不变。"):
+            return
+        def done(counts):
+            self.show("导入完成", "已加密保存 %d 位联系人、%d 个项目、%d 条记录。" % counts)
+        self.start("正在校验", lambda: self.library.import_file(path), done)
+
     def stores(self):
         return [db for db in (self.notes, self.synced, self.recovered) if db is not None]
 
@@ -357,8 +369,8 @@ class Desktop:
                 return self.show("AI", task.reply or "本轮已结束。")
             kind = task["action"]
             if kind == "recall":
-                found = lookup(self.stores(), task["terms"])
-                self.show("本机查找", "\n\n".join(item["text"] for item in found) or "没有找到相关记录。")
+                found = self.library.search(task["terms"], self.stores())
+                self.show("本机查找", "\n\n".join(map(describe, found)) or "没有找到相关记录。")
             elif kind == "remember":
                 if self.mode == "记下" or messagebox.askyesno("保存笔记？", task["text"]):
                     remember(self.notes, task["text"])
@@ -392,8 +404,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("work", type=Path, help="Private directory outside Git")
     parser.add_argument("--check", action="store_true", help="Run synthetic demo without a window")
+    parser.add_argument("--example", action="store_true", help="Use a separate synthetic profile")
     args = parser.parse_args()
     root = args.work.resolve()
+    if args.example:
+        root = root / "example"
+        seed(root)
     if args.check:
         missing = preflight(MemoryStore(root / "notes"))
         if missing:
