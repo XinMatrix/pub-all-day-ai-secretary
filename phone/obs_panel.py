@@ -1,5 +1,6 @@
 """One foreground transfer with an explicit stop button. No persisted credentials."""
 import io
+import os
 import queue
 import threading
 import time
@@ -71,7 +72,10 @@ def open_transfer(app):
                          relief="flat", bg="#262d34", fg=FG, font=("Consolas", 11))
         field.grid(row=i, column=1, ipady=6)
         inputs.append(field)
-    inputs[0].focus_set()
+    # Non-secret defaults are scoped to the launcher. Credentials stay blank.
+    for field, key in zip(inputs[:2], ("SECRETARY_OBS_BUCKET", "SECRETARY_OBS_ENDPOINT")):
+        field.insert(0, os.environ.get(key, "").strip())
+    next(field for field in inputs if not field.get()).focus_set()
     info = tk.Label(top, text="新建时设置至少 10 位恢复密码。凭据仅在本次使用。\n"
                     "开始后会访问付费私有桶，并写入加密授权或识别结果。", **ui)
     info.pack(pady=8)
