@@ -18,6 +18,7 @@ from pathlib import Path
 
 import aiohttp
 import skills80
+import transcript_polish as polish
 import cloud_link
 import app_update
 from voice_codec import QuietDecoder
@@ -143,12 +144,19 @@ async def deepseek(client, key, pcm, emit, prior=None, usage=None, prepare=None,
             if local.action == "reply":
                 await emit("回答 · " + local.reply, local.reply)
             return local
-    if assistant is not None and not continuing:
+    # Context-based word substitutions never select actions or change the archive.
+    corrected = False
+    if messages and prepare:
+        fixed = polish.in_context(messages)
+        corrected = fixed != prompt
+        if corrected:
+            messages[-1] = dict(role="user", content=fixed)
+    if assistant is not None and not continuing and not corrected:
         return await assistant(client, messages, text)
     if not messages:
         return
     # Re-evaluate fragments as conversation only. Do not replay pending tool actions.
-    instructions = SYSTEM
+    instructions = SYSTEM + (polish.VOICE_EDIT if prepare else "")
     if continuing:
         instructions += ("\n最后两条用户消息分别是未完成的前半句和新转写。连起来理解，"
                          "若后一句明确改口或另问，按新问题回答。仍没说完就用 wait。"
@@ -602,14 +610,19 @@ class Lab:
                     ts = time.monotonic()
                     phase = "语音转写"
                     prompted = False
+                    calls = 0
+                    caption = prefix = ""
+                    corrected = False
 
                     def measured(kind, value):
-                        nonlocal phase
+                        nonlocal phase, calls
+                        if kind == "flash":
+                            calls += 1
                         self.usage(kind, value)
                         phase = "转写解析" if kind == "asr" else "回答格式校验"
 
                     def prepare(text):
-                        nonlocal phase, prompted
+                        nonlocal phase, prompted, caption, prefix, corrected
                         if turn != generation:
                             return []
                         old_epoch = chat.epoch
@@ -621,6 +634,12 @@ class Lab:
                             ticket = chat.ticket(at)
                         messages = chat.plan(text, ticket, at, confirmed)
                         prompted = bool(messages)
+                        if prompted:
+                            prompt = messages[-1]["content"]
+                            fixed = polish.in_context(messages)
+                            corrected = fixed != prompt
+                            prefix = text[:-len(prompt)] if text.endswith(prompt) else ""
+                            caption = polish.light(prefix + fixed)
                         if chat.epoch != old_epoch and chat.active:
                             announce(clip_id, "转写", round(1000*(at-closed)))
                         phase = "对话请求"
@@ -661,7 +680,9 @@ class Lab:
                     async def deliver(text, answer=None):
                         if captions and text.startswith("转写 · "):
                             # Even when a later wake/cut invalidates a command, keep the speech record.
-                            await send({"text": "转写完成", "spoken": text[5:], "clip_id": clip_id})
+                            display = caption or polish.light(polish.food(text[5:]))
+                            await send({"text": "转写完成", "spoken": text[5:], "clip_id": clip_id,
+                                        "display": display})
                             self.metrics.update(voice_status="已转写", voice_error="")
                         elif turn == generation:
                             if chat and text.startswith("转写 · "):
@@ -690,14 +711,25 @@ class Lab:
                             result = await deepseek(client, self.key, clip, deliver, usage=measured,
                                                     prepare=prepare, **options)
                             if result and turn == generation:
+                                if (corrected or polish.restatement(result.prompt)) and result.action in ("wait","ignore"):
+                                    result = Decision("wait", "", result.prompt, failed=True)
                                 chat.apply(result, time.monotonic())
+                                if captions and result.display and caption:
+                                    final = polish.light(prefix + result.display)
+                                    if final != caption:
+                                        await send({"text":"转写已整理", "revise":final, "clip_id":clip_id})
+                                outcome = "未获得有效回答" if result.failed else {
+                                    "reply":"回答", "wait":"等待补充", "ignore":"忽略", "pause":"暂停", "end":"结束"
+                                }.get(result.action, "其他")
+                                self.note(f"片段 {clip_id} · {outcome} · 问答请求 {calls} 次")
                                 if result.action == "end":
                                     generation += 1
                                     self.note("语义判断 · 结束对话")
                                     self.metrics.update(chat.status(time.monotonic(), False))
                                     await send({"text": "已结束对话，仍在收音", "left_chat": True})
                                 elif result.action == "wait":
-                                    self.metrics.update(voice_status="等待补充", voice_error="")
+                                    self.metrics.update(voice_status="等待补充",
+                                                        voice_error="未获得有效回答" if result.failed else "")
                                 elif result.action == "pause":
                                     self.note("语义判断 · 暂停播报")
                                     await emit("已暂停播报，可以继续说")
@@ -841,6 +873,10 @@ class Lab:
                     busy = processing or not queue.empty() or bool(detector.frames)
                     if chat.tick(now, playing and not cut, busy):
                         self.note("对话超时 · 等待唤醒")
+                    hint = chat.clarification(now, busy or playing or cut or detector.loud or leave)
+                    if hint:
+                        await emit("补充提示", hint)
+                        self.metrics.update(voice_status="等待补充", voice_error="")
                     self.metrics.update(chat.status(now, busy))
                 if seq == 1 or (sparse and decoder.silent and not decoder.remaining) or (self.metrics["frames"] % 5 == 0 and not (sparse and decoder.silent)):
                     await send(self.metrics)

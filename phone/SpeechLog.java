@@ -42,6 +42,10 @@ final class SpeechLog {
     }
 
     static void append(Context context,boolean answer,String text,boolean keep) {
+        append(context,answer,text,keep,null);
+    }
+
+    static void append(Context context,boolean answer,String text,boolean keep,String key) {
         if(text.trim().isEmpty()) return;
         Context c=context.getApplicationContext();
         if(!keep && (!Assistant.visible || !Assistant.unlocked(c))) return;
@@ -52,10 +56,32 @@ final class SpeechLog {
                 NoteStore store=keep?new NoteStore(c,true):null;
                 JSONArray rows=keep?store.load():transientRows;
                 while(rows.length()>=LIMIT) rows.remove(0);
-                rows.put(new JSONObject().put("answer",answer).put("text",text));
+                rows.put(new JSONObject().put("answer",answer).put("text",text).put("caption",key));
                 if(keep) store.save(rows);
                 warned=false;
                 revision++;
+            } catch(Exception e) {failed(c);}
+        });
+    }
+
+    // A late edit cannot resurrect cleared text or change a different connection's clip.
+    static void revise(Context context,String key,String text,boolean keep) {
+        if(text.trim().isEmpty() || text.length()>1400) return;
+        Context c=context.getApplicationContext();
+        NoteStore.IO.execute(()->{
+            try {
+                if(!keep && (!Assistant.visible || !Assistant.unlocked(c))) return;
+                NoteStore store=keep?new NoteStore(c,true):null;
+                JSONArray rows=keep?store.load():transientRows;
+                for(int i=rows.length()-1;i>=0;i--) {
+                    JSONObject row=rows.getJSONObject(i);
+                    if(row.optBoolean("endOfRound")) return;
+                    if(row.optBoolean("answer") || !key.equals(row.optString("caption"))) continue;
+                    row.put("text",text);
+                    if(keep) store.save(rows);
+                    revision++;
+                    return;
+                }
             } catch(Exception e) {failed(c);}
         });
     }

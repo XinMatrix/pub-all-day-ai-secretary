@@ -358,6 +358,7 @@ public class Mic extends Service {
     }
 
     private void receive(BufferedReader in,Socket current,int token) {
+        String session=UUID.randomUUID().toString()+":";
         try{
             while(!finished){
                 String line=in.readLine();
@@ -399,9 +400,15 @@ public class Mic extends Service {
                             if(!finished && token==generation && engine!=null) engine.stop();
                         });
                     }
-                    if(event.has("spoken")) {
-                        if(event.optInt("clip_id",lastWake)>=lastWake)
-                            SpeechLog.append(this,false,event.getString("spoken"),recordMode);
+                    if(event.has("spoken") || event.has("revise")) {
+                        int clip=event.optInt("clip_id",-1);
+                        if(clip>=0 && clip<lastWake) continue;
+                        if(event.has("spoken")) {
+                            String caption=event.optString("display",event.getString("spoken"));
+                            SpeechLog.append(this,false,caption,recordMode,clip>0?session+clip:null);
+                        } else if(clip>0) {
+                            SpeechLog.revise(this,session+clip,event.getString("revise"),recordMode);
+                        }
                         continue;
                     }
                     String msg=event.getString("text");

@@ -53,6 +53,8 @@ class Decision:
     action: str
     reply: str
     prompt: str
+    display: str = ''
+    failed: bool = False
 
     @classmethod
     def parse(cls, choice, prompt):
@@ -100,12 +102,14 @@ class Conversation:
     def __init__(self):
         self.history = deque(maxlen=self.HISTORY)
         self.unfinished = ''
+        self.clarify_at = 0
         self.epoch = 0
         self.until = self.play_limit = 0.0
         self.active = False
         self.rounds = 0
 
     def close(self):
+        self.clarify_at = 0
         self.epoch += 1
         self.history.clear()
         self.unfinished = ''
@@ -163,10 +167,14 @@ class Conversation:
     def apply(self, decision, now):
         if not self.active:
             return
+        self.clarify_at = 0
         previous = self.unfinished
         self.unfinished = ""
         if decision.action == "wait":
-            self.unfinished = (previous + decision.prompt)[-1200:]
+            repeated = previous and previous.rstrip("，。！？ ") == decision.prompt.rstrip("，。！？ ")
+            self.unfinished = decision.prompt if repeated else (previous + decision.prompt)[-1200:]
+            if decision.failed or repeated:
+                self.clarify_at = now + 2.5
             self.until = now + self.WINDOW
             self.play_limit = 0
         elif decision.action == "end":
@@ -175,7 +183,22 @@ class Conversation:
             self.until = now + self.WINDOW
             self.play_limit = 0
         elif decision.action == "reply":
-            self.remember(((previous + decision.prompt)[-1200:], decision.reply), now)
+            prompt = decision.display or decision.prompt
+            if previous.rstrip("，。！？ ") == prompt.rstrip("，。！？ "):
+                previous = ""
+            self.remember(((previous + prompt)[-1200:], decision.reply), now)
+
+    def clarification(self, now, busy=False):
+        if not self.clarify_at:
+            return ""
+        if busy or not self.active or now >= self.until:
+            self.clarify_at = 0
+            return ""
+        if now < self.clarify_at:
+            return ""
+        self.clarify_at = 0
+        self.until = now + self.WINDOW
+        return "刚才那句没答上，你可以接着说。"
 
     def remember(self, turn, now):
         if self.active:

@@ -1,5 +1,7 @@
 """Narrow semantic protocol. A model can suggest a draft, never authorize a write."""
 import argparse
+import re
+import transcript_polish as polish
 import asyncio
 import datetime as dt
 import importlib.util
@@ -182,6 +184,7 @@ async def reason(client, key, messages, passive, usage, counts, personal=False, 
     if personal and not passive:
         instructions += PERSONAL
     if voice and not passive:
+        instructions += polish.VOICE_EDIT
         instructions += '\n口语直接回答，简单问题一句话，不要括号复述。时间只用一种说法。明显没说完时返回 {"action":"wait","reply":""}，不要催促。'
     payload = {"model": "deepseek-flash", "thinking": {"type": "disabled"},
                "max_tokens": 1024, "response_format": {"type": "json_object"},
@@ -189,6 +192,29 @@ async def reason(client, key, messages, passive, usage, counts, personal=False, 
     return await completion(client, key, payload, usage, counts,
                             lambda choice: parse(choice, messages[-1]["content"], passive, now, personal),
                             passive=passive, voice=voice)
+
+
+def voice_reply(choice, prompt):
+    """Extra formatting is tolerated only for speech, never for tools or control commands."""
+    if not isinstance(choice, dict) or choice.get("finish_reason") != "stop":
+        return None
+    message = choice.get("message")
+    raw = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(raw, str):
+        return None
+    fence = re.fullmatch(r"\s*\x60{3}(?:json)?\s*(.*?)\s*\x60{3}\s*", raw, flags=re.S|re.I)
+    if not fence and '"display"' not in raw:
+        return None
+    obj = json.loads(fence[1] if fence else raw, object_pairs_hook=unique)
+    if not isinstance(obj, dict) or obj.get("action") != "reply" or set(obj) - {"action","reply","display"}:
+        return None
+    candidate = obj.pop("display", None)
+    plain = {"finish_reason":"stop", "message":{"content":json.dumps(obj)}}
+    decision = Decision.parse(plain, prompt)
+    edited = polish.light(candidate) if isinstance(candidate,str) and len(candidate)<=660 else ""
+    if polish.accept(polish.light(prompt), edited):
+        return Decision("reply", decision.reply, prompt, display=edited)
+    return decision
 
 
 async def completion(client, key, payload, usage, counts, validate, passive=False, voice=False):
@@ -202,21 +228,25 @@ async def completion(client, key, payload, usage, counts, validate, passive=Fals
             usage("flash", counts(data.get("usage") if isinstance(data, dict) else None))
         try:
             choice = data["choices"][0]
-            result = Decision.parse(choice, prompt) if attempt else validate(choice)
+            result = voice_reply(choice, prompt) if voice and not passive else None
+            if result is None:
+                result = Decision.parse(choice, prompt) if attempt else validate(choice)
             if voice and isinstance(result, Decision) and result.reply.rstrip("。！! ") in (
                     "我没能回答这句话，请换个说法", "我没能回答这句话，请再说一次"):
-                return Decision("wait", "", prompt)
+                return Decision("wait", "", prompt, failed=True)
             return result
         except (ValueError, TypeError, KeyError, IndexError, RecursionError, OverflowError):
             if passive:
                 return Decision("ignore", "", prompt)
             if attempt:
                 if voice:
-                    return Decision("wait", "", prompt)
+                    return Decision("wait", "", prompt, failed=True)
                 return Decision("reply", "我没能回答这句话，请换个说法。", prompt)
             # Never quote the malformed response or attempt to repair a side effect.
             system = SYSTEM + "\n当前时间 " + dt.datetime.now().astimezone().isoformat(timespec="seconds")
             system += "\n仅提供简短口头回答。涉及设备、记忆或操作时请用户重新确认需求，不要推测或声称完成。"
+            if voice:
+                system += polish.VOICE_EDIT + "\n必须只返回一个合法 JSON 对象。"
             payload = dict(payload, temperature=0, max_tokens=512,
                            messages=[{"role": "system", "content": system}, *payload["messages"][1:]])
 
