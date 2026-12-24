@@ -127,6 +127,23 @@ class AutoConnect(unittest.IsolatedAsyncioTestCase):
         (self.root / "Secretary.apk").write_bytes(b"X" + apk[1:])
         self.assertIsNone(app_update.release(self.root))
 
+    async def test_relay_serves_updates_to_existing_phone_after_lan_closes(self):
+        await self.request(self.first)
+        self.server.close()
+        await self.server.wait_closed()
+        self.lab.relay_address = "relay.invalid:45000"
+        self.server = await asyncio.start_server(self.lab.accept_relay, "127.0.0.1", 0, ssl=self.lab.context())
+        apk = b"relay update" * 12000
+        entry = dict(package="test.app", name="2.0", code=7, size=len(apk),
+                     sha256=hashlib.sha256(apk).hexdigest())
+        (self.root / "Secretary.apk").write_bytes(apk)
+        (self.root / "Secretary.update.json").write_text(json.dumps(entry))
+        self.lab.release = app_update.release(self.root)
+        self.assertEqual(json.loads(await self.request(self.first, b"status/1"))["update"], entry)
+        self.assertEqual(await self.request(self.other, b"update/1"), b"FAIL\n")
+        self.assertEqual(await self.request(self.first, b"update/1", payload=entry["sha256"]), apk)
+        self.assertFalse(self.lab.updating)
+
     async def test_combined_code_has_no_secret_in_http_target(self):
         from urllib.parse import urlsplit
         import segno

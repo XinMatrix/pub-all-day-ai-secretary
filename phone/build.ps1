@@ -9,6 +9,13 @@ function Invoke-BuildTool($Program, [string[]]$Options) {
   & $Program @Options
   if ($LASTEXITCODE -ne 0) { throw "Build failed: $Program" }
 }
+# Optional private route. Keep the endpoint outside the public source tree.
+$relayFile=Join-Path $Work 'assets\default-relay'
+if (Test-Path -LiteralPath $relayFile) {
+  $endpoint=[IO.File]::ReadAllText($relayFile,[Text.Encoding]::ASCII).Trim()
+  if ($endpoint -cnotmatch '^([A-Za-z0-9-]+[.])*[A-Za-z0-9-]+:([1-9][0-9]{0,4})$' -or
+      $endpoint.Length -gt 259 -or [int]$Matches[2] -gt 65535) {throw 'Invalid default-relay, expected host:port without a URL or credentials'}
+}
 $build=Join-Path $Work ('build-'+[Guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Path "$build\classes","$build\dex" | Out-Null
 $env:TEMP=$build
@@ -24,7 +31,7 @@ if (!(Test-Path $ks)) {
   Invoke-BuildTool 'keytool' @('-genkeypair','-keystore',$ks,'-storepass:file',$passfile,'-alias','lab','-keyalg','RSA','-keysize','3072','-validity','3650','-dname','CN=Secretary Local Test','-storetype','PKCS12')
 }
 Invoke-BuildTool "$bt\aapt2.exe" @('link','-o',"$build\base.apk",'-I',$platform,'--manifest',"$src\AndroidManifest.xml",'-A',"$Work\assets")
-Invoke-BuildTool 'javac' @('-encoding','UTF-8','-classpath',"$VoiceDir\qr.jar",'-source','8','-target','8','-bootclasspath',"$bt\core-lambda-stubs.jar;$platform",'-d',"$build\classes","$src\Main.java","$src\Updater.java","$src\UpdateFile.java","$src\Today.java","$src\LinkCamera.java","$src\Mic.java","$src\VoiceCodec.java","$src\LocalVoice.java","$src\AudioLink.java","$src\OfflineAudio.java","$src\SpeechGate.java","$src\WakeTone.java","$src\BargeGate.java","$src\LocalPage.java","$src\Info.java","$src\ObsUpload.java","$src\ObsTransfer.java","$src\PhoneData.java","$src\PhoneActions.java","$src\DeviceData.java","$src\Notes.java","$src\NoteStore.java","$src\Peer.java","$src\Sync.java","$src\VoiceLight.java","$src\WakeEdge.java","$src\SpeechLog.java","$src\Preflight.java","$src\Reminder.java","$src\Memories.java","$src\Schedule.java","$src\Agenda.java","$src\Assistant.java","$src\Tasks.java","$src\Recall.java","$src\Inbox.java")
+Invoke-BuildTool 'javac' @('-encoding','UTF-8','-classpath',"$VoiceDir\qr.jar",'-source','8','-target','8','-bootclasspath',"$bt\core-lambda-stubs.jar;$platform",'-d',"$build\classes","$src\Main.java","$src\Updater.java","$src\UpdateFile.java","$src\Today.java","$src\LinkCamera.java","$src\Mic.java","$src\VoiceCodec.java","$src\LocalVoice.java","$src\AudioLink.java","$src\OfflineAudio.java","$src\SpeechGate.java","$src\WakeTone.java","$src\BargeGate.java","$src\LocalPage.java","$src\Info.java","$src\ObsUpload.java","$src\ObsTransfer.java","$src\PhoneData.java","$src\PhoneActions.java","$src\DeviceData.java","$src\Notes.java","$src\NoteStore.java","$src\Peer.java","$src\RelayRoute.java","$src\Sync.java","$src\VoiceLight.java","$src\WakeEdge.java","$src\SpeechLog.java","$src\Preflight.java","$src\Reminder.java","$src\Memories.java","$src\Schedule.java","$src\Agenda.java","$src\Assistant.java","$src\Tasks.java","$src\Recall.java","$src\Inbox.java")
 Invoke-BuildTool 'jar' @('cf',"$build\classes.jar",'-C',"$build\classes",'.')
 Invoke-BuildTool 'java' @('-cp',"$bt\lib\d8.jar",'com.android.tools.r8.D8','--min-api','26','--lib',$platform,'--output',"$build\dex","$build\classes.jar","$VoiceDir\qr.jar")
 # Package only the pinned runtime libraries and their redistribution notice.

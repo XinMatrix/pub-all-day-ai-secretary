@@ -137,7 +137,7 @@ public final class Updater extends LocalPage {
         }
         status.setText("发现新版本 "+offer.optString("name")+
             String.format(Locale.ROOT,"  ·  %.1f MB",offer.optLong("size")/1e6)+
-            "\n使用当前网络下载，建议连接 Wi-Fi。首次更新请允许本应用安装更新。");
+            "\n使用当前网络下载，可能消耗移动流量。首次更新请允许本应用安装更新。");
         action.setText("下载并更新");
         action.setVisibility(View.VISIBLE);
         action.setOnClickListener(v->request(false));

@@ -60,6 +60,7 @@ build/
 *.der
 *.idsig
 local-password
+**/assets/default-relay
 download.txt
 qr.svg
 local.properties

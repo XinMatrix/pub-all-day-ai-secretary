@@ -43,7 +43,30 @@ final class Peer {
     }
 
     static SSLSocket connect(android.content.Context context, java.util.function.Consumer<Socket> track) throws Exception {
-        return dial(context,track,context.getSharedPreferences("network",0).getString("relay",""));
+        return dial(context,track,route(context));
+    }
+
+    private static String bundled(android.content.Context c) throws IOException {
+        try (InputStream in=c.getAssets().open("default-relay");
+             InputStreamReader r=new InputStreamReader(in,java.nio.charset.StandardCharsets.US_ASCII)) {
+            StringBuilder s=new StringBuilder();
+            int ch;
+            while((ch=r.read())!=-1) {
+                if(s.length()>=512) throw new IOException("Invalid route");
+                s.append((char)ch);
+            }
+            return s.toString().trim();
+        } catch(FileNotFoundException absent) {
+            return null; // Only builds without a relay asset may default to LAN.
+        }
+    }
+
+    static String route(android.content.Context c) throws IOException {
+        return RelayRoute.choose(bundled(c),c.getSharedPreferences("network",0).getString("relay",""));
+    }
+
+    static void restoreDefault(android.content.Context c) {
+        c.getSharedPreferences("network",0).edit().remove("relay").apply();
     }
 
     static boolean enroll(android.content.Context c,String invite) throws Exception {
@@ -65,7 +88,7 @@ final class Peer {
         if (args.length!=3 || !"secretary80".equals(args[0])
                 || !args[1].matches("home|[a-zA-Z0-9.-]{1,253}:[0-9]{1,5}") || !args[2].matches("join/1/[a-f0-9]{48}"))
             return false;
-        String relay="home".equals(args[1])?"":args[1];
+        String relay=RelayRoute.invitation(bundled(c),args[1]);
         try (SSLSocket socket=dial(c,unused->{},relay)) {
             BufferedReader in=new BufferedReader(new InputStreamReader(socket.getInputStream(),
                 java.nio.charset.StandardCharsets.UTF_8));
@@ -74,7 +97,7 @@ final class Peer {
         }
     }
 
-    private static SSLSocket dial(android.content.Context context,java.util.function.Consumer<Socket> track,
+    static SSLSocket dial(android.content.Context context,java.util.function.Consumer<Socket> track,
                                     String relay) throws Exception {
         String host;
         try(BufferedReader br=new BufferedReader(new InputStreamReader(context.getAssets().open("host")))){

@@ -38,7 +38,7 @@ summary{cursor:pointer;margin:22px 0}img{background:white;padding:12px;border-ra
 <a href="@URL@">下载安卓安装包</a>
 <details><summary>手机没有弹出安装确认？</summary>
 <small>手机连同一个私人 Wi-Fi，用系统相机扫描上方二维码，在浏览器打开安装包并确认更新。保留原应用，不要卸载或清除数据。若系统明确阻止安装，请查看它给出的原因。</small></details>
-<small>请连接同一个私人 Wi-Fi<br>安装包下载地址 1 小时内有效</small></div>
+<small>仅浏览器下载需要同一私人 Wi-Fi<br>安装包下载地址 1 小时内有效</small></div>
 <div id="legacy" hidden>手机配对码<code>@PIN@</code></div>
 <p id="phone"></p>
 <button id="invite" hidden>刷新二维码</button>
@@ -69,7 +69,7 @@ async function poll(){
    el('agent').textContent='提醒'+(s.agent.reminders?'正常':'自检中或异常')+' · 文件'+(s.agent.configured?names[s.agent.transfer]:'未配置')+' · 在手机上查看和处理';
    if(!s.lan) el('agent').textContent+=' · 等待家庭网络';
    el('install').hidden=!s.lan||!s.install;
-   el('how').textContent=!s.lan?'家庭网络暂不可用，首次安装请稍后再试。':s.install?'首次安装或从旧版升级，用系统相机扫。':'当前仅可在应用内扫码。首次安装请先恢复下载。';
+   el('how').textContent=!s.lan?'家庭网络暂不可用，首次安装请稍后再试。':s.install?'首次安装或旧版补装，用系统相机扫。':'当前仅可在应用内扫码。首次安装请先恢复下载。';
    if(!s.install) el('renew').textContent='恢复安装下载';
    el('renew').hidden=!s.lan||s.install;
    el('renew').onclick=async()=>{if((await fetch('/renew',{method:'POST',headers:{'X-Renew':'yes'}})).ok) location.reload();};
@@ -81,7 +81,7 @@ async function poll(){
    if(s.personal) el('invite').click();
    else {el('basic').src='/qr.svg';el('basic').hidden=false;}
  }
- el('phone').textContent=s.relay&&!s.linked?'请扫码连接手机。':!s.personal?'':s.linked?'已认出你的手机，下次会自动连接。':'打开手机上的秘书，首次连接会自动记住这台手机。';
+ el('phone').textContent=s.relay&&!s.linked?'请扫码连接手机。':!s.personal?'':s.linked?(s.relay?'已配对。0.26 中转版可用移动数据对话、同步和更新。':'已认出你的手机，下次会自动连接。'):'打开手机上的秘书，首次连接会自动记住这台手机。';
  el('forget').hidden=!s.linked||s.busy||s.updating;
  if(s.updating) el('phone').textContent='手机正在下载更新，请保持连接。';
  el('policy').textContent=(s.archive?'录音加密保存 · 本轮已存 '+(s.saved||0)+' 段':s.agent?'不保存录音 · 后台运行':'短测不保存录音 · 两小时后退出')+

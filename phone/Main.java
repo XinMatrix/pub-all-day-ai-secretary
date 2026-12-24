@@ -22,7 +22,7 @@ public class Main extends LocalPage {
     private LinearLayout actions;
     private boolean connected, checking, checked;
     private long nextCheck;
-    private String pendingMode, wake="马斯克", issue="", updateVersion="";
+    private String pendingMode, wake="马斯克", issue="", updateVersion="", route="";
     private org.json.JSONObject shown;
     private SharedPreferences choices;
 
@@ -115,7 +115,7 @@ public class Main extends LocalPage {
         status.setOnClickListener(v->{
             if(Mic.active) {options();return;}
             if(!updateVersion.isEmpty()) {open(Updater.class);return;}
-            new AlertDialog.Builder(this).setTitle("连接与更新")
+            new AlertDialog.Builder(this).setTitle(route.isEmpty()?"连接与更新":"连接与更新 · "+route)
                 .setItems(new String[]{"扫码连接与更新","检查更新","重新连接"},(d,i)->{
                     if(i==0) open(LinkCamera.class);
                     else if(i==1) open(Updater.class);
@@ -174,7 +174,7 @@ public class Main extends LocalPage {
     }
 
     private boolean options() {
-        String[] modes={"管理权限","扫码连接与更新","检查更新","今天与提醒","改回家庭网络",
+        String[] modes={"管理权限","扫码连接与更新","检查更新","今天与提醒","恢复默认连接",
             "这次也帮我记下日常对话","语音对话，不保存录音","只测声音","仅在电脑保存录音"};
         String[] active={"管理权限","今天与提醒","打断播报","结束这轮对话","清除手机对话记录"};
         boolean live=Mic.active;
@@ -193,8 +193,15 @@ public class Main extends LocalPage {
             if(i==2) {open(Updater.class);return;}
             if(i==3) {open(Today.class);return;}
             if(i==4) {
-                getSharedPreferences("network",0).edit().remove("relay").apply();
-                connected=false;check();return;
+                new AlertDialog.Builder(this).setTitle("恢复默认连接？")
+                    .setMessage("将使用安装包里的默认连接方式，清除扫码保存的中转地址。配对和记录会保留。")
+                    .setNegativeButton("取消",null).setPositiveButton("恢复",(x,w)->{
+                        Peer.restoreDefault(this);
+                        connected=checked=false;
+                        updateVersion=route=issue="";
+                        check();
+                    }).show();
+                return;
             }
             if(!ready()) return;
             String mode=new String[]{"assist-auto/1","cloud-barge-chat","local","record"}[i-5];
@@ -245,7 +252,14 @@ public class Main extends LocalPage {
     private void check() {
         if (checking) return;
         checking=true;
+        String selected=getSharedPreferences("network",0).getString("relay","");
         Preflight.run(this,!checked,r -> {
+            if(!selected.equals(getSharedPreferences("network",0).getString("relay",""))) {
+                checking=false;
+                check();
+                return;
+            }
+            route=r.route;
             checked=r.connected;
             checking=false;
             connected=r.connected;

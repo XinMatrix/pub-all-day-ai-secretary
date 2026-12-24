@@ -23,7 +23,7 @@ final class Preflight {
     static final class Result {
         final String[] lines = new String[NAMES.length];
         String summary;
-        String update="";
+        String update="", route="";
         boolean connected;
         String wake="马斯克";
     }
@@ -66,7 +66,15 @@ final class Preflight {
         String[] r = result.lines;
         JSONObject pc=null;
         String link="电脑未连接";
-        try (SSLSocket socket=Peer.connect(c,unused -> {})) {
+        String route;
+        try {
+            route=Peer.route(c);
+            result.route=route.isEmpty()?"局域网":"内网穿透";
+        } catch(IOException e) {
+            route=null;
+            link="连接配置异常，请恢复默认连接";
+        }
+        if(route!=null) try (SSLSocket socket=Peer.dial(c,unused -> {},route)) {
             BufferedReader reader=new BufferedReader(new InputStreamReader(socket.getInputStream(),StandardCharsets.UTF_8));
             String ack=Peer.authenticate(reader,socket.getOutputStream(),startup?"check/1":"status/1");
             if (ack!=null && ack.startsWith("{")) {
@@ -79,7 +87,9 @@ final class Preflight {
             } else link="WAIT".equals(ack)?"请稍后重试":"请在电脑上检查手机连接";
         } catch (SSLException | java.security.GeneralSecurityException e) {
             link="无法确认电脑身份";
-        } catch (Exception e) { /* Retry while visible. */ }
+        } catch (Exception e) {
+            if(!route.isEmpty()) link="中转暂时连不上，请检查网络和电脑后台";
+        }
         result.summary=link;
         if (!startup) return result;
         r[1] = link;
