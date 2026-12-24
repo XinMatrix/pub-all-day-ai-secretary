@@ -138,6 +138,41 @@ def select(rows, query, limit=3):
     return [r for _, _, r in sorted(hits, reverse=True)[:limit]]
 
 
+
+@dataclass
+class SourceTimes:
+    """Only the timestamps of one local answer, scoped to a signed audio connection."""
+    first: dt.datetime
+    last: dt.datetime
+    asked: dt.datetime
+
+    @classmethod
+    def from_rows(cls, date, rows, now):
+        def at(row):
+            return dt.datetime.combine(date, dt.time.fromisoformat(row.stamp))
+        return cls(at(rows[0]), at(rows[-1]), now)
+
+    @staticmethod
+    def followup(prompt, now, source):
+        q = re.sub(r"[，,。？！?!、\s]", "", prompt)
+        q = re.sub(r"^(?:那么|那(?!句)|请问|所以|请告诉我|你还记得){1,3}", "", q)
+        first = bool(re.search("最早|一开始|第一次|最开始|最初", q))
+        short = re.fullmatch(r"(?:最早|一开始|第一次|最开始|最初|最后一次|后来|最后)(?:呢|哪|呐|是什么时候|是几点)", q)
+        when = re.fullmatch(
+            r"(?:我|是|在|刚刚|刚才|之前|那句(?:话)?|这句(?:话)?|说的那句(?:话)?|最早|第一次|最开始|最初|最后一次|最后|一开始|具体|大概|到底|又){0,9}"
+            r"(?:什么时候|啥时候|几点(?:钟|几分)?|哪个时间|哪个时间点|什么时间(?:点)?)"
+            r"(?:才|钟|左右)?(?:说|讲|提到|提|改口|改)(?:的|过|了)?(?:这句(?:话)?|那句(?:话)?|这个|这件事)?(?:来着|的|啊|呀|呢|吗)?", q)
+        if not (short or when or source and re.fullmatch(r"(?:那句|这句|具体|刚才|原话|说这句话的时间)(?:是)?(?:什么时候|几点(?:几分)?)(?:呢|啊|呀)?",q)):
+            return None
+        if not source or not dt.timedelta() <= now-source.asked <= dt.timedelta(minutes=5):
+            return "没定位到那句话。你指的是哪件事？"
+        at = source.first if first else source.last
+        day = "" if at.date()==now.date() else f"{at.month}月{at.day}日"
+        period = "凌晨" if at.hour < 6 else "上午" if at.hour < 12 else "中午" if at.hour==12 else "下午" if at.hour < 18 else "晚上"
+        label = "最早" if first else "最后一次" if source.first != source.last else ""
+        return f"你{label}是{day}{period}{at.hour%12 or 12}:{at.minute:02d}说的。"
+
+
 class DayBook:
     def __init__(self, archive, phone):
         self.base = archive / "Daily"
@@ -257,7 +292,7 @@ class DayBook:
             return [dict(id=r.uid, text=describe(r), kind=r.kind, title=r.title)
                     for r in reversed(current(rows)[-15:]) if r.kind!="取消"]
 
-    def answer(self, prompt, now):
+    def answer(self, prompt, now, sources=None):
         q = re.sub(r"[，,。？！?!、\s]", "", prompt)
         q = re.sub(r"^(?:你还记得|告诉我|帮我回忆一下|我刚才说|我刚刚说|刚才说的)", "", q)
         date = now.date()
@@ -280,8 +315,8 @@ class DayBook:
                 with path.open("rb") as f:
                     f.readline()
                     return f.readline().decode("utf8").strip()[:180]
-        meal = re.fullmatch(r"(?:今天)?(?:我们|我)?" + SLOT +
-                            r"(?:我们|我)?(?:说好|定好|要|准备|打算|想|决定|是|到底){0,3}吃(?:点|的)?(?:什么|啥)(?:来着|啊|呀|呢|好)?", q)
+        meal = re.fullmatch(r"(?:我|我们)?(?:今天)?(?:我们|我)?" + SLOT +
+                            r"(?:我们|我)?(?:说好|定好|要|准备|打算|想|决定|是|到底){0,3}吃(?:了|点|的|的是|了点|的到底是)?(?:什么|啥)(?:来着|啊|呀|呢|好)?", q)
         recent = re.fullmatch(r"(?:我)?(?:刚刚|刚才|之前)?(?:我)?(?:都)?(?:说了?|讲了?)(?:什么|啥)(?:来着)?|了(?:什么|啥)", q)
         agenda = re.fullmatch(r"(?:我)?(?:今天|今日)?(?:我)?(?:都)?(?:有|还有)?(?:什么|哪些|啥)(安排|计划|待办|承诺|事要做)(?:来着|啊|呢)?", q)
         find = re.fullmatch(r"(?:今天)?(?:关于|查一下|查查|搜一下|回忆一下)(.{2,24}?)(?:的记录|的原话|说过什么|说了什么)", q)
@@ -297,6 +332,8 @@ class DayBook:
                     return "那天没查到这顿饭的安排。" if prefix else None
                 row = found[-1]
                 self.original(path, start, row)
+                if sources is not None:
+                    sources.append(SourceTimes.from_rows(date, found, now))
                 if row.kind == "取消":
                     return f"{slot}原来的安排取消了。"
                 if row.kind == "待定":
@@ -313,6 +350,8 @@ class DayBook:
                 selected = [r for r in current(rows) if r.kind!="取消" and
                             (agenda[1] in ("安排","计划") or r.kind=="待确认")]
                 if selected:
+                    if len(selected) == 1 and sources is not None:
+                        sources.append(SourceTimes.from_rows(date, selected, now))
                     return "听到的有" + "，".join(describe(r) for r in selected[-5:]) + "。"
                 return
             if time_query:
@@ -343,6 +382,8 @@ class DayBook:
             source = self.original(path, start, match)
             if re.search(SKIP,source):
                 return "请解锁后在日记里查看这条记录。"
+            if sources is not None:
+                sources.append(SourceTimes.from_rows(date, [match], now))
             return f"{match.stamp[:5]} 听到的是：" + source[:120]
 
     @staticmethod

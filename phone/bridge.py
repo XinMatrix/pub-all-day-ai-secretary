@@ -23,7 +23,7 @@ import cloud_link
 import app_update
 from voice_codec import QuietDecoder
 from traffic import VoiceUsage
-from day_book import DayBook
+from day_book import DayBook, SourceTimes
 from trusted_phone import TrustedPhone, VOICE_MODES, DAY_MODES
 from aiohttp import web
 from conversation import ADDRESS, Conversation, Decision, SYSTEM, SYLLABLES, wake_prompt, direct_reply
@@ -216,6 +216,8 @@ class Lab:
         self.events = collections.deque(maxlen=60)
         self.metrics = {}
         self.stop = asyncio.Event()
+        self.index_jobs = set()
+        self.index_slots = asyncio.Semaphore(2)
         self.note("等待手机接入")
 
     def note(self, msg):
@@ -223,6 +225,38 @@ class Lab:
         self.events.appendleft(entry)
         with (self.root / "events.log").open("a", encoding="utf-8") as stream:
             stream.write(entry + "\n")
+
+    def enqueue_index(self, mode, row, text, stamp):
+        # The computer owns these jobs. A new wake, chat exit or reconnect does not
+        # cancel already authorized work. No old audio or entire journals are replayed.
+        if (mode not in (b"assist-ai/3", b"assist-both/3") or not self.day
+                or row.title == "未提取" or self.stop.is_set()):
+            return
+        if len(self.index_jobs) >= 26:
+            self.note("日记整理队列已满，保留本地索引")
+            return
+        epoch = self.phone.generation
+        queued = time.monotonic()
+
+        async def run():
+            self.cloud_session(True)
+            try:
+                async with self.index_slots:
+                    if self.phone.generation != epoch or time.monotonic()-queued > 120:
+                        return
+                    timeout = aiohttp.ClientTimeout(total=20, connect=5)
+                    async with aiohttp.ClientSession(timeout=timeout, trust_env=False) as client:
+                        info = await skills80.organize(client, self.key, text, self.usage, token_counts)
+                    if info and self.phone.generation == epoch:
+                        await asyncio.to_thread(self.day.annotate, stamp, row.uid, info)
+            except Exception:
+                self.note("日记整理未完成，保留本地索引")
+            finally:
+                self.cloud_session(False)
+
+        job = asyncio.create_task(run())
+        self.index_jobs.add(job)
+        job.add_done_callback(self.index_jobs.discard)
 
     def cloud_session(self, start):
         if start:
@@ -597,6 +631,7 @@ class Lab:
                 event["answer"] = title
             await send(event)
 
+        source_times = None
         passive_jobs = set()
 
         async def ambient(client, text, epoch):
@@ -607,14 +642,6 @@ class Lab:
                     await send({"assistant": await self.run_task(result)})
             except Exception:
                 self.note("自动记忆筛选未完成，本段跳过")
-
-        async def organize(client, row, text, stamp):
-            try:
-                info = await skills80.organize(client, self.key, text, self.usage, token_counts)
-                if info:
-                    await asyncio.to_thread(day.annotate, stamp, row.uid, info)
-            except Exception:
-                self.note("日记整理未完成，保留本地索引")
 
         async def transcribe():
             nonlocal last_turn, expires, processing, generation
@@ -666,18 +693,28 @@ class Lab:
                     stamp = datetime.datetime.now() - datetime.timedelta(seconds=ts-closed)
 
                     async def daily(prompt, raw):
+                        nonlocal source_times
                         if turn != generation:
                             return None
+                        sources = []
+                        followup = SourceTimes.followup(prompt, stamp, source_times)
+                        reply = followup
                         try:
-                            reply = await asyncio.to_thread(day.answer, prompt, stamp)
+                            if not followup:
+                                reply = await asyncio.to_thread(day.answer, prompt, stamp, sources)
                             row = await asyncio.to_thread(day.record, raw, prompt, True, stamp,
                                                           speech_only=bool(reply))
                             if not reply:
                                 reply = day.confirm(row, prompt)
+                                if reply:
+                                    sources.append(SourceTimes.from_rows(stamp.date(), [row], stamp))
                         except Exception:
                             self.note("日记不可用，未写入明文")
+                        if turn != generation:
                             return None
-                        if not reply or turn != generation:
+                        if not followup:
+                            source_times = sources[0] if reply and sources else None
+                        if not reply:
                             return None
                         self.metrics["replies"] += 1
                         self.metrics.update(voice_status="已在本机回答", voice_error="")
@@ -690,7 +727,7 @@ class Lab:
                         if turn != generation:
                             return None
                         if not messages:
-                            if assistant_mode in (b"assist-auto/1", b"assist-auto/2", b"assist-auto/3") and not chat.active:
+                            if assistant_mode in (b"assist-auto/1", b"assist-auto/2", b"assist-auto/3", b"assist-both/3") and not chat.active:
                                 if len(passive_jobs) < 2:
                                     job = asyncio.create_task(ambient(client, text, turn))
                                     passive_jobs.add(job)
@@ -758,11 +795,7 @@ class Lab:
                             raw = text[5:]
                             try:
                                 row = await asyncio.to_thread(day.record, raw, raw, False, stamp)
-                                if (assistant_mode == b"assist-ai/3" and row.title != "未提取"
-                                        and len(passive_jobs) < 2):
-                                    job = asyncio.create_task(organize(client, row, raw, stamp))
-                                    passive_jobs.add(job)
-                                    job.add_done_callback(passive_jobs.discard)
+                                self.enqueue_index(assistant_mode, row, raw, stamp)
                             except Exception:
                                 self.note("日记不可用，未写入明文")
                     try:
@@ -981,6 +1014,7 @@ class Lab:
                                       "updating": self.updating, "lan": self.lan_ready, "install": time.monotonic() - self.started < 3600,
                                       "uplink": self.voice_usage.snapshot(),
                                       "linked": bool(self.phone and self.phone.file.exists()),
+                                      "index_pending": len(self.index_jobs),
                                       "busy": self.busy, "events": list(self.events), "wake_word": ADDRESS,
                                       "audio_ready": bool(self.model), "audio_enabled": self.use_audio,
                                       "phonetic": bool(SYLLABLES),
@@ -1012,7 +1046,7 @@ class Lab:
             return web.Response(body=data.getvalue(), content_type="image/png", headers=headers)
         if (self.phone and request.path == "/forget-phone" and request.method == "POST"
                 and request.headers.get("X-Forget") == "yes"):
-            if self.busy or self.text_busy or self.sync_busy or self.recovering or self.updating or (self.agent and self.agent.busy):
+            if self.index_jobs or self.busy or self.text_busy or self.sync_busy or self.recovering or self.updating or (self.agent and self.agent.busy):
                 raise web.HTTPConflict()
             self.phone.forget()
             self.desk.pending.clear()
@@ -1131,6 +1165,11 @@ class Lab:
                 await worker
             while self.sync_busy or self.text_busy or self.recovering or self.updating or (self.agent and self.agent.busy):
                 await asyncio.sleep(.05)
+            if self.index_jobs:
+                _, pending = await asyncio.wait(tuple(self.index_jobs), timeout=22)
+                for job in pending:
+                    job.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
             await runner.cleanup()
             self.note("服务退出")
 

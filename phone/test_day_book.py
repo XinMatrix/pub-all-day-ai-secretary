@@ -121,6 +121,33 @@ class Journal(unittest.TestCase):
         self.assertIn("待确认",self.ask("今天有什么待办"))
         self.assertIsNone(self.ask("提醒我今晚吃饭"))
 
+    def test_when_did_i_say_that(self):
+        self.add("晚上吃火锅")
+        self.now += dt.timedelta(minutes=17)
+        self.add("改吃麻食",True)
+        self.now += dt.timedelta(minutes=30)
+        sources = []
+        self.assertIn("麻食",self.book.answer("我晚上吃的什么？",self.now,sources))
+        self.book.record("马斯克，我晚上吃的什么","我晚上吃的什么",True,self.now,speech_only=True)
+        query = day_book.SourceTimes.followup
+        for prompt in ["我刚才什么时候说的？","我刚刚是几点说的","那句话是我什么时候说的呀","我什么时候说的这句话","后来呢"]:
+            reply = query(prompt,self.now,sources[0])
+            self.assertIn("下午5:22",reply)
+            self.assertNotIn("5:52",reply)
+        self.assertIn("5:05",query("最早呢",self.now,sources[0]))
+        self.assertIsNone(query("现在几点了",self.now,sources[0]))
+        self.assertIsNone(query("明天几点开会",self.now,sources[0]))
+        self.assertIn("哪件事",query("我刚才什么时候说的",self.now,None))
+        self.assertIn("哪件事",query("什么时候说的",self.now+dt.timedelta(minutes=6),sources[0]))
+
+    def test_keyword_reference_and_previous_date(self):
+        self.add("车站在修路")
+        self.now += dt.timedelta(days=1)
+        sources = []
+        self.assertIn("修路",self.book.answer("昨天查一下车站的记录",self.now,sources))
+        reply = day_book.SourceTimes.followup("那我是什么时候说的",self.now,sources[0])
+        self.assertIn("12月21日下午5:05",reply)
+
     def test_active_exit_and_cancellation(self):
         self.add("晚饭吃鱼")
         self.book.record("马斯克，晚上吃啥", "晚上吃啥", True, self.now, speech_only=True)
@@ -135,6 +162,51 @@ class Journal(unittest.TestCase):
 
 
 class BackgroundIndex(unittest.IsolatedAsyncioTestCase):
+    async def test_bounded_jobs_are_independent_of_wake_and_respect_modes(self):
+        import asyncio
+        from bridge import Lab
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        lab = SimpleNamespace(day=Mock(), phone=SimpleNamespace(generation=2), key="fixture",
+                              index_jobs=set(), index_slots=asyncio.Semaphore(2), stop=asyncio.Event(),
+                              cloud_session=Mock(), note=Mock(), usage=Mock())
+        row = SimpleNamespace(uid="test",title="测试")
+        now = dt.datetime.now()
+        release = asyncio.Event()
+        entered = asyncio.Event()
+        active = 0
+        peak = 0
+
+        async def slow(*args):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak,active)
+            if active==2:
+                entered.set()
+            await release.wait()
+            active -= 1
+            return "日常","测试","测试"
+
+        with patch("skills80.organize",side_effect=slow) as organize:
+            for mode in (b"assist/3",b"assist-auto/3",b"talk/2",b"assist/2",b"record"):
+                Lab.enqueue_index(lab,mode,row,"测试",now)
+            Lab.enqueue_index(lab,b"assist-ai/3",SimpleNamespace(title="未提取"),"跳过",now)
+            self.assertFalse(lab.index_jobs)
+            for i in range(28):
+                Lab.enqueue_index(lab,b"assist-ai/3" if i%2 else b"assist-both/3",row,"测试",now)
+            self.assertEqual(len(lab.index_jobs),26)
+            await asyncio.wait_for(entered.wait(),3)
+            self.assertEqual(organize.call_count,2)
+            release.set()
+            await asyncio.gather(*lab.index_jobs)
+            self.assertEqual(peak,2)
+            self.assertEqual(lab.day.annotate.call_count,26)
+            self.assertFalse(lab.index_jobs)
+            Lab.enqueue_index(lab,b"assist-ai/3",row,"测试",now)
+            lab.phone.generation += 1
+            await asyncio.gather(*lab.index_jobs)
+            self.assertEqual(organize.call_count,26)
+
     async def test_model_is_confined_to_current_clip_and_cannot_call_tools(self):
         text = "我想去书店看看"
         for obj, ok in [(dict(kind="待定",title="去书店",tags=["书店"]),True),

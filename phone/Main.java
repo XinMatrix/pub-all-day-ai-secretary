@@ -202,7 +202,7 @@ public class Main extends LocalPage {
             menu.row("link","重新连接","",this::check);
             menu.row("retry","恢复默认连接","",this::restoreConnection);
             menu.section("日记");
-            menu.row("note","后台 AI 整理",choices.getBoolean("dailyAI",false)?"已开启":"仅本地索引",()->consent(false));
+            menu.row("note","后台 AI 整理",dailyEnabled()?"常驻 · 按量计费":"仅本地索引",()->consent(false));
             menu.section("其他聆听方式");
             menu.row("note","筛选日常记忆","仅本次聆听生效",()->modePrompt(5));
             menu.row("clock","临时语音对话","不保存录音",()->modePrompt(6));
@@ -228,9 +228,10 @@ public class Main extends LocalPage {
 
     private void modePrompt(int i) {
         if(!ready()) return;
-        String mode=new String[]{"assist-auto/3","cloud-barge-chat","local","record"}[i-5];
+        String mode=new String[]{dailyEnabled()?"assist-both/3":"assist-auto/3","cloud-barge-chat","local","record"}[i-5];
         String message=i<=6 ? audioNotice()+(i==5 ?
-            "本次电脑归档时会生成加密日记和本地索引，还会筛选长期记忆，可能记下旁人的话，额外按量计费。" :
+            "本次还会筛选长期记忆，可能记下旁人的话，额外计费。电脑归档时生成加密日记。"+
+            (dailyEnabled()?"后台 AI 整理已开启，日常转写会另发给 DeepSeek 提取主题，单独计费。":"日记仅用本地索引。") :
             "本轮不保存录音，文字仅在前台临时显示，最多 10 分钟。")
             : "请先征得在场的人同意。声音只传到电脑，"+(i==7?"不保存，最多 10 分钟。":"加密保存，断网时手机暂存后补传，最长 24 小时。");
         new AlertDialog.Builder(this).setMessage(message).setNegativeButton("取消",null)
@@ -251,23 +252,28 @@ public class Main extends LocalPage {
         if (Mic.active) { stopService(new Intent(this,Mic.class)); return; }
         if (!ready()) return;
         Assistant.clear();
-        if (choices.getBoolean("voice29",false)) { permit(defaultMode()); return; }
+        if (choices.getBoolean("voice30",false)) { permit(defaultMode()); return; }
         consent(true);
     }
 
+    private boolean dailyEnabled() {
+        // 0.29 used an unchecked opt-in. Confirm the new default once before sending.
+        return choices.getBoolean("dailyAI30",true);
+    }
+
     private String defaultMode() {
-        return choices.getBoolean("dailyAI",false) ? "assist-ai/3" : "assist/3";
+        return dailyEnabled() ? "assist-ai/3" : "assist/3";
     }
 
     private void consent(boolean start) {
         CheckBox ai=new CheckBox(this);
-        ai.setText("后台 AI 整理日记（额外计费）");
-        ai.setChecked(choices.getBoolean("dailyAI",false));
+        ai.setText("常驻 AI 整理日记（额外计费）");
+        ai.setChecked(dailyEnabled());
         new AlertDialog.Builder(this).setTitle(start?"开始聆听？":"后台 AI 整理")
-            .setMessage(audioNotice()+"电脑开启归档时，加密保存录音、文字和按天索引，未唤醒的话也能跨轮查询，可能包含旁人的话。手机加密保留最近 200 条转写和普通回答。离线只补存录音。\n\n勾选后，未唤醒的转写还会逐段发给 DeepSeek 提取主题和待确认事项。不勾选也能用本地日记。")
+            .setMessage(audioNotice()+"电脑开启归档时，加密保存录音、文字和按天索引，未唤醒的话也能跨轮查询，可能包含旁人的话。手机加密保留最近 200 条转写和普通回答。离线只补存录音。\n\n默认开启并记住选择。未唤醒的转写会另发给 DeepSeek 提取主题和待确认事项。退出对话后继续整理，停止聆听后只处理已排队的片段。关闭后使用本地索引。")
             .setView(ai).setNeutralButton("权限",(d,w) -> open(Info.class)).setNegativeButton("取消",null)
             .setPositiveButton(start?"同意并开始":"保存",(d,w) -> {
-                choices.edit().putBoolean("dailyAI",ai.isChecked()).putBoolean("voice29",start || choices.getBoolean("voice29",false)).apply();
+                choices.edit().putBoolean("dailyAI30",ai.isChecked()).putBoolean("voice30",start || choices.getBoolean("voice30",false)).apply();
                 if(start) permit(defaultMode());
             }).show();
     }
