@@ -11,7 +11,7 @@ import shutil
 import time
 
 import cloud_link
-from conversation import Decision
+from conversation import Decision, SYSTEM
 from pc_archive import protect, unprotect
 
 _spec = importlib.util.spec_from_file_location(
@@ -184,12 +184,33 @@ async def reason(client, key, messages, passive, usage, counts, personal=False):
     payload = {"model": "deepseek-flash", "thinking": {"type": "disabled"},
                "max_tokens": 1024, "response_format": {"type": "json_object"},
                "messages": [{"role": "system", "content": instructions}, *messages]}
-    async with cloud_link.post(client, CHAT, {"Authorization": "Bearer "+key},
-                               lambda: {"json": payload}) as response:
-        data = await response.json()
+    return await completion(client, key, payload, usage, counts,
+                            lambda choice: parse(choice, messages[-1]["content"], passive, now, personal),
+                            passive=passive)
+
+
+async def completion(client, key, payload, usage, counts, validate, passive=False):
+    """Only a valid first response can select a tool. Recovery has no tool access."""
+    prompt = payload["messages"][-1]["content"]
+    for attempt in range(2):
+        async with cloud_link.post(client, CHAT, {"Authorization": "Bearer "+key},
+                                   lambda: {"json": payload}) as response:
+            data = await response.json()
         if usage:
-            usage("flash", counts(data.get("usage")))
-        return parse(data["choices"][0], messages[-1]["content"], passive, now, personal)
+            usage("flash", counts(data.get("usage") if isinstance(data, dict) else None))
+        try:
+            choice = data["choices"][0]
+            return Decision.parse(choice, prompt) if attempt else validate(choice)
+        except (ValueError, TypeError, KeyError, IndexError, RecursionError, OverflowError):
+            if passive:
+                return Decision("ignore", "", prompt)
+            if attempt:
+                return Decision("reply", "我没能回答这句话，请换个说法。", prompt)
+            # Never quote the malformed response or attempt to repair a side effect.
+            system = SYSTEM + "\n当前时间 " + dt.datetime.now().astimezone().isoformat(timespec="seconds")
+            system += "\n仅提供简短口头回答。涉及设备、记忆或操作时请用户重新确认需求，不要推测或声称完成。"
+            payload = dict(payload, temperature=0, max_tokens=512,
+                           messages=[{"role": "system", "content": system}, *payload["messages"][1:]])
 
 
 class Desk:

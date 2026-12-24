@@ -14,11 +14,15 @@ import org.json.*;
 final class NoteStore {
     static final int LIMIT=500;
     private static final String ALIAS = "secretary.notes.v1";
+    private final String alias;
     private final AtomicFile file;
     private final KeyStore store;
 
-    NoteStore(Context context) throws Exception {
-        file = new AtomicFile(new File(context.getNoBackupFilesDir(), "notes.v1"));
+    NoteStore(Context context) throws Exception {this(context,false);}
+
+    NoteStore(Context context,boolean speech) throws Exception {
+        alias=speech?"secretary.speech.v1":ALIAS;
+        file = new AtomicFile(new File(context.getNoBackupFilesDir(), speech?"speech.v1":"notes.v1"));
         store = KeyStore.getInstance("AndroidKeyStore");
         store.load(null);
     }
@@ -60,10 +64,10 @@ final class NoteStore {
     static String newId() { return java.util.UUID.randomUUID().toString().replace("-",""); }
 
     private SecretKey key(boolean create) throws Exception {
-        if (store.containsAlias(ALIAS)) return (SecretKey)store.getKey(ALIAS, null);
+        if (store.containsAlias(alias)) return (SecretKey)store.getKey(alias, null);
         if (!create) throw new IOException("Key unavailable");
         KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
-        generator.init(new KeyGenParameterSpec.Builder(ALIAS,
+        generator.init(new KeyGenParameterSpec.Builder(alias,
                 KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setKeySize(256).build());
@@ -74,7 +78,7 @@ final class NoteStore {
         byte[] data;
         try { data = file.readFully(); }
         catch (FileNotFoundException e) {
-            if (file.getBaseFile().exists() || store.containsAlias(ALIAS)) throw e;
+            if (file.getBaseFile().exists() || store.containsAlias(alias)) throw e;
             return new JSONArray();
         }
         if (data.length < 28) throw new IOException("Invalid notes");

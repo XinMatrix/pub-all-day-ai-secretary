@@ -137,11 +137,8 @@ async def deepseek(client, key, pcm, emit, prior=None, usage=None, prepare=None,
     payload = {"model": "deepseek-flash", "max_tokens": 256, "thinking": {"type": "disabled"},
                "response_format": {"type": "json_object"},
                "messages": [{"role": "system", "content": SYSTEM}, *messages]}
-    async with cloud_link.post(client, CHAT, headers, lambda: {"json": payload}) as response:
-        result = await response.json()
-        if usage:
-            usage("flash", token_counts(result.get("usage")))
-        decision = Decision.parse(result["choices"][0], messages[-1]["content"])
+    decision = await skills80.completion(client, key, payload, usage, token_counts,
+                                         lambda choice: Decision.parse(choice, messages[-1]["content"]))
     if decision.action == "reply":
         await emit("回答 · " + decision.reply, decision.reply)
     return decision
@@ -441,8 +438,12 @@ class Lab:
                     await writer.drain()
                     return
                 decoder = QuietDecoder(self.opus) if quiet else self.opus.decoder()
-            assistant_mode = mode if mode in (b"assist/1", b"assist-auto/1") else None
-            if assistant_mode:
+            if mode in (b"assist/2", b"assist-auto/2", b"talk/2") and not self.phone:
+                return
+            assistant_mode = mode if mode in (b"assist/1", b"assist-auto/1", b"assist/2", b"assist-auto/2", b"talk/2") else None
+            if assistant_mode == b"talk/2":
+                mode = b"cloud-barge-chat"
+            elif assistant_mode:
                 mode = b"auto-cloud-barge-chat"
             multi = mode in (b"cloud-barge-chat", b"record-cloud-barge-chat", b"auto-cloud-barge-chat")
             if multi:
@@ -497,6 +498,7 @@ class Lab:
 
     async def stream(self, reader, writer, cloud, started, record=False, barge=False, multi=False,
                      assistant_mode=None, decoder=None):
+        captions = assistant_mode in (b"assist/2", b"assist-auto/2", b"talk/2")
         sparse = isinstance(decoder, QuietDecoder)
         self.metrics.update(silent=0, local_wakes=0, codec="Opus" if decoder else "PCM", audio_bytes=0)
         queue = asyncio.Queue(maxsize=3)
@@ -603,7 +605,7 @@ class Lab:
                         if turn != generation:
                             return None
                         if not messages:
-                            if assistant_mode == b"assist-auto/1" and not chat.active:
+                            if assistant_mode in (b"assist-auto/1", b"assist-auto/2") and not chat.active:
                                 if len(passive_jobs) < 2:
                                     job = asyncio.create_task(ambient(client, text, turn))
                                     passive_jobs.add(job)
@@ -631,7 +633,11 @@ class Lab:
                         return Decision("reply", "已转交设备处理，结果以设备回执为准。", messages[-1]["content"])
 
                     async def deliver(text, answer=None):
-                        if turn == generation:
+                        if captions and text.startswith("转写 · "):
+                            # Even when a later wake/cut invalidates a command, keep the speech record.
+                            await send({"text": "转写完成", "spoken": text[5:]})
+                            self.metrics.update(voice_status="已转写", voice_error="")
+                        elif turn == generation:
                             if chat and text.startswith("转写 · "):
                                 if prompted:
                                     await progress("thinking", "正在想怎么回答", text[5:])
@@ -652,9 +658,9 @@ class Lab:
                                 self.note("文字存储失败，录音已保留")
                     try:
                         if chat:
-                            if chat.active and turn == generation:
+                            if not captions and chat.active and turn == generation:
                                 await progress("recognizing", "正在识别语音")
-                            options = {"assistant": assistant} if assistant_mode else {}
+                            options = {"assistant": assistant} if assistant_mode and assistant_mode != b"talk/2" else {}
                             result = await deepseek(client, self.key, clip, deliver, usage=measured,
                                                     prepare=prepare, **options)
                             if result and turn == generation:
@@ -676,7 +682,10 @@ class Lab:
                             RecursionError, ArithmeticError, OSError) as err:
                         self.note(f"{phase}失败 · {cloud_link.diagnostic(err)}")
                         if turn == generation:
-                            await progress("error", cloud_link.failure(err, phase), error=True,
+                            message = cloud_link.failure(err, phase)
+                            if phase == "回答格式校验":
+                                message = "我没能回答这句话，请再说一次。"
+                            await progress("error", message, error=True,
                                            audible=bool(chat and chat.active))
                     finally:
                         processing = False

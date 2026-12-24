@@ -14,10 +14,6 @@ import org.json.*;
 
 /** A query is not consent to sync. The model never receives an action ticket for these rows. */
 final class PhoneActions {
-    private static final String[] kinds={"contacts","calendar","notifications","files","photos","videos",
-        "alarm","location","battery","network","phone_storage","device","audio"};
-    private static final String[] names={"联系人","未来一周日历","新通知","已选文件","已选照片","已选视频",
-        "下一次闹钟","当前位置","电量与充电","网络","手机空间","手机信息","音频输出"};
     private static final Map<String,String> labels=new HashMap<>();
     static {
         String[] parts={"name 名称","number 号码","title 标题","begin 开始","end 结束","allDay 全天",
@@ -42,26 +38,6 @@ final class PhoneActions {
         dialog.show();
     }
     private void toast(String msg){Toast.makeText(page,msg,Toast.LENGTH_SHORT).show();}
-    boolean local(String input) {
-        if (Assistant.sending || Assistant.draft!=null || !Assistant.unlocked(page)) return true;
-        show(new AlertDialog.Builder(page).setTitle("仅在手机查找")
-            .setItems(names,(d,i)->{
-                if (!Assistant.visible || !Assistant.unlocked(page)) return;
-                String query=i<=5?input.trim():"";
-                if (query.length()>64 || (i==0 && query.isEmpty())) {
-                    toast("请先在输入框填入简短关键词，再长按发送。");return;
-                }
-                if (i<=5) page.consumeLocalQuery();
-                Assistant.clear();
-                long turn=Assistant.screen;
-                Assistant.display(turn,"正在手机上查找…",null);
-                try {
-                    PhoneData.answer(page.getApplicationContext(),new JSONObject().put("kind",kinds[i])
-                        .put("query",query),turn,()->turn==Assistant.screen,null);
-                } catch (JSONException ex) {Assistant.clear();}
-            }).setNegativeButton("取消",null));
-        return true;
-    }
     static boolean valid(Context c,PhoneData.Result r,int index) {
         if (r==null || r!=Assistant.reading || !Assistant.visible || !Assistant.unlocked(c)
             || SystemClock.elapsedRealtime()>=Assistant.until || !PhoneData.allowed(c,r.kind)

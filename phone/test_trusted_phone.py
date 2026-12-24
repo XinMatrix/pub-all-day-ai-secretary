@@ -55,6 +55,19 @@ class AutoConnect(unittest.IsolatedAsyncioTestCase):
             sig = key.sign(challenge, ec.ECDSA(hashes.SHA256()))
             proof = base64.b64encode(pub) + b" " + base64.b64encode(sig)
             w.write((b"invalid" if malformed else proof) + b"\n")
+            if mode == b"assist/2" and payload is not None:
+                import struct
+                from bridge import FRAME
+                self.assertEqual(await r.readline(), b"OK cloud\n")
+                for seq in range(1,11):
+                    data = struct.pack("<h", 4500)*1600 if seq<3 else bytes(FRAME)
+                    w.write(struct.pack(">I",seq)+data)
+                events = []
+                while True:
+                    event = json.loads(await asyncio.wait_for(r.readline(), 6))
+                    events.append(event)
+                    if payload in event:
+                        return events
             if mode == b"update/1" and payload is not None:
                 ack = await r.readline()
                 if ack != b"READY update/1\n":
@@ -68,6 +81,32 @@ class AutoConnect(unittest.IsolatedAsyncioTestCase):
         finally:
             w.close()
             await w.wait_closed()
+
+    async def test_daily_transcript_without_action(self):
+        from test_skills80 import Response
+        self.lab.key = "fixture"
+        await self.request(self.first)
+        with patch("aiohttp.ClientSession.post", return_value=Response({"text":"一次合成背景谈话"})) as post:
+            events = await self.request(self.first, b"assist/2", payload="spoken")
+            self.assertEqual(events[-1]["spoken"], "一次合成背景谈话")
+            self.assertNotIn("一次合成背景谈话", (self.root/"events.log").read_text(encoding="utf8"))
+            self.assertFalse(any("wake_id" in e or "assistant" in e or "answer" in e for e in events))
+            self.assertEqual(post.call_count, 1)
+
+    async def test_bad_json_recovers_conversation_but_not_tools(self):
+        from test_skills80 import Response, choice
+        self.lab.key = "fixture"
+        await self.request(self.first)
+        responses = [Response({"text":"马斯克，请介绍一座城市"}),
+                     Response({"choices":[{"finish_reason":"stop","message":{"content":"{"}}]}),
+                     Response({"choices":[choice(dict(action="reply", reply="合成答复"))]})]
+        with patch("aiohttp.ClientSession.post", side_effect=responses) as post:
+            events = await self.request(self.first, b"assist/2", payload="answer")
+            self.assertEqual([e["spoken"] for e in events if "spoken" in e], ["马斯克，请介绍一座城市"])
+            self.assertEqual(events[-1]["answer"], "合成答复")
+            self.assertFalse(any(e.get("voice_stage") or "assistant" in e for e in events))
+            self.assertEqual(post.call_count, 3)
+            self.assertEqual(self.lab.totals["requests"], 2)
 
     async def test_updates_require_enrolled_signer_and_exact_digest(self):
         apk = b"sample" * 40000

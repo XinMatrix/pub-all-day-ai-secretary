@@ -23,36 +23,17 @@ public class Mic extends Service {
     static volatile boolean speaking, bargeMode;
     static volatile boolean inChat, thinking;
     static volatile String conversation="";
-    static volatile String caption="", progress="";
-    static volatile boolean problem;
-    static volatile long progressUntil, captionUntil;
-
-    static void clearVoice() {
-        caption=progress="";
-        progressUntil=captionUntil=0;
-        problem=false;
-    }
-
-    private void feedback(String stage,String message,String words,int token) {
-        long screen=Assistant.screen;
+    private long lastProblem;
+    private void problem(String text,int token) {
         ui.post(()->{
-            if(finished || leaving || generation!=token || !Assistant.visible ||
-                !Assistant.unlocked(this) || Assistant.screen!=screen) return;
             long now=SystemClock.elapsedRealtime();
-            problem="error".equals(stage) || "unclear".equals(stage);
-            progress=message;
-            progressUntil=now+(problem?18000:"ready".equals(stage)?4500:24000);
-            if("recognizing".equals(stage) || "wake".equals(stage)) {
-                caption="";
-                if(Assistant.draft==null && !Assistant.sending && Assistant.reading==null)
-                    Assistant.last="";
-            }
-            if(!words.isEmpty()) {
-                caption=words;
-                captionUntil=now+60000;
-            }
+            if(finished || token!=generation || !Assistant.visible || !Assistant.unlocked(this)
+                    || (lastProblem!=0 && now-lastProblem<10000)) return;
+            lastProblem=now;
+            android.widget.Toast.makeText(this,text,android.widget.Toast.LENGTH_LONG).show();
         });
     }
+
     private static volatile boolean leaveRequested, leaving;
     static void requestLeave() {
         if(active && cloudMode && !leaving) {
@@ -108,7 +89,6 @@ public class Mic extends Service {
         cloudMode=bargeMode=assistantMode || mode.endsWith("-chat");
         recordMode="record".equals(mode);
         inChat=thinking=leaveRequested=leaving=false;
-        clearVoice();
         conversation="正在连接";
         speaking=manualCut=false;
         active=true;
@@ -163,7 +143,6 @@ public class Mic extends Service {
     private void confirmWake(int id) {
         if (finished || leaving || !cloudMode || id<=lastWake) return;
         lastWake=id;
-        feedback("wake","已唤醒，请说","",generation);
         inChat=true;
         conversation="已唤醒 · 听完双响请说";
         cuePlaying=true;
@@ -337,7 +316,6 @@ public class Mic extends Service {
         generation++;
         if (finished) return;
         reconnecting=true;
-        clearVoice();
         inChat=thinking=leaving=leaveRequested=false;
         cueReceipt.set(0);
         ui.post(()->{
@@ -383,7 +361,6 @@ public class Mic extends Service {
                 JSONObject event=new JSONObject(line);
                 if (event.has("assistant") && assistantMode) {
                     JSONObject task=event.getJSONObject("assistant");
-                    if(!task.optBoolean("ambient")) feedback("complete","","",token);
                     boolean privateAnswer="recall".equals(task.optString("action")) || "agenda".equals(task.optString("action"));
                     Assistant.accept(this,task,true,() -> !finished && !leaving && token==generation && running==this,reply -> {
                         if (privateAnswer) {
@@ -414,23 +391,25 @@ public class Mic extends Service {
                     if(event.optBoolean("left_chat")){
                         leaving=inChat=thinking=false;
                         conversation=waiting;
-                        clearVoice();
+                    }
+                    if(event.has("spoken")) {
+                        SpeechLog.append(this,false,event.getString("spoken"),recordMode);
+                        continue;
                     }
                     String msg=event.getString("text");
                     String stage=event.optString("voice_stage");
                     if(!stage.isEmpty()) {
-                        feedback(stage,msg,event.optString("transcript"),token);
-                        if("error".equals(stage) || "unclear".equals(stage)) continue;
+                        if("error".equals(stage) || ("unclear".equals(stage) && inChat)) problem(msg,token);
+                        continue;
                     }
                     if(!event.has("answer") && !msg.startsWith("转写 · ")) log(msg);
                     if(event.has("wake_id")) confirmWake(event.optInt("wake_id"));
                     if(event.has("answer") && !leaving){
-                        feedback("complete","","",token);
                         String reply=event.getString("answer");
-                        long turn=Assistant.screen;
+                        SpeechLog.append(this,true,reply,recordMode);
                         ui.post(()->{
                             if (finished || leaving || token!=generation) return;
-                            if (Assistant.unlocked(this)) Assistant.display(turn,reply,null);
+                            if(Assistant.draft==null && !Assistant.sending) Assistant.clear();
                             speak(reply);
                         });
                     }
@@ -455,8 +434,8 @@ public class Mic extends Service {
         if(lock!=null && lock.isHeld()) lock.release();
         stopForeground(STOP_FOREGROUND_REMOVE);
         capturing=false;
-        clearVoice();
         active=false;
+        SpeechLog.clearTemporary();
         state="已停止";
         log("收音已停止");
         super.onDestroy();
