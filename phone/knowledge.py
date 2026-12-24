@@ -5,6 +5,7 @@ import time
 from dataclasses import dataclass
 
 from personal import describe, norm
+from planner import Planner
 
 # Short concept groups for offline recall. Model-generated terms are also accepted.
 CONCEPTS = (
@@ -120,11 +121,17 @@ class Context:
 class Knowledge:
     def __init__(self, library, stores=lambda: ()):
         self.library, self.stores = library, stores
+        self.plan = Planner(library.root)
         self.clear()
 
     def clear(self):
         self.last = {}
         self.until = 0
+
+    def rows(self, data=None):
+        data = data or self.library.load()
+        rows = [features(row, data) for row in self.library.records(data, self.stores())]
+        return self.plan.merge(rows)
 
     def resolve(self, prompt, today=None):
         query = norm(prompt)
@@ -149,8 +156,7 @@ class Knowledge:
         if any(selected.values()):
             self.last = {k: obj["id"] for k, obj in selected.items() if obj}
             self.until = time.monotonic() + 180
-        rows = [features(row, data) for row in self.library.records(data, self.stores())]
-        return Context(query, selected["person"], selected["project"], rows, data,
+        return Context(query, selected["person"], selected["project"], self.rows(data), data,
                        date_window(query, today or dt.date.today()))
 
     def query(self, prompt, terms=()):

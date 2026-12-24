@@ -227,7 +227,7 @@ class Lab:
             dialogue_ready = False
         return dict(opus=self.opus is not None, assistant=True, drafts=bool(self.desk.folder), archive=probe(self.archive), memory=probe(self.memory),
                     archive_enabled=bool(self.archive), memory_enabled=bool(self.memory),
-                    cloud=bool(self.key), dialogue=dialogue_ready, wake=ADDRESS,
+                    library=self.secretary is not None, cloud=bool(self.key), dialogue=dialogue_ready, wake=ADDRESS,
                     audio=bool(self.model and self.use_audio))
 
     async def run_task(self, task):
@@ -907,7 +907,9 @@ def main(meter=None):
         if not library.path.is_file():
             parser.error("Open the desktop example or import a profile first")
         notes = MemoryStore(library.root / "notes")
-        lab.secretary = Secretary(Knowledge(library, lambda: (notes, memory)))
+        # Only the selected profile and its own notes participate. The phone archive
+        # remains independent, including when an example profile is being evaluated.
+        lab.secretary = Secretary(Knowledge(library, lambda: (notes,)))
     if args.relay:
         import segno
         if not args.personal or not re.fullmatch(r"[a-zA-Z0-9.-]{1,253}:[0-9]{1,5}", args.relay) or not (

@@ -137,3 +137,60 @@ class LibraryTest(unittest.TestCase):
         asyncio.run(test())
         path, = list(desk.folder.iterdir())
         self.assertEqual(len(json.loads(unprotect(path.read_bytes()))["messages"]), 1)
+
+    def test_planner_persistence_and_daily_dedup(self):
+        from planner import briefing
+        from secretary import Secretary
+        mem = Knowledge(self.lib)
+        now = dt.datetime(2026, 6, 1, 10)
+        plan = mem.plan
+        self.assertEqual(plan.check(mem.rows(), now), (0, False))
+        plan.enable(True)
+        self.assertEqual(plan.check(mem.rows(), now), (1, True))
+        mem = Knowledge(Library(self.root))
+        self.assertEqual(mem.plan.check(mem.rows(), now), (0, False))
+        row = next(r for r in mem.rows() if r["id"] == "t1")
+        mem.plan.change(row, "later", now)
+        self.assertEqual(mem.plan.check(mem.rows(), now+dt.timedelta(minutes=14)), (0, False))
+        self.assertEqual(mem.plan.check(mem.rows(), now+dt.timedelta(minutes=15)), (1, False))
+        mem.plan.change(row, "close", now)
+        self.assertIn("今日已处理 1", briefing(mem.rows(), now))
+        self.assertNotIn("封面初稿", Secretary(mem).handle("海风项目还有什么任务")["text"])
+        mem.plan.change(row, "reopen", now)
+        self.assertIn("封面初稿", Secretary(mem).handle("海风项目还有什么任务")["text"])
+        self.assertNotIn("初稿".encode(), plan.path.read_bytes())
+
+    def test_proposals_and_privacy(self):
+        from planner import suggestion, agenda
+        mem = Knowledge(self.lib)
+        now = dt.datetime(2026, 6, 1, 10)
+        suggestions = [row for row in mem.rows() if row.get("candidate")]
+        self.assertEqual([r["id"] for r in suggestions], ["v2"])
+        self.assertFalse(suggestion(dict(kind="wechat", sender="them", text="我答应了")))
+        self.assertFalse(suggestion(dict(kind="voice", text="如果我答应了呢？")))
+        self.assertTrue(suggestion(dict(kind="memo", text="我承诺整理报销材料")))
+        self.assertTrue(any(tag == "待核对" for _, tag, _ in agenda(mem.rows(), now)))
+
+    def test_calendar_and_reminder(self):
+        from planner import Planner
+        mem = Knowledge(self.lib)
+        when = dt.datetime(2026,6,2,14,30)
+        mem.plan.add("交图", when)
+        plan = Planner(self.root)
+        self.assertEqual(plan.check(plan.merge([]), when-dt.timedelta(minutes=1)), (0, False))
+        self.assertEqual(plan.check(plan.merge([]), when), (1, False))
+        self.assertEqual(plan.check(plan.merge([]), when), (0, False))
+        plan.enable(True)
+        date = dt.datetime(2026,6,2,14,14)
+        plan.check(mem.rows(), date)
+        self.assertEqual(plan.check(mem.rows(), when-dt.timedelta(minutes=15)), (1, False))
+        self.assertEqual(plan.check(mem.rows(), when), (0, False))
+
+    def test_synced_event(self):
+        now = dt.datetime(2026,6,2,14,30)
+        row = dict(kind="memo", id="e", text="测试日程",
+                   snapshot=dict(kind="calendar", data=dict(title="测试日程", begin=int(now.timestamp()*1000))))
+        mem = Knowledge(self.lib)
+        event = mem.plan.merge([row])[-1]
+        self.assertEqual(event["kind"], "calendar")
+        self.assertEqual(event["at"], now.isoformat(timespec="minutes"))

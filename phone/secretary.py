@@ -1,5 +1,7 @@
 """Local tools for grounded personal questions. Only proposals cross the model boundary."""
 import asyncio
+import datetime as dt
+from planner import briefing
 import json
 import secrets
 from collections import Counter
@@ -7,7 +9,7 @@ from collections import Counter
 from knowledge import Clarify, FIELDS, Knowledge, answer, any_in, contact
 from personal import describe, norm
 
-OPS = {"contact", "chat", "export", "projects", "work", "memory", "schedule"}
+OPS = {"contact", "chat", "export", "projects", "work", "memory", "schedule", "brief"}
 EXPORT = ("导出", "另存", "存成", "保存为", "备份")
 CHAT = ("聊天", "微信记录", "微信消息", "对话", "消息", "聊了", "聊过", "说了", "说过")
 NEGATED = ("不要", "不用", "别再", "别帮", "别导", "取消", "假如", "假设", "如果", "能否", "怎么导", "如何导")
@@ -21,6 +23,8 @@ def classify(text):
     q = norm(text)
     if any_in(q, EXPORT):
         return "export"
+    if any_in(q, ("简报", "日报", "每天总结", "今日总结", "今天的总结", "总结今天", "今天有什么", "今天要做", "今日安排")):
+        return "brief"
     if any_in(q, CHAT):
         return "chat"
     if any_in(q, ("日程", "日历", "约会", "行程")):
@@ -65,7 +69,7 @@ def conversations(ctx, export):
     summary += "\n" + rows[0]["at"][:10] + " 至 " + rows[-1]["at"][:10]
     if topics:
         summary += "\n主题  " + "、".join(k for k, _ in topics.most_common(5))
-    tasks = [r["text"] for r in ctx.data["records"] if r["kind"] == "task" and not r["done"]
+    tasks = [r["text"] for r in ctx.rows if r["kind"] == "task" and not r["done"]
              and r.get("source_id") in {row["id"] for row in rows}]
     if tasks:
         summary += "\n尚待跟进  " + "、".join(tasks)
@@ -82,7 +86,7 @@ def projects(ctx):
     projects = ctx.data["projects"]
     if ctx.project:
         projects = [ctx.project]
-    elif not any_in(ctx.text, ("所有", "全部", "各个", "哪些", "每个", "几个", "项目清单")) and not ctx.person:
+    elif not any_in(ctx.text, ("所有", "全部", "各个", "哪些", "每个", "几个", "项目清单", "项目都")) and not ctx.person:
         raise Clarify("请指定项目名称或简称，或者询问所有项目。")
     lines = []
     for p in projects:
@@ -112,6 +116,8 @@ class Secretary:
             return result("没有导出。请明确指定要导出的微信聊天对象和范围。")
         try:
             ctx = self.memory.resolve(prompt)
+            if op == "brief":
+                return result(briefing(list(ctx.matching()) if ctx.person or ctx.project else ctx.rows, dt.datetime.now()))
             if op == "export" or op == "chat":
                 return conversations(ctx, op == "export")
             if op == "contact":

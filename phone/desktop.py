@@ -1,5 +1,7 @@
 """Windows personal secretary. Offline by default, independent of the phone relay."""
 import argparse
+import datetime as dt
+import today
 import asyncio
 import importlib.util
 import json
@@ -114,8 +116,8 @@ class Desktop:
         self.sandbox = tempfile.TemporaryDirectory(dir=root)
         self.buttons = []
         self.mode = "查找"
-        window.title("个人秘书   ·   0.21")
-        window.geometry("920x680")
+        window.title("个人秘书   ·   0.22")
+        window.geometry("950x700")
         window.minsize(800, 620)
         window.configure(bg=BG)
         window.protocol("WM_DELETE_WINDOW", self.close)
@@ -124,7 +126,8 @@ class Desktop:
         from obs_panel import open_transfer
         self.button(header, "从手机接收   /   OBS", lambda: open_transfer(self), True)
         self.button(header, "导入资料", self.import_data)
-        self.label(header, "DEMO   /   0.21", SUB, 10).pack(side="right")
+        self.today = self.button(header, "今日", lambda: today.show(self))
+        self.label(header, ("虚构演练   /   " if root.name == "example" else "DEMO   /   ") + "0.22", SUB, 10).pack(side="right")
         actions = self.row(2)
         for name, command in [("一键演示", self.demo), ("备份样本", self.backup),
                               ("恢复副本", self.restore), ("导出原件", self.export),
@@ -158,6 +161,7 @@ class Desktop:
         if missing:
             self.show("启动检查", "需要检查 " + "、".join(missing))
         window.after(70, self.poll)
+        window.after(2000, lambda: today.check(self))
 
     def row(self, pad):
         row = tk.Frame(self.window, bg=BG)
@@ -185,7 +189,7 @@ class Desktop:
             "记下": "保存到本机加密笔记，最多 500 个字符。",
             "计算": "输入算式，支持括号和小数。",
             "草稿": "输入正文，确认后加密保存到本机，不对外发送。",
-            "提醒": "输入提醒内容，再选择多少分钟后提醒。仅本次运行有效。",
+            "提醒": "输入内容和延时。提醒加密保存，程序关闭期间错过的提醒会在重开时检查。",
             "问 AI": "确认后仅将输入框里的文字交给 DeepSeek，按量计费。"
         }[mode])
         self.entry.focus_set()
@@ -201,6 +205,11 @@ class Desktop:
     def clear(self):
         self.entry.delete(0, "end")
         self.knowledge.clear()
+        if self.root.name == "example":
+            self.show("演练模式   /   以下资料均为虚构",
+                      "可以直接提问\n\n宝贝的微信号是什么？\n她最近和我聊过什么？\n我有哪些项目，分别要做什么？\n\n"
+                      "点击「今日」查看逾期任务、待核对的承诺和明天的日程。")
+            return
         self.show("准备好了", "选择「一键演示」，用一张海报和一段短视频试跑备份与恢复。\n\n"
                   "也可以直接输入称呼或项目名称查资料，或切换到记事、计算和提醒。\n\n"
                   "本地演示退出后清理。使用云端需单独开启「从手机接收」。")
@@ -416,12 +425,13 @@ class Desktop:
                         self.show("草稿", "无法确认保存状态。")
             elif kind == "remind" and "repeat" not in task:
                 delay = task["at"] - int(time.time()*1000)
-                if not 0 < delay <= 86400000:
-                    return self.show("提醒", "演示仅支持未来 24 小时。")
-                if self.mode == "提醒" or messagebox.askyesno("设一次提醒？", task["text"]):
-                    self.window.after(delay, lambda: messagebox.showinfo("时间到了", task["text"]))
-                    self.show("本次运行有效", time.strftime("%H:%M", time.localtime(task["at"]/1000))
-                              + "  ·  " + task["text"])
+                if delay <= 0:
+                    return self.show("提醒", "请选择未来的时间。")
+                when = dt.datetime.fromtimestamp(task["at"]/1000)
+                prompt = f"{when:%m 月 %d 日 %H:%M}  ·  {task['text']}"
+                if self.mode == "提醒" or messagebox.askyesno("设一次提醒？", prompt):
+                    self.knowledge.plan.add(task["text"], when)
+                    self.show("已加密保存提醒", prompt)
             else:
                 self.show("手机操作", "请在手机上处理该项，本机未执行。")
         except Exception as exc:
@@ -438,6 +448,9 @@ def main():
     if args.example:
         root = root / "example"
         seed(root)
+        from planner import Planner
+        if not Planner(root).path.exists():
+            Planner(root).enable(True)
     if args.check:
         missing = preflight(MemoryStore(root / "notes"))
         if missing:
