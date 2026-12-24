@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="top.xinmatrix.secretarylab" android:versionCode="25" android:versionName="0.25">
+    package="top.xinmatrix.secretarylab" android:versionCode="26" android:versionName="0.25.1">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
@@ -19,6 +19,8 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
     <uses-feature android:name="android.hardware.location.gps" android:required="false"/>
     <queries>
+        <intent><action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="content" android:mimeType="application/vnd.android.package-archive"/></intent>
         <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
         <intent><action android:name="android.intent.action.OPEN_DOCUMENT"/><data android:mimeType="image/*"/></intent>
         <intent><action android:name="android.intent.action.OPEN_DOCUMENT"/><data android:mimeType="video/*"/></intent>
@@ -31,6 +33,8 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <provider android:name=".UpdateFile" android:authorities="top.xinmatrix.secretarylab.updates"
+            android:exported="false" android:grantUriPermissions="true"/>
         <activity android:name=".Updater" android:exported="false"/>
         <receiver android:name=".Updater$Result" android:exported="false"/>
         <activity android:name=".Today" android:exported="false"/>

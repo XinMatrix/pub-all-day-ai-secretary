@@ -25,7 +25,10 @@ public final class Updater extends LocalPage {
     private static volatile int pending=-1;
     private static final long LIMIT=128L*1024*1024;
     private TextView status;
-    private Button action;
+    private static final int VIEW_INSTALL=401;
+    private Button action,alternate;
+    private boolean useSession;
+    private boolean preparing;
     private ProgressBar bar;
     private volatile boolean visible;
     private boolean settings;
@@ -42,6 +45,8 @@ public final class Updater extends LocalPage {
         bar.setVisibility(View.GONE);
         action=button(column,"检查更新",v->check());
         action.setVisibility(View.GONE);
+        alternate=button(column,"使用另一种安装方式",v->request(true));
+        alternate.setVisibility(View.GONE);
         label(column,"从已连接的电脑获取安装包。更新会保留配对和手机里的记录。",14);
         if(pending<0) check();
     }
@@ -53,13 +58,12 @@ public final class Updater extends LocalPage {
         if(approval!=null) {
             Intent next=approval;
             approval=null;
-            try {startActivity(next);}
-            catch(Exception e) {failed("无法打开系统安装页，请重试。");}
+            confirmSession(next);
         } else if(pending>=0) {
             status.setText("请在系统页面确认更新。");
         } else if(settings) {
             settings=false;
-            if(getPackageManager().canRequestPackageInstalls()) download();
+            if(getPackageManager().canRequestPackageInstalls()) prepare(useSession);
             else showOffer();
         }
     }
@@ -118,6 +122,7 @@ public final class Updater extends LocalPage {
 
     private void failed(String text) {
         status.setText(text);
+        alternate.setVisibility(View.GONE);
         bar.setVisibility(View.GONE);
         action.setText("重新检查");
         action.setOnClickListener(v->{status.setText("正在检查版本…");check();});
@@ -126,45 +131,131 @@ public final class Updater extends LocalPage {
 
     private void showOffer() {
         if(offer==null) {check();return;}
+        if(UpdateFile.cached(this,offer.optString("sha256")).isFile()) {
+            retry("已下载 "+offer.optString("name")+"，可以继续安装。");
+            return;
+        }
         status.setText("发现新版本 "+offer.optString("name")+
             String.format(Locale.ROOT,"  ·  %.1f MB",offer.optLong("size")/1e6)+
             "\n使用当前网络下载，建议连接 Wi-Fi。首次更新请允许本应用安装更新。");
         action.setText("下载并更新");
         action.setVisibility(View.VISIBLE);
-        action.setOnClickListener(v->{
-            if(Mic.active) {status.setText("请先停止聆听，再更新应用。");return;}
-            if(getPackageManager().canRequestPackageInstalls()) {download();return;}
-            settings=true;
-            try {startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                         Uri.parse("package:"+getPackageName())));}
-            catch(Exception e) {settings=false;failed("请在系统设置里允许本应用安装更新。");}
+        action.setOnClickListener(v->request(false));
+    }
+
+    private void request(boolean session) {
+        if(preparing || pending>=0 || offer==null || !visible) return;
+        if(Mic.active) {status.setText("请先停止聆听，再更新应用。");return;}
+        useSession=session;
+        if(getPackageManager().canRequestPackageInstalls()) {prepare(session);return;}
+        settings=true;
+        try {startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                     Uri.parse("package:"+getPackageName())));}
+        catch(Exception e) {settings=false;failed("请在系统设置里允许本应用安装更新。");}
+    }
+
+    private void retry(String reason) {
+        preparing=false;
+        bar.setVisibility(View.GONE);
+        if(offer==null) {failed(reason);return;}
+        if(!newer(this,offer)) {status.setText("版本已更新。");return;}
+        if(!UpdateFile.cached(this,offer.optString("sha256")).isFile()) {
+            failed(reason+" 缓存已清理，请重新检查。");return;
+        }
+        status.setText(reason+"\n安装包已保留，重试不用再次下载。");
+        action.setText("打开系统安装页");
+        action.setOnClickListener(v->request(false));
+        action.setVisibility(View.VISIBLE);
+        alternate.setVisibility(View.VISIBLE);
+    }
+
+    private void prepare(boolean session) {
+        if(preparing || !visible || offer==null || !Assistant.unlocked(this) || Mic.active) return;
+        preparing=true;
+        action.setVisibility(View.GONE);
+        alternate.setVisibility(View.GONE);
+        JSONObject selected=offer;
+        File target=UpdateFile.cached(this,selected.optString("sha256"));
+        boolean reuse=target.isFile();
+        bar.setVisibility(reuse?View.GONE:View.VISIBLE);
+        bar.setProgress(0);
+        status.setText(reuse?"正在核对已下载的安装包…":"正在从电脑下载…");
+        IO.execute(()->{
+            File temp=null;
+            try {
+                if(reuse) {
+                    try {
+                        verifyHash(target,selected);
+                        verify(this,target,selected);
+                    } catch(Exception invalid) {
+                        target.delete();
+                        throw new SecurityException();
+                    }
+                } else {
+                    temp=File.createTempFile("download-",".apk",getCacheDir());
+                    fetch(temp,selected);
+                    ui(()->status.setText("正在核对安装包和签名…"));
+                    verify(this,temp,selected);
+                    if(!temp.renameTo(target)) throw new IOException();
+                    File[] old=getCacheDir().listFiles((dir,name)->name.matches("update-[0-9a-f]{64}\\.apk"));
+                    if(old!=null) for(File file:old) if(!file.equals(target)) file.delete();
+                }
+                if(session) {
+                    try {install(target);}
+                    catch(Exception e) {ui(()->retry("系统安装请求未完成，请尝试打开系统安装页。"));}
+                } else ui(()->openInstaller(target));
+            } catch(SecurityException e) {
+                ui(()->{preparing=false;failed("安装包校验未通过，请重新检查。");});
+            } catch(Exception e) {
+                ui(()->{preparing=false;failed("下载未完成，请检查电脑连接和手机可用空间。");});
+            } finally {
+                active=null;
+                if(temp!=null) temp.delete();
+            }
         });
     }
 
-    private void download() {
-        if(!visible || offer==null || !Assistant.unlocked(this) || Mic.active) return;
-        action.setVisibility(View.GONE);
-        bar.setVisibility(View.VISIBLE);
-        bar.setProgress(0);
-        status.setText("正在从电脑下载…");
-        JSONObject selected=offer;
-        IO.execute(()->{
-            File file=null;
-            try {
-                file=File.createTempFile("release-",".apk",getCacheDir());
-                fetch(file,selected);
-                ui(()->status.setText("正在核对安装包和签名…"));
-                verify(this,file,selected);
-                install(file);
-            } catch(SecurityException e) {
-                ui(()->failed("安装包校验未通过，已停止更新。"));
-            } catch(Exception e) {
-                ui(()->failed("更新未完成，请检查电脑连接和手机可用空间。"));
-            } finally {
-                active=null;
-                if(file!=null) file.delete();
+    private void openInstaller(File file) {
+        preparing=false;
+        bar.setVisibility(View.GONE);
+        if(!visible || !Assistant.unlocked(this) || Mic.active) {
+            retry("请回到应用后继续安装。");return;
+        }
+        // Start from the visible activity. Only the system installer may read this APK.
+        Intent intent=new Intent(Intent.ACTION_VIEW)
+            .setDataAndType(UpdateFile.uri(this,file),UpdateFile.MIME)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            ResolveInfo target=getPackageManager().resolveActivity(intent,
+                PackageManager.MATCH_DEFAULT_ONLY|PackageManager.MATCH_SYSTEM_ONLY);
+            if(target==null || target.activityInfo==null || !target.activityInfo.exported
+                || (target.activityInfo.applicationInfo.flags&ApplicationInfo.FLAG_SYSTEM)==0
+                || "android".equals(target.activityInfo.packageName)) {
+                retry("没有找到可直接打开的系统安装页，请使用另一种安装方式。");return;
             }
-        });
+            intent.setClassName(target.activityInfo.packageName,target.activityInfo.name);
+            status.setText("请在系统安装页确认更新。");
+            startActivityForResult(intent,VIEW_INSTALL);
+        } catch(Exception e) {retry("系统安装页未能打开，请使用另一种安装方式。");}
+    }
+
+    @Override protected void onActivityResult(int request,int result,Intent data) {
+        super.onActivityResult(request,result,data);
+        if(request==VIEW_INSTALL && !closed) {
+            // ACTION_VIEW does not reliably indicate why the activity returned.
+            retry("尚未检测到新版本。若没有出现安装确认，请试另一种安装方式。");
+        }
+    }
+
+    private static void verifyHash(File file,JSONObject item) throws Exception {
+        if(file.length()!=item.getLong("size")) throw new SecurityException();
+        MessageDigest hash=MessageDigest.getInstance("SHA-256");
+        try(InputStream input=new FileInputStream(file)) {
+            byte[] buf=new byte[65536];
+            int n;
+            while((n=input.read(buf))>0) hash.update(buf,0,n);
+        }
+        checkDigest(hash,item);
     }
 
     private void fetch(File file,JSONObject item) throws Exception {
@@ -195,6 +286,10 @@ public final class Updater extends LocalPage {
                 }
             }
         }
+        checkDigest(hash,item);
+    }
+
+    private static void checkDigest(MessageDigest hash,JSONObject item) throws Exception {
         StringBuilder digest=new StringBuilder();
         for(byte b:hash.digest()) digest.append(String.format(Locale.ROOT,"%02x",b&255));
         if(!digest.toString().equals(item.getString("sha256"))) throw new SecurityException();
@@ -245,6 +340,41 @@ public final class Updater extends LocalPage {
         }
     }
 
+    private void confirmSession(Intent next) {
+        try {
+            status.setText("请在系统安装页确认更新。");
+            startActivity(next);
+        } catch(Exception e) {
+            int id=pending;
+            pending=-1;
+            try {getPackageManager().getPackageInstaller().abandonSession(id);}
+            catch(Exception ignored) {}
+            retry("系统没有打开安装确认页。");
+        }
+    }
+
+    static String reason(int status,Intent data) {
+        String detail=data.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+        String code="";
+        if(detail!=null) {
+            java.util.regex.Matcher m=java.util.regex.Pattern.compile(
+                "\\bINSTALL_(?:FAILED|PARSE_FAILED)_[A-Z0-9_]{1,64}\\b").matcher(detail);
+            if(m.find()) code=" · "+m.group();
+        }
+        String message;
+        switch(status) {
+            case PackageInstaller.STATUS_FAILURE_ABORTED: message="安装已中止，系统未说明是否由你取消。";break;
+            case PackageInstaller.STATUS_FAILURE_BLOCKED: message="系统阻止了安装，请检查应用安装权限。";break;
+            case PackageInstaller.STATUS_FAILURE_STORAGE: message="安装空间不足。";break;
+            case PackageInstaller.STATUS_FAILURE_CONFLICT: message="安装包与现有应用冲突。";break;
+            case PackageInstaller.STATUS_FAILURE_INVALID: message="系统未认可这个安装包。";break;
+            case PackageInstaller.STATUS_FAILURE_INCOMPATIBLE: message="此安装包与手机不兼容。";break;
+            case PackageInstaller.STATUS_FAILURE_TIMEOUT: message="等待安装确认超时。";break;
+            default: message="系统未完成安装。";
+        }
+        return message+"（系统状态 "+status+code+"）";
+    }
+
     public static final class Result extends BroadcastReceiver {
         @Override public void onReceive(Context c,Intent data) {
             if(pending<0 || data.getIntExtra(PackageInstaller.EXTRA_SESSION_ID,-1)!=pending) return;
@@ -254,7 +384,7 @@ public final class Updater extends LocalPage {
                 Intent next=data.getParcelableExtra(Intent.EXTRA_INTENT);
                 if(next!=null) {
                     if(page==null || !page.visible || page.closed) approval=next;
-                    else try {page.startActivity(next);} catch(Exception e) {page.failed("请重新确认系统安装。");}
+                    else page.confirmSession(next);
                     return;
                 }
             }
@@ -262,7 +392,7 @@ public final class Updater extends LocalPage {
             pending=-1;
             if(page!=null && !page.closed) {
                 if(value==PackageInstaller.STATUS_SUCCESS) page.finish();
-                else page.failed(value==PackageInstaller.STATUS_FAILURE_ABORTED?"已取消更新。":"系统未能安装，原版本仍可使用。");
+                else page.retry(reason(value,data));
             }
         }
     }
