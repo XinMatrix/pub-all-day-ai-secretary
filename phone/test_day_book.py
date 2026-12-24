@@ -1,0 +1,152 @@
+import datetime as dt
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import day_book
+import skills80
+from test_skills80 import Response, choice
+
+
+class Journal(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.owner = self.root / "fixture"
+        self.owner.write_bytes(b"device A")
+        self.book = day_book.DayBook(self.root, self.owner)
+        self.now = dt.datetime(2026,12,21,17,5,2)
+        # Portable unit tests only. Integration uses the actual Windows EFS provider.
+        self.encoding = patch("day_book.encrypted")
+        self.encoding.start()
+        self.addCleanup(self.encoding.stop)
+
+    def add(self, text, active=False):
+        self.now += dt.timedelta(seconds=1)
+        return self.book.record(text, text, active, self.now)
+
+    def ask(self, q):
+        return self.book.answer(q, self.now)
+
+    def test_rewake_after_half_hour_and_restart(self):
+        self.add("晚上吃火锅。")
+        self.assertIn("火锅", self.ask("晚上吃什么？"))
+        row = self.add("算了，改吃麻食。", True)
+        self.assertEqual(self.book.confirm(row, "改吃麻食"), "好，晚上改吃麻食。")
+        self.now += dt.timedelta(minutes=30)
+        self.book = day_book.DayBook(self.root,self.owner)
+        self.assertTrue(self.ask("晚上吃什么来着？").startswith("麻食"))
+        self.assertNotIn("火锅", self.book.page(self.now)["summary"])
+        self.assertNotIn("麻食", self.ask("我刚才说了什么"))
+        self.add("晚上不吃了。")
+        self.assertIn("取消", self.ask("今晚吃啥"))
+        self.assertFalse(self.book.today(self.now))
+
+    def test_no_unearned_certainty(self):
+        for text in ["他说明天吃鱼", "如果晚上吃饺子", "晚上吃饭吗", "别人说晚上吃粉", "晚上要不要吃面", "明天晚上吃饭"]:
+            self.add(text)
+        self.assertIsNone(self.ask("晚饭吃什么"))
+        self.add("今天晚上可能吃火锅")
+        self.assertIn("还没定",self.ask("今晚吃什么"))
+        self.add("我今天晚上想吃麻省")
+        self.assertIn("麻食",self.ask("晚上吃啥"))
+        self.assertEqual(self.ask("我刚才说了什么")[-2:], "麻省")
+
+    def test_header_directory_before_raw_limited_reads(self):
+        for i in range(25):
+            self.add(f"无关内容 {i}")
+        self.add("下午三点去车站")
+        row = self.add("晚上吃面")
+        path = self.book.path(self.now)
+        self.assertEqual(path.name, "2026_12_21.txt")
+        lines = path.read_text(encoding="utf8").splitlines()
+        self.assertIn("晚餐吃面",lines[1])
+        self.assertLess(lines.index(day_book.MARK.strip()),len(lines)-1)
+        with patch.object(self.book,"original",wraps=self.book.original) as read:
+            first = self.book.page(self.now)
+            self.assertEqual(len(first["entries"]),12)
+            self.assertEqual(len(self.book.page(self.now, first["before"])["entries"]),12)
+            self.assertIn("车站",self.ask("今天有什么安排"))
+            read.assert_not_called()
+            self.assertIn("车站",self.ask("查一下车站的记录"))
+            self.assertEqual(read.call_count,1)
+            self.assertIn("吃面",self.ask("晚上吃啥"))
+            self.assertEqual(read.call_count,2)
+            self.assertEqual(read.call_args.args[-1].uid, row.uid)
+
+    def test_day_summary_then_time_lookup(self):
+        self.add("去取纸箱")
+        self.now += dt.timedelta(minutes=11)
+        self.add("晚饭吃面")
+        with patch.object(self.book,"original",wraps=self.book.original) as read:
+            self.assertIn("面",self.ask("今天的日记简介"))
+            read.assert_not_called()
+            self.assertIn("纸箱",self.ask("2026年12月21日下午5点05分我说了什么"))
+            self.assertEqual(read.call_count,1)
+            self.assertNotIn("纸箱",self.ask("昨天17:05的记录"))
+            self.assertEqual(read.call_count,1)
+        self.assertIn("核对",self.ask("12月32号的日记简介"))
+
+    def test_archive_keeps_exact_text_and_separates_devices(self):
+        text = "语音 | 测试\n原始时间轴\n不执行"
+        row = self.add(text)
+        self.assertEqual(self.book.page(self.now, uid=row.uid)["raw"],text)
+        self.owner.write_bytes(b"device B")
+        self.assertEqual(self.book.page(self.now)["entries"],[])
+        with self.assertRaises(ValueError):
+            self.book.page(self.now, uid=row.uid)
+
+    def test_failed_write_preserves_old_book(self):
+        self.add("早餐吃面包")
+        with patch("day_book.encrypted",side_effect=OSError()):
+            self.assertRaises(OSError,self.add,"中午吃面")
+        self.assertEqual(len(list(self.book.path(self.now).parent.iterdir())),1)
+        self.assertIn("面包",self.ask("早上吃什么"))
+        self.assertIsNone(self.ask("中午吃什么"))
+
+    def test_midnight_and_late_ai(self):
+        first = self.add("晚上吃火锅")
+        self.add("改吃麻食",True)
+        self.book.annotate(self.now,first.uid,("待定","火锅","火锅"))
+        self.now += dt.timedelta(days=1)
+        self.assertIsNone(self.ask("晚上吃什么"))
+        self.assertTrue(self.ask("昨天晚饭吃什么").startswith("麻食"))
+
+    def test_commitment_is_only_a_suggestion(self):
+        self.add("我答应给同事回电话")
+        self.add("我答应给同事回电话")
+        self.assertEqual(len(self.book.today(self.now)),1)
+        self.assertIn("待确认",self.ask("今天有什么待办"))
+        self.assertIsNone(self.ask("提醒我今晚吃饭"))
+
+    def test_active_exit_and_cancellation(self):
+        self.add("晚饭吃鱼")
+        self.book.record("马斯克，晚上吃啥", "晚上吃啥", True, self.now, speech_only=True)
+        self.add("算了", True)
+        self.assertIn("取消",self.ask("晚饭吃什么"))
+
+    def test_later_keywords_only_retrieve_one_source(self):
+        raw = "关于现场的细节这边需要重新整理和反复核对之后再记录一个紫色信封"
+        r = self.add(raw)
+        self.book.annotate(self.now,r.uid,("日常","重新整理","紫色信封"))
+        self.assertIn("紫色信封",self.ask("关于信封的原话"))
+
+
+class BackgroundIndex(unittest.IsolatedAsyncioTestCase):
+    async def test_model_is_confined_to_current_clip_and_cannot_call_tools(self):
+        text = "我想去书店看看"
+        for obj, ok in [(dict(kind="待定",title="去书店",tags=["书店"]),True),
+                        (dict(kind="安排",title="去书店",tags=["书店"]),False),
+                        (dict(kind="日常",title="去书店",tags=["车站"]),False),
+                        (dict(action="remind",title="去书店"),False)]:
+            with patch("aiohttp.ClientSession.post",return_value=Response({"choices":[choice(obj)]})) as post:
+                import aiohttp
+                async with aiohttp.ClientSession() as client:
+                    result = await skills80.organize(client,"test",text,None,None)
+                self.assertEqual(bool(result),ok)
+                self.assertEqual(post.call_count,1)
+                messages = post.call_args.kwargs["json"]["messages"]
+                self.assertEqual(len(messages),2)
+                self.assertEqual(messages[-1]["content"],text)

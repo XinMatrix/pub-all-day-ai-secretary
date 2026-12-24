@@ -23,7 +23,8 @@ import cloud_link
 import app_update
 from voice_codec import QuietDecoder
 from traffic import VoiceUsage
-from trusted_phone import TrustedPhone, VOICE_MODES
+from day_book import DayBook
+from trusted_phone import TrustedPhone, VOICE_MODES, DAY_MODES
 from aiohttp import web
 from conversation import ADDRESS, Conversation, Decision, SYSTEM, SYLLABLES, wake_prompt, direct_reply
 from wake import Model, Receipts
@@ -113,7 +114,7 @@ def token_counts(usage):
     return hit, prompt - hit, output
 
 
-async def deepseek(client, key, pcm, emit, prior=None, usage=None, prepare=None, assistant=None):
+async def deepseek(client, key, pcm, emit, prior=None, usage=None, prepare=None, assistant=None, daily=None):
     headers = {"Authorization": "Bearer " + key}
     def upload():
         data = aiohttp.FormData()
@@ -151,6 +152,10 @@ async def deepseek(client, key, pcm, emit, prior=None, usage=None, prepare=None,
         corrected = fixed != prompt
         if corrected:
             messages[-1] = dict(role="user", content=fixed)
+    if daily and messages and not continuing:
+        answer = await daily(messages[-1]["content"], text)
+        if answer:
+            return answer
     if assistant is not None and not continuing and not corrected:
         return await assistant(client, messages, text)
     if not messages:
@@ -198,6 +203,7 @@ class Lab:
         self.model = None
         self.use_audio = True
         self.archive = archive
+        self.day = DayBook(archive.path, self.phone.file) if self.phone and archive else None
         self.connection = None
         self.key = key
         self.host = (root / "assets/host").read_text().strip()
@@ -467,9 +473,9 @@ class Lab:
                     await writer.drain()
                     return
                 decoder = QuietDecoder(self.opus) if quiet else self.opus.decoder()
-            if mode in (b"assist/2", b"assist-auto/2", b"talk/2") and not self.phone:
+            if not self.phone and (mode in DAY_MODES or mode in (b"assist/2", b"assist-auto/2", b"talk/2")):
                 return
-            assistant_mode = mode if mode in (b"assist/1", b"assist-auto/1", b"assist/2", b"assist-auto/2", b"talk/2") else None
+            assistant_mode = mode if mode in DAY_MODES or mode in (b"assist/1", b"assist-auto/1", b"assist/2", b"assist-auto/2", b"talk/2") else None
             if assistant_mode == b"talk/2":
                 mode = b"cloud-barge-chat"
             elif assistant_mode:
@@ -527,7 +533,8 @@ class Lab:
 
     async def stream(self, reader, writer, cloud, started, record=False, barge=False, multi=False,
                      assistant_mode=None, decoder=None):
-        captions = assistant_mode in (b"assist/2", b"assist-auto/2", b"talk/2")
+        day = self.day if assistant_mode in DAY_MODES and record else None
+        captions = assistant_mode in DAY_MODES or assistant_mode in (b"assist/2", b"assist-auto/2", b"talk/2")
         sparse = isinstance(decoder, QuietDecoder)
         self.metrics.update(silent=0, local_wakes=0, codec="Opus" if decoder else "PCM", audio_bytes=0)
         queue = asyncio.Queue(maxsize=3)
@@ -601,6 +608,14 @@ class Lab:
             except Exception:
                 self.note("自动记忆筛选未完成，本段跳过")
 
+        async def organize(client, row, text, stamp):
+            try:
+                info = await skills80.organize(client, self.key, text, self.usage, token_counts)
+                if info:
+                    await asyncio.to_thread(day.annotate, stamp, row.uid, info)
+            except Exception:
+                self.note("日记整理未完成，保留本地索引")
+
         async def transcribe():
             nonlocal last_turn, expires, processing, generation
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20, connect=5), trust_env=False) as client:
@@ -613,6 +628,7 @@ class Lab:
                     calls = 0
                     caption = prefix = ""
                     corrected = False
+                    control = False
 
                     def measured(kind, value):
                         nonlocal phase, calls
@@ -622,7 +638,7 @@ class Lab:
                         phase = "转写解析" if kind == "asr" else "回答格式校验"
 
                     def prepare(text):
-                        nonlocal phase, prompted, caption, prefix, corrected
+                        nonlocal phase, prompted, caption, prefix, corrected, control
                         if turn != generation:
                             return []
                         old_epoch = chat.epoch
@@ -638,6 +654,8 @@ class Lab:
                             prompt = messages[-1]["content"]
                             fixed = polish.in_context(messages)
                             corrected = fixed != prompt
+                            control = (direct_reply(prompt) is not None or
+                                       len(messages) >= 2 and messages[-2]["role"] == "user")
                             prefix = text[:-len(prompt)] if text.endswith(prompt) else ""
                             caption = polish.light(prefix + fixed)
                         if chat.epoch != old_epoch and chat.active:
@@ -645,12 +663,34 @@ class Lab:
                         phase = "对话请求"
                         return messages
 
+                    stamp = datetime.datetime.now() - datetime.timedelta(seconds=ts-closed)
+
+                    async def daily(prompt, raw):
+                        if turn != generation:
+                            return None
+                        try:
+                            reply = await asyncio.to_thread(day.answer, prompt, stamp)
+                            row = await asyncio.to_thread(day.record, raw, prompt, True, stamp,
+                                                          speech_only=bool(reply))
+                            if not reply:
+                                reply = day.confirm(row, prompt)
+                        except Exception:
+                            self.note("日记不可用，未写入明文")
+                            return None
+                        if not reply or turn != generation:
+                            return None
+                        self.metrics["replies"] += 1
+                        self.metrics.update(voice_status="已在本机回答", voice_error="")
+                        await send({"assistant": dict(action="result", private=True, text=reply)})
+                        # Only a placeholder enters subsequent online conversations.
+                        return Decision("reply", "已在本机处理。", prompt)
+
                     async def assistant(client, messages, text):
                         nonlocal phase
                         if turn != generation:
                             return None
                         if not messages:
-                            if assistant_mode in (b"assist-auto/1", b"assist-auto/2") and not chat.active:
+                            if assistant_mode in (b"assist-auto/1", b"assist-auto/2", b"assist-auto/3") and not chat.active:
                                 if len(passive_jobs) < 2:
                                     job = asyncio.create_task(ambient(client, text, turn))
                                     passive_jobs.add(job)
@@ -703,11 +743,35 @@ class Lab:
                                 await asyncio.to_thread(self.archive.transcript, path, text[5:])
                             except Exception:
                                 self.note("文字存储失败，录音已保留")
+                        if (day and path and text.startswith("转写 · ") and
+                                (control or not prompted and
+                                 (confirmed or prior is not None or wake_prompt(text[5:]) is not None))):
+                            try:
+                                await asyncio.to_thread(day.record, text[5:], text[5:], True, stamp,
+                                                        speech_only=True)
+                            except Exception:
+                                self.note("日记不可用，未写入明文")
+                        # An early wake may supersede a queued passive clip. Keep its note,
+                        # but never authorize a reply or an action on that stale generation.
+                        if (day and path and text.startswith("转写 · ") and not prompted and
+                                not confirmed and prior is None and wake_prompt(text[5:]) is None):
+                            raw = text[5:]
+                            try:
+                                row = await asyncio.to_thread(day.record, raw, raw, False, stamp)
+                                if (assistant_mode == b"assist-ai/3" and row.title != "未提取"
+                                        and len(passive_jobs) < 2):
+                                    job = asyncio.create_task(organize(client, row, raw, stamp))
+                                    passive_jobs.add(job)
+                                    job.add_done_callback(passive_jobs.discard)
+                            except Exception:
+                                self.note("日记不可用，未写入明文")
                     try:
                         if chat:
                             if not captions and chat.active and turn == generation:
                                 await progress("recognizing", "正在识别语音")
                             options = {"assistant": assistant} if assistant_mode and assistant_mode != b"talk/2" else {}
+                            if day and path:
+                                options["daily"] = daily
                             result = await deepseek(client, self.key, clip, deliver, usage=measured,
                                                     prepare=prepare, **options)
                             if result and turn == generation:
@@ -1111,6 +1175,7 @@ def main(meter=None):
             import segno
             from agent import Agent
             lab.agent = Agent(knowledge)
+            lab.agent.day = lab.day
             knowledge.stores = lab.agent.stores
         lab.secretary = Secretary(knowledge)
     if args.relay:

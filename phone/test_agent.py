@@ -67,6 +67,27 @@ class Background(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(task, 3)
             bind.assert_awaited_once()
 
+    async def test_journal_is_separate_from_alarm_and_profile(self):
+        from day_book import DayBook
+        a = self.agent
+        owner = self.library.root / "fixture"
+        owner.write_bytes(b"test")
+        a.day = DayBook(self.library.root,owner)
+        now = dt.datetime.now()
+        raw = "我答应去还书"
+        with patch("day_book.encrypted"):
+            r = a.day.record(raw,raw,False,now)
+        with patch.object(a.plan, "load", side_effect=AssertionError()):
+            page = a.request(dict(op="journal",day=now.date().isoformat()))
+            self.assertNotIn("raw",page["entries"][0])
+            self.assertEqual(a.request(dict(op="journal",day=page["day"],uid=r.uid))["raw"],raw)
+        self.assertEqual(a.request(dict(op="today"))["daily"][0]["title"],"去还书")
+        self.assertEqual(a.plan.load()["added"],[])
+        req = dict(op="add",text="去还书",at=(now+dt.timedelta(hours=1)).isoformat(timespec="minutes"))
+        self.assertFalse(a.request(req)["daily"])
+        a.request(req)
+        self.assertEqual(len(a.plan.load()["added"]),1)
+
     async def test_controls(self):
         req = self.agent.request
         at = dt.datetime.now() + dt.timedelta(days=1)

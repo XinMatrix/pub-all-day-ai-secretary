@@ -164,11 +164,16 @@ class Agent:
         return dict(running=self.running, reminders=self.healthy,
                     configured=self.receiver.configured, transfer=self.receiver.status)
 
+    day = None
+
     def request(self, req):
         op = req["op"]
         if op == "receive":
             return self.receiver.begin(req["password"])
         with self.lock:
+            if op == "journal" and self.day:
+                date = dt.date.fromisoformat(req["day"])
+                return self.day.page(date, req.get("before", ""), req.get("uid", ""))
             state = self.plan.load()
             if op == "poll":
                 return dict(notice=state.get("notice", ""), **self.diagnostics())
@@ -180,7 +185,9 @@ class Agent:
                 at = dt.datetime.fromisoformat(req["at"])
                 if not 1 <= len(text) <= 300 or at.tzinfo or at <= now:
                     raise ValueError()
-                self.plan.add(text, at)
+                if not any(r["text"] == text and dt.datetime.fromisoformat(r["at"]) == at
+                           for r in state["added"]):
+                    self.plan.add(text, at)
             elif op in ("close", "later", "reopen"):
                 row = next(r for r in self.knowledge.rows() if r["kind"] in ("task", "calendar")
                            and token(r) == req["id"] and bool(r.get("closed_at")) == (op == "reopen")
@@ -196,7 +203,14 @@ class Agent:
             closed = sorted((r for r in rows if r.get("closed_at")), key=lambda r: r["closed_at"], reverse=True)
             items.extend(dict(id=token(row), text=row["text"][:300], label="已完成", done=True)
                          for row in closed[:10])
-            return dict(items=items, active=state["active"], notice=state.get("notice", ""),
+            daily = []
+            if self.day:
+                try:
+                    added = {r["text"] for r in state["added"] if r["at"] >= now.date().isoformat()}
+                    daily = [r for r in self.day.today(now) if r["title"] not in added]
+                except Exception:
+                    daily = None
+            return dict(items=items, daily=daily, active=state["active"], notice=state.get("notice", ""),
                         brief=briefing(rows, now)[:1600], **self.diagnostics())
 
     async def session(self, reader, writer):

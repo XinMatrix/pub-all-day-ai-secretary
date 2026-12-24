@@ -85,7 +85,7 @@ public class Mic extends Service {
         if(active) return START_NOT_STICKY;
         String mode=i.getStringExtra("mode");
         if(mode==null){stopSelf();return START_NOT_STICKY;}
-        assistantMode="assist/1".equals(mode) || "assist-auto/1".equals(mode);
+        assistantMode="assist/3".equals(mode) || "assist-ai/3".equals(mode) || "assist-auto/3".equals(mode);
         cloudMode=bargeMode=assistantMode || mode.endsWith("-chat");
         recordMode="record".equals(mode);
         inChat=thinking=leaveRequested=leaving=false;
@@ -224,8 +224,9 @@ public class Mic extends Service {
             if(finished) return;
             capturing=true;
             running=this;
-            if (assistantMode) log("assist-auto/1".equals(mode) ?
-                "已开启日常记忆筛选 · 长期记录仅存手机" : "仅在对话中处理委托 · 日常记忆筛选关闭");
+            if (assistantMode) log("assist-auto/3".equals(mode) ?
+                "已开启日常记忆筛选 · 长期记录仅存手机" : "assist-ai/3".equals(mode) ?
+                "已开启后台 AI 整理" : "日记使用本地索引");
             state=(recordMode?"电脑记录中":"收音中")+(cloud?" · 云端转写":" · 仅局域网");
             ui.post(()->{
                 if(finished) return;
@@ -366,7 +367,7 @@ public class Mic extends Service {
                 JSONObject event=new JSONObject(line);
                 if (event.has("assistant") && assistantMode) {
                     JSONObject task=event.getJSONObject("assistant");
-                    boolean privateAnswer="recall".equals(task.optString("action")) || "agenda".equals(task.optString("action"));
+                    boolean privateAnswer=task.optBoolean("private") || "recall".equals(task.optString("action")) || "agenda".equals(task.optString("action"));
                     Assistant.accept(this,task,true,() -> !finished && !leaving && token==generation && running==this,reply -> {
                         if (privateAnswer) {
                             if (!Assistant.unlocked(this)) return;

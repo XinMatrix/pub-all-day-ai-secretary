@@ -18,7 +18,7 @@ public final class Today extends LocalPage {
     private static final int JOB=8023;
     private static final String CHANNEL="daily23";
     private static long last;
-    private LinearLayout body;
+    private LinearLayout body,phone;
     private TextView status;
     private int generation;
     private boolean visible;
@@ -98,7 +98,15 @@ public final class Today extends LocalPage {
         label(column,"今天",27);
         status=label(column,"正在连接电脑…",14);
         button(column,"刷新",v->load("today",null));
-        button(column,"新建提醒",v->add());
+        button(column,"按日期查语音日记",v->{
+            java.time.LocalDate now=java.time.LocalDate.now();
+            new DatePickerDialog(this,(p,y,m,d)->journal(java.time.LocalDate.of(y,m+1,d).toString(),"",""),
+                now.getYear(),now.getMonthValue()-1,now.getDayOfMonth()).show();
+        });
+        button(column,"新建提醒",v->add(""));
+        phone=new LinearLayout(this);
+        phone.setOrientation(LinearLayout.VERTICAL);
+        column.addView(phone);
         body=new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         column.addView(body);
@@ -107,14 +115,84 @@ public final class Today extends LocalPage {
         super.onResume(); visible=true;load("today",null);
     }
     @Override protected void onPause() {
-        visible=false;generation++;body.removeAllViews();status.setText("");
+        visible=false;generation++;body.removeAllViews();phone.removeAllViews();status.setText("");
         super.onPause();
     }
 
-    private void add() {
+    private void journal(String date,String before,String uid) {
+        if(!visible || !Assistant.unlocked(this)) return;
+        int turn=++generation;
+        status.setText("正在查日记…");
+        IO.execute(()->{
+            try {
+                JSONObject msg=call(this,new JSONObject().put("op","journal").put("day",date)
+                    .put("before",before).put("uid",uid));
+                runOnUiThread(()->{
+                    if(turn!=generation || !visible || !Assistant.unlocked(this)) return;
+                    status.setText(date+" · 语音日记");
+                    if(!uid.isEmpty()){
+                        new AlertDialog.Builder(this).setTitle(msg.optString("time")+" · 原始转写")
+                            .setMessage(msg.optString("raw")).setPositiveButton("返回目录",null).show();
+                        return;
+                    }
+                    body.removeAllViews();
+                    phone.removeAllViews();
+                    label(body,"当天简介",18);
+                    label(body,msg.optString("summary"),16);
+                    button(body,"回到今天",v->load("today",null));
+                    JSONArray entries=msg.optJSONArray("entries");
+                    if(entries==null || entries.length()==0) label(body,"这一天没有日记。",15);
+                    else for(int i=0;i<entries.length();i++){
+                        JSONObject r=entries.optJSONObject(i);
+                        label(body,r.optString("time")+"  ·  "+r.optString("kind")+"  ·  "+r.optString("source"),14);
+                        button(body,r.optString("title"),v->journal(date,"",r.optString("id")));
+                    }
+                    String next=msg.optString("before");
+                    if(!next.isEmpty()) button(body,"更早的记录",v->journal(date,next,""));
+                    scroll.scrollTo(0,0);
+                });
+            } catch(Exception e){
+                runOnUiThread(()->{if(turn==generation) status.setText("日记暂时不可用，请检查电脑归档。");});
+            }
+        });
+    }
+
+    private void localReminders(int turn) {
+        phone.removeAllViews();
+        NoteStore.IO.execute(()->{
+            try {
+                JSONArray notes=new NoteStore(this).identified();
+                runOnUiThread(()->{
+                    if(turn!=generation || !visible || !Assistant.unlocked(this)) return;
+                    boolean first=true;
+                    for(int i=notes.length()-1;i>=0;i--){
+                        JSONObject row=notes.optJSONObject(i);
+                        String id=row.optString("id");
+                        long at=Reminder.when(this,id);
+                        if(at<=0) continue;
+                        if(first){ label(phone,"手机提醒",18);first=false; }
+                        String repeat=Reminder.rule(this,id);
+                        label(phone,Schedule.label(repeat)+" "+java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(at)),14);
+                        label(phone,row.optString("text"),17);
+                        if(repeat.isEmpty()) button(phone,"改期",v->Reminder.choose(this,id,()->load("today",null)));
+                        button(phone,repeat.isEmpty()?"完成":"停止重复提醒",v->
+                            new AlertDialog.Builder(this).setMessage("取消这条手机提醒？原记录仍保留在手机。")
+                            .setNegativeButton("返回",null).setPositiveButton("确认",(d,w)->{
+                                Reminder.cancel(this,id); load("today",null);
+                            }).show());
+                    }
+                });
+            } catch(Exception e){
+                runOnUiThread(()->{if(turn==generation) label(phone,"暂时无法读取手机提醒",14);});
+            }
+        });
+    }
+
+    private void add(String suggestion) {
         LocalDateTime now=LocalDateTime.now().plusMinutes(15);
         EditText text=new EditText(this);
         text.setHint("提醒我做什么");
+        text.setText(suggestion);
         new AlertDialog.Builder(this).setTitle("新建提醒").setView(text)
             .setPositiveButton("选择日期",(d,i)->{
                 String value=text.getText().toString().trim();
@@ -132,6 +210,7 @@ public final class Today extends LocalPage {
         if(!visible||!Assistant.unlocked(this)) return;
         int turn=++generation;
         status.setText("正在更新…");body.removeAllViews();
+        localReminders(turn);
         IO.execute(()->{
             try {
                 JSONObject request=new JSONObject().put("op",op);
@@ -164,6 +243,15 @@ public final class Today extends LocalPage {
         status.setText((msg.optBoolean("reminders")?"电脑在线":"提醒检查异常")+" · "+hint);
         getSharedPreferences("daily",0).edit().putString("seen",revision(msg)).apply();
         getSystemService(NotificationManager.class).cancel(JOB);
+        JSONArray rowsToday=msg.optJSONArray("daily");
+        if(rowsToday!=null && rowsToday.length()>0){
+            label(body,"今天听到的 · 尚未设提醒",18);
+            for(int i=0;i<rowsToday.length();i++){
+                JSONObject item=rowsToday.optJSONObject(i);
+                label(body,item.optString("text"),16);
+                button(body,"确认并选提醒时间",v->add(item.optString("title")));
+            }
+        } else if(msg.has("daily") && msg.isNull("daily")) label(body,"日记暂时不可用",14);
         label(body,msg.optString("brief"),15);
         boolean enabled=msg.optBoolean("active");
         button(body,enabled?"关闭每日简报和日程提醒":"开启每日简报和日程提醒",v->load("enable",!enabled));
