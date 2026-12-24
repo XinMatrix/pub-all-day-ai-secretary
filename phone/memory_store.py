@@ -10,14 +10,22 @@ from pathlib import Path
 
 from pc_archive import Archive, protect, unprotect
 
-SOURCES = {"manual": "手动", "calendar": "日历", "contact": "联系人",
+from phone_snapshot import validate_reading
+
+SOURCES = {"phone": "手机查询结果", "manual": "手动", "calendar": "日历", "contact": "联系人",
            "alarm": "闹钟", "photo": "照片信息", "video": "视频信息",
            "location": "粗略位置", "memo": "备忘录", "voice": "语音",
            "auto": "自动提取", "text": "文字委托", "reminder": "提醒", "notification": "通知摘录"}
 
 
 def validate(item):
-    if (type(item) is not dict or set(item) != {"id", "revision", "confirmed", "source", "text"}
+    keys = {"id", "revision", "confirmed", "source", "text"}
+    if type(item) is dict and item.get("source") == "phone":
+        keys.add("snapshot")
+        validate_reading(item.get("snapshot"))
+        if item.get("revision") != 1:
+            raise ValueError("Device readings are immutable")
+    if (type(item) is not dict or set(item) != keys
             or type(item["id"]) is not str or not re.fullmatch("[a-f0-9]{32}", item["id"])
             or type(item["revision"]) is not int or not 1 <= item["revision"] <= 2147483647
             or type(item["confirmed"]) is not int or not 0 < item["confirmed"] <= 253402300799999

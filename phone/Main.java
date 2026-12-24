@@ -11,6 +11,7 @@ import android.view.*;
 import android.widget.*;
 
 public class Main extends LocalPage {
+    private final PhoneActions phoneActions=new PhoneActions(this);
     private VoiceLight light;
     private TextView status, greeting, hint, response, listen;
     private EditText input;
@@ -53,6 +54,7 @@ public class Main extends LocalPage {
         response.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         response.setSaveEnabled(false);
         response.setOnClickListener(v -> {
+            if (Assistant.reading!=null) {phoneActions.select(Assistant.reading);return;}
             org.json.JSONObject item=Assistant.selected;
             if (item!=null && Assistant.unlocked(this) && SystemClock.elapsedRealtime()<Assistant.until) {
                 startActivity(new Intent(this,Notes.class).putExtra("focus",item.optString("id")));
@@ -114,15 +116,24 @@ public class Main extends LocalPage {
         send=new ImageButton(this);
         send.setBackground(surface(SOFT,26));
         send.setImageDrawable(icon("send",ACCENT));
-        send.setContentDescription("发送");
         send.setOnClickListener(v -> submit());
+        send.setOnLongClickListener(v -> phoneActions.local(input.getText().toString()));
+        send.setContentDescription("发送，长按仅在手机查找");
         bar.addView(send,dp(48),dp(48));
+    }
+
+    void consumeLocalQuery() {
+        input.setText("");
+        column.requestFocus();
+        getSystemService(android.view.inputmethod.InputMethodManager.class)
+            .hideSoftInputFromWindow(input.getWindowToken(),0);
     }
 
     private boolean options() {
         new AlertDialog.Builder(this).setTitle("聆听与权限")
-            .setItems(new String[]{"管理权限","这次也帮我记下日常对话","语音对话，不保存录音","只测声音","仅在电脑保存录音","扫码连接电脑","改回家庭网络"},
+            .setItems(new String[]{"管理权限","这次也帮我记下日常对话","语音对话，不保存录音","只测声音","仅在电脑保存录音","扫码连接电脑","改回家庭网络","仅在手机查找"},
                 (d,i) -> {
+                    if (i==7) {phoneActions.local(input.getText().toString());return;}
                     if (i==0) { open(Info.class); return; }
                     if (Mic.active) { toast("请先停止聆听"); return; }
                     if (i==5) {open(LinkCamera.class);return;}
@@ -217,6 +228,7 @@ public class Main extends LocalPage {
             if (!active && now>=nextCheck) check();
             if (!Assistant.unlocked(Main.this) || (Assistant.draft!=null ?
                 now>=Assistant.expiry : !Assistant.last.isEmpty() && now>=Assistant.until)) Assistant.clear();
+            phoneActions.expire();
             shown=Assistant.draft;
             String answer=Assistant.sending?"正在处理…":Assistant.last;
             if (shown!=null) answer+="\n"+shown.optString("body");
@@ -266,6 +278,7 @@ public class Main extends LocalPage {
 
     @Override protected void onPause() {
         Assistant.UI.removeCallbacks(refresh);
+        phoneActions.dismiss();
         Assistant.visible=false;
         Assistant.clear();
         response.setText("");

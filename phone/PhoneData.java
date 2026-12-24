@@ -24,7 +24,8 @@ final class PhoneData {
         Collections.addAll(kinds,DeviceData.KINDS);
         TYPES=Collections.unmodifiableSet(kinds);
     }
-    static final ExecutorService READERS=Executors.newFixedThreadPool(2);
+    static final ExecutorService READERS=new ThreadPoolExecutor(2,2,0,TimeUnit.SECONDS,
+        new ArrayBlockingQueue<>(4),new ThreadPoolExecutor.DiscardOldestPolicy());
 
     static String clean(String s,int limit) {
         if (s==null) return "";
@@ -37,11 +38,16 @@ final class PhoneData {
         final String kind;
         final long measured=System.currentTimeMillis();
         final JSONArray rows=new JSONArray();
+        final List<String> ids=new ArrayList<>();
+        final List<Long> confirmations=new ArrayList<>();
+        final Map<Integer,Uri> files=new HashMap<>();
         String status="empty", message="没有找到符合条件的内容。";
         Result(String kind) {this.kind=kind;}
         Result fail(String code,String hint) {status=code;message=hint;return this;}
         void add(String text,JSONObject fields) throws JSONException {
             if (rows.length()>=LIMIT) return;
+            ids.add(NoteStore.newId());
+            confirmations.add(0L);
             rows.put(fields.put("display",text));
             status="ok";
         }
@@ -172,6 +178,7 @@ final class PhoneData {
                     String name=clean(row.getString(0),128);
                     if (!matches(name,q)) continue;
                     long size=row.isNull(1)?-1:row.getLong(1);
+                    r.files.put(r.rows.length(),uri);
                     r.add(name+"  "+(size<0?"大小未知":android.text.format.Formatter.formatFileSize(c,size)),
                         new JSONObject().put("name",name).put("mime",type).put("bytes",size));
                 }
@@ -189,13 +196,15 @@ final class PhoneData {
         String kind=task.optString("kind");
         long deadline=SystemClock.elapsedRealtime()+20000;
         READERS.execute(()->{
-            if (!live.getAsBoolean() || turn!=Assistant.screen || !Assistant.visible) return;
+            if (!live.getAsBoolean() || turn!=Assistant.screen || !Assistant.visible || SystemClock.elapsedRealtime()>=deadline) return;
             Result result=query(c,kind,task.optString("query"),
                 ()->live.getAsBoolean() && Assistant.visible && turn==Assistant.screen);
             Assistant.UI.post(()->{
                 if (!live.getAsBoolean() || turn!=Assistant.screen || !Assistant.visible || !Assistant.unlocked(c)) return;
                 boolean valid=SystemClock.elapsedRealtime()<deadline && (!"ok".equals(result.status) || allowed(c,kind));
-                Assistant.display(turn,valid?result.render():"查询已过期，请重试。",null);
+                boolean selectable=valid && "ok".equals(result.status) && !"notifications".equals(kind);
+                Assistant.display(turn,valid?result.render()+(selectable?"\n\n轻点选择操作":""):"查询已过期，请重试。",null);
+                if (selectable) Assistant.reading=result;
                 if (speak!=null) speak.accept(valid && "ok".equals(result.status)?"结果已显示在手机上。":"请查看手机提示。");
             });
         });

@@ -15,7 +15,39 @@ from memory_store import MemoryStore, validate
 ITEM = dict(id="1a"*16, revision=1, text="虚构条目 Δ / 套件", source="manual", confirmed=1700000000123)
 
 
+POSITION = dict(latitude=12.25, longitude=-26, accuracyMeters=5, time=1700000000000, source="gps",
+                coordinateSystem="android", precisePermission=True, mock=True)
+READING = ITEM | dict(source="phone", snapshot=dict(v=1, kind="location", measured=1700000000100, data=POSITION))
+
+
 class Schema(unittest.TestCase):
+    def test_device_envelope(self):
+        self.assertEqual(validate(READING), READING)
+        for update in [dict(v=True),dict(v=2),dict(measured=False),dict(kind="notifications"),
+                       dict(kind="files"),dict(extra=1),dict(kind=[]) ]:
+            with self.assertRaises(ValueError):
+                validate(READING | {"snapshot": READING["snapshot"] | update})
+        for update in [dict(latitude=91),dict(longitude=float("nan")),dict(mock=1),dict(source="foreign"),
+                       dict(uri="content://sample"),dict(accuracyMeters=-1)]:
+            with self.assertRaises(ValueError):
+                validate(READING | {"snapshot": READING["snapshot"] | dict(data=POSITION | update)})
+        for update in [dict(source="manual"),dict(revision=2)]:
+            with self.assertRaises(ValueError):
+                validate(READING | update)
+
+    def test_kinds(self):
+        from skills80 import PHONE_KINDS
+        from phone_snapshot import SCHEMAS
+        self.assertEqual(set(SCHEMAS), PHONE_KINDS - {"notifications"})
+        for kind, fields in SCHEMAS.items():
+            if kind == "location":
+                continue
+            values={k:{int:1,str:"sample",bool:False,list:["audio"]}[t] for k,t in fields.items()}
+            if kind in ("photos","videos"):
+                values["mime"]="image/jpeg" if kind=="photos" else "video/mp4"
+            validate(READING | dict(snapshot=READING["snapshot"] | dict(kind=kind,data=values)))
+
+
     def test_strict_schema(self):
         for extra in [dict(revision=True), dict(source="unknown"), dict(text=" "),
                       dict(id="../"), dict(text="🙂"*251), dict(path="private")]:
@@ -59,6 +91,15 @@ class MemoryTest(unittest.IsolatedAsyncioTestCase):
         w.close()
         await w.wait_closed()
         return result.decode().strip()
+
+    async def test_encrypted_device_reading(self):
+        invalid = READING | dict(snapshot=READING["snapshot"] | dict(kind="notifications"))
+        self.assertEqual(await self.send(invalid), "INVALID")
+        self.assertTrue((await self.send(READING)).startswith("SAVED "))
+        self.assertTrue((await self.send(READING)).startswith("EXISTS "))
+        self.assertEqual([r["item"] for r in self.store.search("Δ")], [READING])
+        for f in (self.store.db, self.root / "events.log"):
+            self.assertNotIn(b"latitude", f.read_bytes())
 
     async def test_replay_update_delete_and_privacy(self):
         self.assertEqual(await self.send(), f"SAVED {ITEM['id']} 1")

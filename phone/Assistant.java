@@ -17,17 +17,20 @@ final class Assistant {
     static volatile long screen;
     static volatile boolean visible;
     static volatile JSONObject selected;
+    static volatile PhoneData.Result reading;
     static volatile long until;
 
     static void clear() {
         screen++;
         last="";
         selected=null;
+        reading=null;
         draft=null;
     }
 
     static void display(long turn,String reply,JSONObject match) {
         if (!visible || screen!=turn) return;
+        reading=null;
         selected=match;
         last=reply;
         until=SystemClock.elapsedRealtime()+60000;

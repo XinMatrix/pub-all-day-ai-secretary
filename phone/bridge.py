@@ -295,7 +295,7 @@ class Lab:
             line = await asyncio.wait_for(reader.readline(), 8)
             if not line.endswith(b"\n") or len(line) > 4096:
                 raise ValueError()
-            item = validate(json.loads(line.decode("utf8")))
+            item = validate(json.loads(line.decode("utf8"), object_pairs_hook=skills80.unique))
             code = await asyncio.to_thread(self.memory.save, item)
             self.sync_counts[code] += 1
             self.note("记忆同步 · " + {"SAVED": "新增", "UPDATED": "更新", "EXISTS": "已存在",
