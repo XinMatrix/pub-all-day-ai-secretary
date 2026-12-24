@@ -25,7 +25,7 @@ summary{cursor:pointer;margin:22px 0}img{background:white;padding:12px;border-ra
 </style><main>
 <header><strong>80 号秘书</strong><span id="status">连接中</span></header>
 <h1>电脑后台</h1>
-<p id="agent"></p>
+<p id="agent"></p><p id="voice" role="status"></p>
 <p><strong id="address"></strong>听到两声提示音后，就可以说话了。</p>
 <section><article>
 <h2>手机扫码安装</h2>
@@ -55,6 +55,8 @@ async function poll(){
  const r=await fetch('/state',{cache:'no-store'});
  const s=await r.json();
  el('status').textContent=s.busy?(s.chat_busy?'正在思考':s.chat_active?'对话中':'聆听中'):s.linked?'已就绪':'等待手机';
+ el('voice').textContent=s.voice_error||s.voice_status||'';
+ el('voice').style.color=s.voice_error?'#ec8b85':'';
  el('legacy').hidden=!!s.personal;
  if(s.agent){
    const names={idle:'等待手机',waiting:'等待上传',processing:'识别中',done:'已完成',retry:'重试中',error:'接收失败',expired:'已过期'};

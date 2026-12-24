@@ -13,7 +13,7 @@ import android.widget.*;
 public class Main extends LocalPage {
     private final PhoneActions phoneActions=new PhoneActions(this);
     private VoiceLight light;
-    private TextView status, greeting, hint, response, listen;
+    private TextView status, greeting, hint, caption, response, listen;
     private EditText input;
     private ImageButton send;
     private LinearLayout actions;
@@ -50,6 +50,12 @@ public class Main extends LocalPage {
         light.setOnLongClickListener(v -> options());
         greeting=center("",29);
         hint=center("",14);
+        caption=center("",15);
+        caption.setSaveEnabled(false);
+        caption.setTextColor(Color.parseColor(ACCENT));
+        caption.setVisibility(View.GONE);
+        caption.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        hint.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         response=center("",18);
         response.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         response.setSaveEnabled(false);
@@ -176,6 +182,7 @@ public class Main extends LocalPage {
     private void submit() {
         String text=input.getText().toString().trim();
         if (text.isEmpty() || Assistant.sending || !ready()) return;
+        Mic.clearVoice();
         if (Assistant.draft!=null) { toast("先确认或放弃这份草稿"); return; }
         if (choices.getBoolean("text",false)) { transmit(text); return; }
         new AlertDialog.Builder(this).setTitle("发送消息？")
@@ -235,20 +242,29 @@ public class Main extends LocalPage {
             String answer=Assistant.sending?"正在处理…":Assistant.last;
             if (shown!=null) answer+="\n"+shown.optString("body");
             boolean empty=answer.isEmpty();
+            if(!Assistant.unlocked(Main.this)) Mic.clearVoice();
+            String stage=active && now<Mic.progressUntil ? Mic.progress : "";
+            boolean error=!stage.isEmpty() && Mic.problem;
+            String words=active && now<Mic.captionUntil ? Mic.caption : "";
+            update(caption,words.isEmpty()?"":"你说  "+words);
+            caption.setVisibility(words.isEmpty()?View.GONE:View.VISIBLE);
             update(status,Mic.reconnecting?"正在重连":online?"●  已连接":issue.isEmpty()?"正在连接":"电脑未连接");
             status.setTextColor(Color.parseColor(online?"#89DBC3":MUTED));
             light.listening(Mic.capturing);
             int hour=java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
             String hello=hour<6?"夜深了":hour<12?"早上好":hour<18?"下午好":"晚上好";
-            update(greeting,!active?hello:!Mic.capturing?"正在连接":Mic.speaking?"正在回答":
+            update(greeting,!active?hello:!Mic.capturing?"正在连接":error?"这次没能回答":
+                !stage.isEmpty()?stage:Mic.speaking?"正在回答":
                 Mic.thinking?"让我想想":Mic.inChat?"我在听":"聆听中");
             update(hint,Mic.reconnecting?(Mic.recordMode?"语音正加密暂存在手机":"断网期间不保存声音"):!online && !issue.isEmpty() ? ("电脑未连接".equals(issue)?getSharedPreferences("network",0).contains("relay")?"请检查网络和电脑上的连接服务":"请打开电脑端，或长按聆听按钮扫码":issue)
+                : error?stage:!stage.isEmpty()?(empty?"聆听中":stage)
                 : !active?"今天想聊些什么？":!Mic.cloudMode?"声音正在传到电脑":Mic.inChat?"可以直接说话":"说「"+wake+"」叫我");
             greeting.setVisibility(empty?View.VISIBLE:View.GONE);
-            hint.setVisibility(empty?View.VISIBLE:View.GONE);
+            hint.setTextColor(Color.parseColor(error?"#FFB9C8":MUTED));
+            hint.setVisibility(empty||active?View.VISIBLE:View.GONE);
             if (!TextUtils.equals(response.getText(),answer)) {
                 response.setText(answer);
-                if (!empty) scroll.post(() -> scroll.smoothScrollTo(0,Math.max(0,response.getTop()-dp(30))));
+                if (!empty) scroll.post(() -> scroll.smoothScrollTo(0,Math.max(0,(words.isEmpty()?response:caption).getTop()-dp(78))));
                 else scroll.scrollTo(0,0);
             }
             response.setVisibility(empty?View.GONE:View.VISIBLE);
@@ -283,6 +299,9 @@ public class Main extends LocalPage {
         phoneActions.dismiss();
         Assistant.visible=false;
         Assistant.clear();
+        Mic.clearVoice();
+        caption.setText("");
+        hint.setText("");
         response.setText("");
         shown=null;
         actions.setVisibility(View.GONE);

@@ -10,6 +10,7 @@ import secrets
 import shutil
 import time
 
+import cloud_link
 from conversation import Decision
 from pc_archive import protect, unprotect
 
@@ -183,9 +184,8 @@ async def reason(client, key, messages, passive, usage, counts, personal=False):
     payload = {"model": "deepseek-flash", "thinking": {"type": "disabled"},
                "max_tokens": 1024, "response_format": {"type": "json_object"},
                "messages": [{"role": "system", "content": instructions}, *messages]}
-    async with client.post(CHAT, headers={"Authorization": "Bearer "+key}, json=payload,
-                           allow_redirects=False) as response:
-        response.raise_for_status()
+    async with cloud_link.post(client, CHAT, {"Authorization": "Bearer "+key},
+                               lambda: {"json": payload}) as response:
         data = await response.json()
         if usage:
             usage("flash", counts(data.get("usage")))

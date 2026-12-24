@@ -260,6 +260,9 @@ class EndToEnd(unittest.IsolatedAsyncioTestCase):
     async def test_wake_to_computer(self):
         msgs = await self.voice("assist/1", "马斯克，帮我算一下", dict(action="calculate", expression="321/3"), "result")
         self.assertIn("107", msgs[-1]["assistant"]["text"])
+        event = next(m for m in msgs if m.get("voice_stage") == "thinking")
+        self.assertIn("帮我算一下", event["transcript"])
+        self.assertNotIn("帮我算一下", (self.path / "events.log").read_text(encoding="utf8"))
         self.assertEqual(self.lab.metrics["lost"], 0)
 
     async def test_explicit_recall(self):
@@ -270,4 +273,28 @@ class EndToEnd(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(msgs[-1]["assistant"]["ambient"])
 
     async def test_default_no_passive_extraction(self):
-        await self.voice("assist/1", "没有唤醒的片段", {}, None)
+        events = await self.voice("assist/1", "没有唤醒的片段", {}, None)
+        self.assertNotIn("没有唤醒的片段", str(events))
+
+    async def test_connect_failure_after_wake(self):
+        import aiohttp
+        failure = aiohttp.ClientConnectorError(None, OSError(10060, "synthetic"))
+        data = Response(dict(text="马斯克，合成提问", duration_ms=900))
+        with patch("aiohttp.ClientSession.post", side_effect=[data, failure, failure]) as post:
+            reader, writer, _ = await self.open("assist/1")
+            try:
+                for seq in range(1, 11):
+                    body = struct.pack("<h", 4100)*1600 if seq<3 else bytes(FRAME)
+                    writer.write(struct.pack(">I", seq)+body)
+                while True:
+                    msg = json.loads(await asyncio.wait_for(reader.readline(), 5))
+                    if msg.get("voice_stage") == "error":
+                        break
+                self.assertIn("网络", msg["text"])
+                self.assertEqual(msg["answer"], msg["text"])
+                self.assertEqual(post.call_count, 3)
+                self.assertEqual(self.lab.metrics["replies"], 0)
+                self.assertTrue(self.lab.metrics["voice_error"])
+            finally:
+                writer.close()
+                await writer.wait_closed()

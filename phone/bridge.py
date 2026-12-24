@@ -18,6 +18,7 @@ from pathlib import Path
 
 import aiohttp
 import skills80
+import cloud_link
 from voice_codec import QuietDecoder
 from traffic import VoiceUsage
 from trusted_phone import TrustedPhone, VOICE_MODES
@@ -112,10 +113,12 @@ def token_counts(usage):
 
 async def deepseek(client, key, pcm, emit, prior=None, usage=None, prepare=None, assistant=None):
     headers = {"Authorization": "Bearer " + key}
-    data = aiohttp.FormData()
-    data.add_field("file", wav_bytes(pcm), filename="sample.wav", content_type="audio/wav")
-    async with client.post(ASR, headers=headers, data=data, allow_redirects=False) as response:
-        response.raise_for_status()
+    def upload():
+        data = aiohttp.FormData()
+        data.add_field("file", wav_bytes(pcm), filename="sample.wav", content_type="audio/wav")
+        return {"data": data}
+
+    async with cloud_link.post(client, ASR, headers, upload) as response:
         data = await response.json()
         if usage:
             ms = data.get("duration_ms")
@@ -124,8 +127,8 @@ async def deepseek(client, key, pcm, emit, prior=None, usage=None, prepare=None,
     if not text:
         await emit("没有识别出文字")
         return
-    await emit("转写 · " + text)
     messages = prepare(text) if prepare else dialogue(text, prior)
+    await emit("转写 · " + text)
     if assistant is not None:
         return await assistant(client, messages, text)
     if not messages:
@@ -133,8 +136,7 @@ async def deepseek(client, key, pcm, emit, prior=None, usage=None, prepare=None,
     payload = {"model": "deepseek-flash", "max_tokens": 256, "thinking": {"type": "disabled"},
                "response_format": {"type": "json_object"},
                "messages": [{"role": "system", "content": SYSTEM}, *messages]}
-    async with client.post(CHAT, headers=headers, json=payload, allow_redirects=False) as response:
-        response.raise_for_status()
+    async with cloud_link.post(client, CHAT, headers, lambda: {"json": payload}) as response:
         result = await response.json()
         if usage:
             usage("flash", token_counts(result.get("usage")))
@@ -270,7 +272,7 @@ class Lab:
             prompt = skills80.short(data["text"], 500)
             self.cloud_session(True)
             try:
-                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=22), trust_env=False) as client:
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20, connect=5), trust_env=False) as client:
                     result = await skills80.reason(client, self.key,
                         [{"role": "user", "content": prompt}], False, self.usage, token_counts,
                         personal=self.secretary is not None)
@@ -281,6 +283,10 @@ class Lab:
             else:
                 task = await self.run_task(result)
             writer.write((json.dumps(task, ensure_ascii=False)+"\n").encode())
+        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+            self.note("文字请求失败 · " + cloud_link.diagnostic(err))
+            message = cloud_link.failure(err, "文字请求").replace("语音服务", "问答服务")
+            writer.write((json.dumps(dict(action="result", text=message)) + "\n").encode())
         except Exception:
             writer.write(b"UNCONFIRMED\n")
         finally:
@@ -448,7 +454,8 @@ class Lab:
             self.busy = owns = True
             self.connection = writer
             started = time.monotonic()
-            self.metrics = dict(frames=0, segments=0, lost=0, db=-96, gap_ms=0, replies=0, saved=0, asr_ms=0)
+            self.metrics = dict(frames=0, segments=0, lost=0, db=-96, gap_ms=0, replies=0, saved=0, asr_ms=0,
+                                voice_status="等待说话", voice_error="")
             if cloud:
                 self.cloud_session(True)
             source = "电脑自测" if str(peer) == self.host else "局域网终端"
@@ -462,6 +469,7 @@ class Lab:
         finally:
             if owns:
                 self.voice_usage.flush()
+                self.metrics.update(chat_active=False, chat_busy=False, voice_status="本轮已结束")
                 self.busy = False
                 self.connection = None
                 if cloud:
@@ -509,6 +517,7 @@ class Lab:
         def announce(clip_id, source, ms):
             msg = receipts.wake(clip_id, source, ms)
             if msg:
+                self.metrics.update(voice_status="已唤醒", voice_error="")
                 writer.write((json.dumps(msg, ensure_ascii=False) + "\n").encode())
 
         async def send(obj):
@@ -524,6 +533,16 @@ class Lab:
                 self.metrics["replies"] += 1
                 self.note("已下发对话回答" if multi else "已下发唤醒回答")
 
+        async def progress(stage, title, transcript="", error=False, audible=False):
+            self.metrics.update(voice_status=title, voice_error=title if error else "")
+            event = {"text": title, "voice_stage": stage}
+            if transcript:
+                event["transcript"] = transcript
+            if audible:
+                # Older handsets render only answers. Keep errors out of reply counters.
+                event["answer"] = title
+            await send(event)
+
         passive_jobs = set()
 
         async def ambient(client, text, epoch):
@@ -537,12 +556,13 @@ class Lab:
 
         async def transcribe():
             nonlocal last_turn, expires, processing, generation
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=22), trust_env=False) as client:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20, connect=5), trust_env=False) as client:
                 while True:
                     clip, path, prior, turn, clip_id, confirmed, closed = await queue.get()
                     processing = True
                     ts = time.monotonic()
                     phase = "语音转写"
+                    prompted = False
 
                     def measured(kind, value):
                         nonlocal phase
@@ -550,12 +570,13 @@ class Lab:
                         phase = "转写解析" if kind == "asr" else "回答格式校验"
 
                     def prepare(text):
-                        nonlocal phase
+                        nonlocal phase, prompted
                         if turn != generation:
                             return []
                         old_epoch = chat.epoch
                         at = time.monotonic()
                         messages = chat.plan(text, prior, at, confirmed)
+                        prompted = bool(messages)
                         if chat.epoch != old_epoch and chat.active:
                             announce(clip_id, "转写", round(1000*(at-closed)))
                         phase = "对话请求"
@@ -587,14 +608,27 @@ class Lab:
                         result = await self.run_task(decision)
                         if turn != generation:
                             return None
+                        self.metrics["replies"] += 1
+                        self.metrics.update(voice_status="已交给手机处理", voice_error="")
                         await send({"assistant": result})
                         # Do not send device search results, tool output or drafts in later prompts.
                         return Decision("reply", "已转交设备处理，结果以设备回执为准。", messages[-1]["content"])
 
                     async def deliver(text, answer=None):
-                        if answer and turn != generation:
-                            return
-                        await emit(text, answer)
+                        if turn == generation:
+                            if chat and text.startswith("转写 · "):
+                                if prompted:
+                                    await progress("thinking", "正在想怎么回答", text[5:])
+                                elif chat.active:
+                                    await progress("ready", "已唤醒，请说")
+                                else:
+                                    await emit("转写完成")
+                            elif chat and text == "没有识别出文字" and chat.active:
+                                await progress("unclear", "没听清，请再说一次", error=True)
+                            else:
+                                if answer:
+                                    self.metrics.update(voice_status="已回答", voice_error="")
+                                await emit(text, answer)
                         if path and text.startswith("转写 · "):
                             try:
                                 await asyncio.to_thread(self.archive.transcript, path, text[5:])
@@ -602,6 +636,8 @@ class Lab:
                                 self.note("文字存储失败，录音已保留")
                     try:
                         if chat:
+                            if chat.active and turn == generation:
+                                await progress("recognizing", "正在识别语音")
                             options = {"assistant": assistant} if assistant_mode else {}
                             result = await deepseek(client, self.key, clip, deliver, usage=measured,
                                                     prepare=prepare, **options)
@@ -622,9 +658,10 @@ class Lab:
                         self.note("云端处理完成 · %.1f 秒" % (time.monotonic()-ts))
                     except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError, IndexError, TypeError,
                             RecursionError, ArithmeticError, OSError) as err:
-                        status = getattr(err, "status", None) or type(err).__name__
-                        self.note(f"{phase}失败 · {status}")
-                        await emit(f"{phase}失败 · {status}，继续采集")
+                        self.note(f"{phase}失败 · {cloud_link.diagnostic(err)}")
+                        if turn == generation:
+                            await progress("error", cloud_link.failure(err, phase), error=True,
+                                           audible=bool(chat and chat.active))
                     finally:
                         processing = False
                         del clip
@@ -737,6 +774,8 @@ class Lab:
                     if cloud:
                         if queue.full():
                             label += " · 转写拥堵，本段未上传"
+                            if chat and chat.active:
+                                await progress("error", "上一句话还没处理完，请稍后再说。", error=True)
                         else:
                             queue.put_nowait((clip, path, onset if chat else prior,
                                               clip_generation if chat else generation,
