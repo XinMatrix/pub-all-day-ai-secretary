@@ -19,7 +19,8 @@ import aiohttp
 from cryptography.exceptions import InvalidTag
 
 import skills80
-from personal import Library, describe, seed
+from personal import Library, seed
+from knowledge import Knowledge
 from bridge import token_counts
 from desktop_media import exercise, map_link
 from desktop_vault import LocalBucket, export_originals, restore
@@ -102,6 +103,7 @@ class Desktop:
         self.root = root
         self.notes = MemoryStore(root / "notes")
         self.library = Library(root)
+        self.knowledge = Knowledge(self.library, self.stores)
         self.desk = skills80.Desk(root, self.notes)
         self.meter = Meter(root)
         self.recovered = self.synced = None
@@ -110,7 +112,7 @@ class Desktop:
         self.sandbox = tempfile.TemporaryDirectory(dir=root)
         self.buttons = []
         self.mode = "查找"
-        window.title("个人秘书   ·   0.19")
+        window.title("个人秘书   ·   0.20")
         window.geometry("920x680")
         window.minsize(800, 620)
         window.configure(bg=BG)
@@ -120,7 +122,7 @@ class Desktop:
         from obs_panel import open_transfer
         self.button(header, "从手机接收   /   OBS", lambda: open_transfer(self), True)
         self.button(header, "导入资料", self.import_data)
-        self.label(header, "DEMO   /   0.19", SUB, 10).pack(side="right")
+        self.label(header, "DEMO   /   0.20", SUB, 10).pack(side="right")
         actions = self.row(2)
         for name, command in [("一键演示", self.demo), ("备份样本", self.backup),
                               ("恢复副本", self.restore), ("导出原件", self.export),
@@ -177,7 +179,7 @@ class Desktop:
         for name, button in self.modes.items():
             button.configure(bg=LINE if name == mode else PANEL, fg=MINT if name == mode else SUB)
         self.hint.configure(text={
-            "查找": "输入关键词，只在本机搜索。连接手机资料后会同时查找已确认的记录。",
+            "查找": "可按称呼、项目或内容提问。追问可用他或她，清屏会清除指代。",
             "记下": "保存到本机加密笔记，最多 500 个字符。",
             "计算": "输入算式，支持括号和小数。",
             "草稿": "输入正文，确认后加密保存到本机，不对外发送。",
@@ -196,6 +198,7 @@ class Desktop:
 
     def clear(self):
         self.entry.delete(0, "end")
+        self.knowledge.clear()
         self.show("准备好了", "选择「一键演示」，用一张海报和一段短视频试跑备份与恢复。\n\n"
                   "也可以输入关键词查资料，或切换到记事、计算和提醒。\n\n"
                   "本地演示退出后清理。使用云端需单独开启「从手机接收」。")
@@ -318,6 +321,7 @@ class Desktop:
         if not path or not messagebox.askyesno("替换资料", "用选定文件替换当前人物、项目和记录？本机笔记及手机原件保持不变。"):
             return
         def done(counts):
+            self.knowledge.clear()
             self.show("导入完成", "已加密保存 %d 位联系人、%d 个项目、%d 条记录。" % counts)
         self.start("正在校验", lambda: self.library.import_file(path), done)
 
@@ -350,7 +354,11 @@ class Desktop:
             if not key:
                 self.show("尚未连接模型", "使用本机环境变量 DEEPSEEK_API_KEY 配置。请勿在输入框粘贴密钥。")
             elif messagebox.askyesno("按量调用", "仅发送以下文字给 DeepSeek？\n\n" + text):
-                self.start("等待回答", lambda: asyncio.run(ask(key, text, self.meter)), self.action)
+                def finish(task):
+                    if isinstance(task, dict) and task["action"] == "recall":
+                        task["prompt"] = text
+                    self.action(task)
+                self.start("等待回答", lambda: asyncio.run(ask(key, text, self.meter)), finish)
             return
         if self.mode == "提醒":
             minutes = simpledialog.askinteger("提醒", "多少分钟后提醒？", minvalue=1, maxvalue=1440)
@@ -369,8 +377,7 @@ class Desktop:
                 return self.show("AI", task.reply or "本轮已结束。")
             kind = task["action"]
             if kind == "recall":
-                found = self.library.search(task["terms"], self.stores())
-                self.show("本机查找", "\n\n".join(map(describe, found)) or "没有找到相关记录。")
+                self.show("本机查找", self.knowledge.query(task.get("prompt", task["terms"][0]), task["terms"]))
             elif kind == "remember":
                 if self.mode == "记下" or messagebox.askyesno("保存笔记？", task["text"]):
                     remember(self.notes, task["text"])
