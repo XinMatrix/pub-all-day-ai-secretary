@@ -51,6 +51,7 @@ public class Info extends LocalPage {
         super.onCreate(state);
         label(column,"权限",28);
         label(column,"你可以随时更改允许使用的内容。",14);
+        button(column,"通过 Wi-Fi 传到电脑",v -> open(ObsUpload.class));
         button(column,"其他应用的通知",v -> open(Inbox.class));
         LinearLayout box;
         box=card("文件与相册","可多选照片、视频和文档供以后按名称查找。只查看文件名、类型和大小，不读取正文。最多 64 个。");

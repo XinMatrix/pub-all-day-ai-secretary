@@ -1,0 +1,15 @@
+{
+  "Version": "1.1",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "obs:object:GetObject",
+        "obs:object:PutObject"
+      ],
+      "Resource": [
+        "obs:*:*:object:REPLACE-WITH-BUCKET-NAME/secretary80/v1/*"
+      ]
+    }
+  ]
+}

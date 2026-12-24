@@ -1,2 +1,4 @@
 -r requirements.txt
 Pillow>=11.1,<14
+esdk-obs-python==3.26.6
+av>=15,<19

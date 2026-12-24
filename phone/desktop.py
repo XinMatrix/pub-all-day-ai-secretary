@@ -108,14 +108,16 @@ class Desktop:
         self.sandbox = tempfile.TemporaryDirectory(dir=root)
         self.buttons = []
         self.mode = "查找"
-        window.title("个人秘书   ·   0.17")
+        window.title("个人秘书   ·   0.18")
         window.geometry("920x680")
         window.minsize(800, 620)
         window.configure(bg=BG)
         window.protocol("WM_DELETE_WINDOW", self.close)
         header = self.row(24)
         self.label(header, "80    /    个人秘书", INK, 15).pack(side="left")
-        self.label(header, "●   本地模式     /     DEMO", MINT, 10).pack(side="right")
+        from obs_panel import open_transfer
+        self.button(header, "从手机接收   /   OBS", lambda: open_transfer(self), True)
+        self.label(header, "DEMO   /   0.18", SUB, 10).pack(side="right")
         actions = self.row(2)
         for name, command in [("一键演示", self.demo), ("备份样本", self.backup),
                               ("恢复副本", self.restore), ("导出原件", self.export),
@@ -193,7 +195,7 @@ class Desktop:
         self.entry.delete(0, "end")
         self.show("准备好了", "选择「一键演示」，用一张海报和一段短视频试跑备份与恢复。\n\n"
                   "也可以输入关键词查资料，或切换到记事、计算和提醒。\n\n"
-                  "文件留在这台电脑上。演示样本关闭后清理。")
+                  "本地演示退出后清理。使用云端需单独开启「从手机接收」。")
 
     def close(self):
         if self.busy:

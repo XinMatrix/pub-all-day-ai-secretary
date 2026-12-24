@@ -34,7 +34,7 @@ public class LinkCamera extends Activity implements SurfaceHolder.Callback {
         hint.setTextColor(0xffefedff);
         hint.setGravity(Gravity.CENTER);
         hint.setPadding(32,60,32,40);
-        hint.setText("对准电脑上的连接二维码");
+        hint.setText(getIntent().getBooleanExtra("obs",false)?"对准电脑上的 OBS 接收码":"对准电脑上的连接二维码");
         screen.addView(hint,-1,-2);
         surface=new SurfaceView(this);
         surface.getHolder().addCallback(this);
@@ -108,6 +108,12 @@ public class LinkCamera extends Activity implements SurfaceHolder.Callback {
         String scanned=code;
         runOnUiThread(()->{
             if (!visible || scanned==null) { working=false;return; }
+            if(getIntent().getBooleanExtra("obs",false)) {
+                if(!scanned.startsWith("obs80 ")) {hint.setText("请扫 OBS 接收码");working=false;return;}
+                release();
+                setResult(RESULT_OK,new android.content.Intent().putExtra("ticket",scanned));
+                finish();return;
+            }
             if (!scanned.startsWith("secretary80 ")) {
                 hint.setText("请扫连接二维码，安装二维码不能用于连接");
                 working=false;return;
