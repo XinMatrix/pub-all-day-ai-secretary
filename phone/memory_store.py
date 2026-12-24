@@ -72,7 +72,21 @@ class MemoryStore:
             raise ValueError("Invalid stored record")
         return obj
 
-    def save(self, item):
+    def scoped(self, owner, limit):
+        # Unattributed legacy records are never assigned to a newly paired handset.
+        with closing(self.open()) as conn:
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='origins'").fetchone():
+                return []
+            ids=conn.execute("SELECT id FROM origins WHERE owner=? ORDER BY rowid DESC LIMIT ?",
+                             (owner,limit))
+            items=[]
+            for key, in ids:
+                row=self.fetch(conn,key)
+                if row and not row.get("deleted"):
+                    items.append(row["item"])
+            return items
+
+    def save(self, item, owner=None):
         key = validate(item)["id"]
         with closing(self.open()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -88,6 +102,9 @@ class MemoryStore:
             obj = {"item": item, "received": int(time.time())}
             blob = protect(json.dumps(obj, ensure_ascii=False).encode("utf8"))
             conn.execute("INSERT OR REPLACE INTO memories VALUES (?, ?)", (key, blob))
+            if owner:
+                conn.execute("CREATE TABLE IF NOT EXISTS origins(id TEXT PRIMARY KEY, owner TEXT)")
+                conn.execute("INSERT OR REPLACE INTO origins VALUES (?,?)",(key,owner))
             if self.fetch(conn, key) != obj:
                 raise OSError("Verification failed")
         # Respond only after commit and a separate read through the OS protection API.

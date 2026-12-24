@@ -1,0 +1,356 @@
+"""Read-only, per-device retrieval. Only allowlisted public product identifiers can leave a mixed query."""
+
+import asyncio
+import datetime as dt
+import hashlib
+import re
+import threading
+from collections import OrderedDict
+from dataclasses import replace
+
+from day_book import SourceTimes, overview
+from hybrid_memory import Index, KINDS, Scope, LocalEncoder, supports_detail
+from hybrid_sources import voice_record, memory_record, task_record, diary_record
+from web_answer import Plan, plan, lookup, result, SECRET, MODEL, DEVICE, COST, PRIVATE
+
+
+def owner_id(phone):
+    return hashlib.sha256(phone.file.read_bytes()).hexdigest()[:24]
+
+
+class Encoder:
+    """Only cache embeddings and digest keys. Rebuild source metadata at every query."""
+
+    def __init__(self, path):
+        self.backend = LocalEncoder(path)
+        self.np = self.backend.np
+        self.cache = OrderedDict()
+
+    def encode(self, texts):
+        keys = [hashlib.sha256(t.encode()).digest() for t in texts]
+        missing = {k: t for k, t in zip(keys, texts) if k not in self.cache}
+        if missing:
+            self.cache.update(zip(missing, self.backend.encode(list(missing.values()))))
+        vectors = self.np.stack([self.cache[k] for k in keys])
+        for key in keys:
+            self.cache.move_to_end(key)
+        while len(self.cache) > 640:
+            self.cache.popitem(last=False)
+        return vectors
+
+
+def model_names(text):
+    return {re.sub(r"\s+", " ", m[0]).strip().upper() for m in MODEL.finditer(text)}
+
+
+def public_model(intent, hits):
+    """Never concatenate private snippets, names, identifiers or the original question."""
+    names = model_names(intent.query)
+    if not names:
+        for row in hits:
+            if row.kind == "diary" or row.state in ("cancelled", "done") or SECRET.search(row.text):
+                continue
+            names.update(model_names(row.text))
+    if len(names) != 1:
+        return None
+    device = next(iter(names))
+    if re.search("显卡|GPU", intent.query, re.I) and not device.startswith(("RTX", "RX")):
+        return None
+    if "手机" in intent.query and not device.startswith("IPHONE"):
+        return None
+    if re.search("处理器|CPU", intent.query, re.I) and not re.match(r"(?:RYZEN|I[3579]-)", device):
+        return None
+    detail = (
+        "中国大陆 最新价格 人民币"
+        if COST.search(intent.query)
+        else ("评测 对比" if "评测" in intent.query else "官方规格 参数")
+    )
+    return Plan("web", device + " " + detail, intent.deep)
+
+
+def source_label(row):
+    label = {"voice": "语音", "memory": "个人记忆", "diary": "日记简介", "task": "电脑提醒"}[row.kind]
+    stamp = row.at.strftime("%Y-%m-%d" if row.kind == "diary" else "%Y-%m-%d %H:%M:%S")
+    if row.kind == "task":
+        stamp = row.due.strftime("到期 %Y-%m-%d %H:%M")
+    return f"{label} · {stamp}\n{row.text[:150]}"
+
+
+def judge(hits, q):
+    if not hits:
+        return result("在可查的记录里没找到可靠依据。可以补充日期或关键词吗？")
+    refs = "\n\n".join(source_label(r) for r in hits)
+    if len(hits) > 1 and len({r.text for r in hits}) > 1:
+        if not re.search("哪些|列出|都有哪些|所有|汇总|几条|待办|任务", q):
+            return result(
+                "找到几条不同的记录。你指的是"
+                + hits[0].text[:30].rstrip("。")
+                + "，还是"
+                + hits[1].text[:30].rstrip("。")
+                + "？可以补充日期或关键词。",
+                refs,
+            )
+
+    def line(r):
+        prefix = {
+            "tentative": "还没定，",
+            "cancelled": "已取消，",
+            "done": "已完成，",
+            "open": r.due.strftime("%m月%d日 %H:%M，") if r.due else "待办，",
+        }.get(r.state, "")
+        return prefix + r.text[:110].rstrip("。")
+
+    return result("；".join(line(r) for r in hits[:3]) + "。", refs)
+
+
+class Followup:
+    """Short-lived local resolution of a missing city or model. Never reuse private text."""
+
+    def __init__(self):
+        self.pending = None
+
+    def resolve(self, prompt, now):
+        pending, self.pending = self.pending, None
+        if not pending or not dt.timedelta() <= now - pending[0] <= dt.timedelta(seconds=45):
+            return prompt
+        q = prompt.strip(" ，。？！!?")
+        if pending[1] == "model" and MODEL.fullmatch(q):
+            return "联网查 " + q + " " + pending[2]
+        if (
+            pending[1] == "city"
+            and re.fullmatch(r"[\u4e00-\u9fff]{2,6}", q)
+            and not re.search("我|你|他|她|它|电话|不|了|吧|改|算|谢|查|退|结束|家|公司|取消", q)
+        ):
+            # Only known public place names may trigger a follow-up search automatically.
+            if q.rstrip("市") in (
+                "西安",
+                "北京",
+                "上海",
+                "深圳",
+                "广州",
+                "杭州",
+                "南京",
+                "武汉",
+                "成都",
+                "重庆",
+                "长沙",
+                "天津",
+                "苏州",
+                "郑州",
+                "青岛",
+                "厦门",
+                "合肥",
+                "济南",
+                "福州",
+                "昆明",
+                "大连",
+                "哈尔滨",
+                "沈阳",
+                "兰州",
+                "南宁",
+                "西宁",
+                "拉萨",
+                "银川",
+                "海口",
+            ):
+                return "联网查 " + q + " " + pending[2]
+        return prompt
+
+    def remember(self, task, prompt, now):
+        if task["text"].startswith("无法唯一确定型号"):
+            self.pending = (now, "model", "价格" if COST.search(prompt) else "官方规格")
+        elif task["text"].startswith("你想查哪个城市"):
+            self.pending = (
+                now,
+                "city",
+                "明天天气" if "明天" in prompt else "后天天气" if "后天" in prompt else "今天天气",
+            )
+
+
+class Research:
+    def __init__(self, lab, model=None):
+        self.lab = lab
+        self.lock = threading.Lock()
+        self.encoder = Encoder(model) if model else None
+        self.owner = None
+
+    def catalog(self, scope, now, days):
+        """Read bounded directory entries, never scan historic raw transcripts for a question."""
+        lab = self.lab
+        rows = {}
+        origins = {}
+        if lab.day:
+            remaining = 240
+            for day in days:
+                with lab.day.lock:
+                    path = lab.day.path(day)
+                    if path.parent.name != scope.owner:
+                        raise PermissionError()
+                    entries, _ = lab.day.directory(path)
+                if not entries:
+                    continue
+                summary = diary_record(day, overview(entries), 1)
+                rows[summary.key] = summary
+                for entry in entries[-remaining:]:
+                    r = voice_record(day, entry, entry.title)
+                    if r and not SECRET.search(r.text):
+                        rows[r.key] = r
+                        origins[r.key] = (day, entry)
+                remaining -= min(remaining, len(entries))
+                if not remaining:
+                    break
+        if lab.memory:
+            for item in lab.memory.scoped(scope.owner, 80):
+                r = memory_record(item, now.astimezone().tzinfo)
+                if r and not SECRET.search(r.text):
+                    rows[r.key] = r
+        if lab.agent:
+            from planner import token
+
+            with lab.agent.lock:
+                state = lab.agent.plan.load()
+            for item in state["added"][-80:]:
+                if item.get("owner") != scope.owner or SECRET.search(item["text"]):
+                    continue
+                t = token(item)
+                r = task_record(
+                    dict(item, done=t in state["closed"], later=state["later"].get(t)),
+                    dt.datetime.fromisoformat(item["at"]),
+                    1,
+                )
+                if r:
+                    rows[r.key] = r
+        return rows, origins
+
+    def retrieve(self, intent, now):
+        with self.lock:
+            owner = owner_id(self.lab.phone)
+            if self.owner != owner:
+                if self.encoder:
+                    self.encoder.cache.clear()
+                self.owner = owner
+            q = intent.query.strip(" ，,。！?？")
+            mixed = intent.kind == "mixed"
+            task = not mixed and bool(
+                re.fullmatch(
+                    r"(?:我|今天|明天|昨天|后天|还有|有|哪些|什么|的|未完成|没完成)*(?:待办|任务|事要做)(?:事项|有哪些)?",
+                    q,
+                )
+            )
+            scope = Scope(owner, frozenset({"task"}) if task else KINDS)
+            days = [now.date() - dt.timedelta(days=i) for i in range(7)]
+            options = {}
+            when = re.match(r"^(?:我)?(昨天|前天|今天|明天|后天|(?:\d{4}年)?\d{1,2}月\d{1,2}[日号])", q)
+            if when:
+                offsets = {"今天": 0, "昨天": -1, "前天": -2, "明天": 1, "后天": 2}
+                if when[1] in offsets:
+                    day = now.date() + dt.timedelta(days=offsets[when[1]])
+                else:
+                    numbers = list(map(int, re.findall(r"\d+", when[1])))
+                    day = dt.date(*(([now.year] + numbers) if len(numbers) == 2 else numbers))
+                days = [day]
+                start = dt.datetime.combine(day, dt.time())
+                options.update(start=start, end=start + dt.timedelta(days=1))
+                q = q[when.end() :].strip(" 的")
+            if task:
+                options.update(status="open", due=True)
+                q = ""
+            elif mixed:
+                name = DEVICE.search(q)
+                q = name[0] if name else "产品型号"
+            else:
+                q = re.sub(
+                    r"^(?:我的|之前|我之前|上一次|上次|我上次|前几天|帮我找|搜一下|我记得|我说过|我刚才|我以前)+",
+                    "",
+                    q,
+                )
+                q = re.sub(r"^(?:提到过|说的|提到的|说过的|看中的|记下的|的)+", "", q)
+                if not q:
+                    return [], None
+            rows, origins = self.catalog(scope, now, days)
+            # The diary short title may collapse a model name and number (RTX5070).
+            # Keep both literal spellings in the directory and never substitute another code.
+            codes = re.findall(r"(?i)[a-z]{2,}(?:[- ]?\d{2,5})?|\b[a-z]\d{2,5}\b", q)
+            for key, r in list(rows.items()):
+                labels = re.findall(r"(?i)[a-z]{2,}\s*[-]?\d{2,5}", r.text + " " + r.tags)
+                if labels:
+                    rows[key] = replace(
+                        r,
+                        tags=r.tags
+                        + " "
+                        + " ".join(
+                            re.sub(r"(?<=[a-zA-Z])(?=\d)", " ", s) + " " + s.replace(" ", "") for s in labels
+                        ),
+                    )
+
+            def read(grant, key):
+                if grant != scope or owner_id(self.lab.phone) != owner:
+                    return None
+                return rows.get(key)
+
+            index = Index(owner, read, self.encoder)
+            hits = []
+            ref = None
+            try:
+                index.ingest(scope, [r for r in rows.values() if r.kind in scope.kinds])
+                for candidate in index.search(scope, q, limit=5, **options):
+                    row = candidate.record
+                    if row.kind == "diary" and not re.search("日记|简介|概览", q):
+                        continue
+                    if row.key in origins:
+                        day, entry = origins[row.key]
+                        with self.lab.day.lock:
+                            if owner_id(self.lab.phone) != owner:
+                                raise PermissionError()
+                            source = self.lab.day.page(day, uid=entry.uid)
+                        raw = source["raw"]
+                        if SECRET.search(raw) or not supports_detail(q, raw_record := replace(row, text=raw)):
+                            continue
+                        row = raw_record
+                    compact = re.sub(r"\s+", "", row.text).casefold()
+                    if any(re.sub(r"\s+", "", c).casefold() not in compact for c in codes):
+                        continue
+                    if not any(h.text == row.text for h in hits):
+                        hits.append(row)
+                    if len(hits) == 3 and not mixed:
+                        break
+                if len(hits) == 1 and hits[0].kind == "voice":
+                    r = hits[0]
+                    ref = SourceTimes(index.first_time(scope, r) if r.series else r.at, r.at, now)
+                return hits, ref
+            finally:
+                index.close()
+
+    async def answer(self, client, prompt, now, counts, live=lambda: True, typed=False):
+        intent = plan(prompt)
+        if not intent:
+            return (result("请输入公开搜索词或记忆关键词。") if typed else None), None
+        if intent.kind == "clarify":
+            return result(intent.query), None
+        origin = ""
+        ref = None
+        if intent.kind in ("mixed", "local"):
+            if not intent.query or SECRET.search(intent.query):
+                return result("请用不含敏感信息的关键词查询。"), None
+            try:
+                hits, ref = await asyncio.wait_for(asyncio.to_thread(self.retrieve, intent, now), 8)
+            except Exception:
+                return result("暂时无法核对本地记忆，请稍后再查。"), None
+            if intent.kind == "local":
+                return judge(hits, intent.query), ref
+            public = public_model(intent, hits)
+            if not public:
+                return result("无法唯一确定型号。请说出要查的公开产品型号。"), None
+            origin = "本地提取的公开搜索词 · " + public.query
+            intent = public
+        if not live():
+            return None, None
+        try:
+            reply = await asyncio.wait_for(
+                lookup(client, self.lab.key, intent, self.lab.usage, counts, self.lab.totals), 16
+            )
+        except asyncio.TimeoutError:
+            reply = result("联网查询超时，请稍后再试。")
+        if origin:
+            reply["sources"] = (origin + "\n\n" + reply["sources"]).strip()
+        return reply, ref

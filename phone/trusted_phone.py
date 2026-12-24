@@ -11,9 +11,11 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 DAY_MODES = frozenset((b"assist/3", b"assist-ai/3", b"assist-auto/3", b"assist-both/3"))
+RESEARCH_MODES = frozenset(m[:-1]+b'4' for m in DAY_MODES)
+DAY_MODES = DAY_MODES | RESEARCH_MODES
 VOICE_MODES = DAY_MODES | frozenset((b"assist/2", b"assist-auto/2", b"talk/2", b"assist/1", b"assist-auto/1", b"cloud-barge-chat", b"record", b"local"))
 MODES = (VOICE_MODES | {prefix + name for name in VOICE_MODES for prefix in (b"opus1/", b"quiet1/")} |
-         {b"update/1", b"agent/1", b"offline/1", b"check/1", b"status/1", b"memory/1", b"text/1", b"confirm/1"})
+         {b"update/1", b"agent/1", b"offline/1", b"check/1", b"status/1", b"memory/1", b"text/1", b"confirm/1", b"ask/1"})
 
 
 class TrustedPhone:

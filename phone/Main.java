@@ -148,6 +148,10 @@ public class Main extends LocalPage {
         response.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         response.setSaveEnabled(false);
         response.setOnClickListener(v -> {
+            if(!Assistant.sources.isEmpty() && Assistant.unlocked(this) && SystemClock.elapsedRealtime()<Assistant.until){
+                showSources(Assistant.sources);
+                return;
+            }
             if (Assistant.reading!=null) {phoneActions.select(Assistant.reading);return;}
             org.json.JSONObject item=Assistant.selected;
             if (item!=null && Assistant.unlocked(this) && SystemClock.elapsedRealtime()<Assistant.until) {
@@ -178,6 +182,45 @@ public class Main extends LocalPage {
         });
     }
 
+    private AlertDialog privateDialog;
+
+    private void showSources(String sources) {
+        TextView text=new TextView(this);
+        text.setText(sources);
+        text.setTextIsSelectable(true);
+        text.setTextSize(15);
+        text.setPadding(dp(22),dp(12),dp(22),dp(16));
+        ScrollView page=new ScrollView(this);
+        page.addView(text);
+        privateDialog=new AlertDialog.Builder(this).setTitle("回答出处").setView(page)
+            .setPositiveButton("关闭",null).create();
+        privateDialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        privateDialog.show();
+    }
+
+    private void ask() {
+        if(!ready() || !Assistant.unlocked(this)) return;
+        if(Assistant.sending || Assistant.draft!=null){toast("请先处理当前任务");return;}
+        EditText input=new EditText(this);
+        input.setHint("查记忆、搜新闻或粘贴公开网址");
+        input.setMaxLines(5);
+        input.setSaveEnabled(false);
+        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(480)});
+        privateDialog=new AlertDialog.Builder(this).setTitle("搜索与记忆")
+            .setMessage("“查记忆”只查本机。“联网查”会把搜索词或公开链接发给 DeepSeek，按量计费。请勿输入密钥、私人链接或隐私资料。")
+            .setView(input).setNegativeButton("取消",null)
+            .setNeutralButton("查记忆",(d,w)->askFor(input,false))
+            .setPositiveButton("联网查",(d,w)->askFor(input,true)).create();
+        privateDialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        privateDialog.show();
+    }
+
+    private void askFor(EditText input,boolean web) {
+        String value=input.getText().toString().trim();
+        if(value.isEmpty()){toast("请先输入问题");return;}
+        Tasks.ask(getApplicationContext(),(web?"联网查 ":"查记忆 ")+value);
+    }
+
     private boolean options() {
         boolean live=Mic.active;
         String network=route.isEmpty()?"":route+" · ";
@@ -189,6 +232,7 @@ public class Main extends LocalPage {
             menu.row("stop","结束这轮对话","继续聆听，等待下次唤醒",Mic::requestLeave);
         }
         menu.section("常用");
+        menu.row("note","搜索与记忆","联网搜索、查记录、读公开链接",this::ask);
         menu.row("calendar","今天与提醒","",()->open(Today.class));
         menu.row("shield","管理权限","",()->open(Info.class));
         if(!live) {
@@ -245,14 +289,14 @@ public class Main extends LocalPage {
     }
 
     private String audioNotice() {
-        return "请先征得在场的人同意。开启后，即使没叫我，含背景声的有声片段也会交给 DeepSeek 处理，按用量计费。追问会带上最近 6 轮对话。手机解锁时可能读出私密内容。安静时只发状态，开口时会带上前一小段声音。";
+        return "请先征得在场的人同意。开启后，即使没叫我，含背景声的有声片段也会交给 DeepSeek 处理，按用量计费。询问实时信息或要求联网时，公开搜索词或链接会交给 DeepSeek 搜索，另行计费。可在齿轮里选择仅查记忆。追问会带上最近 6 轮对话。手机解锁时可能读出私密内容。安静时只发状态，开口时会带上前一小段声音。";
     }
 
     private void toggle() {
         if (Mic.active) { stopService(new Intent(this,Mic.class)); return; }
         if (!ready()) return;
         Assistant.clear();
-        if (choices.getBoolean("voice30",false)) { permit(defaultMode()); return; }
+        if (choices.getBoolean("voice32",false)) { permit(defaultMode()); return; }
         consent(true);
     }
 
@@ -273,7 +317,7 @@ public class Main extends LocalPage {
             .setMessage(audioNotice()+"电脑开启归档时，加密保存录音、文字和按天索引，未唤醒的话也能跨轮查询，可能包含旁人的话。手机加密保留最近 200 条转写和普通回答。离线只补存录音。\n\n默认开启并记住选择。未唤醒的转写会另发给 DeepSeek 提取主题和待确认事项。退出对话后继续整理，停止聆听后只处理已排队的片段。关闭后使用本地索引。")
             .setView(ai).setNeutralButton("权限",(d,w) -> open(Info.class)).setNegativeButton("取消",null)
             .setPositiveButton(start?"同意并开始":"保存",(d,w) -> {
-                choices.edit().putBoolean("dailyAI30",ai.isChecked()).putBoolean("voice30",start || choices.getBoolean("voice30",false)).apply();
+                choices.edit().putBoolean("dailyAI30",ai.isChecked()).putBoolean("voice32",start || choices.getBoolean("voice32",false)).apply();
                 if(start) permit(defaultMode());
             }).show();
     }
@@ -373,6 +417,7 @@ public class Main extends LocalPage {
         Assistant.UI.removeCallbacks(refresh);
         phoneActions.dismiss();
         Assistant.visible=false;
+        if(privateDialog!=null){privateDialog.dismiss();privateDialog=null;}
         Assistant.clear();
         hideConversation();
         SpeechLog.clearTemporary();

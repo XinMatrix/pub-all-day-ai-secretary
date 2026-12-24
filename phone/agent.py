@@ -187,7 +187,8 @@ class Agent:
                     raise ValueError()
                 if not any(r["text"] == text and dt.datetime.fromisoformat(r["at"]) == at
                            for r in state["added"]):
-                    self.plan.add(text, at)
+                    owner = self.day.path(now).parent.name if self.day else None
+                    self.plan.add(text, at, owner)
             elif op in ("close", "later", "reopen"):
                 row = next(r for r in self.knowledge.rows() if r["kind"] in ("task", "calendar")
                            and token(r) == req["id"] and bool(r.get("closed_at")) == (op == "reopen")

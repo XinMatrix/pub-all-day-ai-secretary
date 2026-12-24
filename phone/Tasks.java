@@ -7,12 +7,19 @@ import org.json.*;
 
 final class Tasks {
     static void submit(android.content.Context c,String text,JSONObject selected) {
+        submit(c,text,selected,false);
+    }
+    static void ask(android.content.Context c,String text) {
+        submit(c,text,null,true);
+    }
+    private static void submit(android.content.Context c,String text,JSONObject selected,boolean readOnly) {
         if (Assistant.sending || !Assistant.unlocked(c)) return;
         if (selected!=null && (selected!=Assistant.draft || android.os.SystemClock.elapsedRealtime()>=Assistant.expiry)) return;
         if (selected==null) Assistant.clear();
         long turn=Assistant.screen;
         Assistant.sending=true;
-        String mode=selected==null?"text/1":"confirm/1";
+        String mode=readOnly?"ask/1":selected==null?"text/1":"confirm/1";
+        if(readOnly) Assistant.display(turn,"正在查找资料…",null);
         Assistant.NETWORK.execute(() -> {
             try (SSLSocket socket=Peer.connect(c,unused -> {})) {
                 socket.setSoTimeout(27000);

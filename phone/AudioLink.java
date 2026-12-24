@@ -58,7 +58,8 @@ final class AudioLink implements SpeechGate.Output, AutoCloseable {
         SSLSocket socket=Peer.connect(mic,s -> active=s);
         out=new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
         input=new BufferedReader(new InputStreamReader(socket.getInputStream(),StandardCharsets.UTF_8));
-        String wire="cloud-barge-chat".equals(mode)?"talk/2":mode;
+        String wire="cloud-barge-chat".equals(mode)?"talk/2":
+            mode.startsWith("assist") && mode.endsWith("/3") ? mode.substring(0,mode.length()-1)+"4" : mode;
         String reply=Peer.authenticate(input,out,"quiet1/"+wire);
         if ("BUSY".equals(reply) || "WAIT".equals(reply)) throw new IOException("Busy");
         if (!("OK".equals(reply) && !cloud || cloud && ("OK cloud".equals(reply) || "OK record".equals(reply))))

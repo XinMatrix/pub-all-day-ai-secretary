@@ -13,7 +13,7 @@ import org.json.*;
 final class Assistant {
     static final ExecutorService NETWORK=Executors.newSingleThreadExecutor();
     static final Handler UI=new Handler(Looper.getMainLooper());
-    static volatile String last="";
+    static volatile String last="",sources="";
     static volatile long screen;
     static volatile boolean visible;
     static volatile JSONObject selected;
@@ -22,7 +22,7 @@ final class Assistant {
 
     static void clear() {
         screen++;
-        last="";
+        last=sources="";
         selected=null;
         reading=null;
         draft=null;
@@ -32,6 +32,7 @@ final class Assistant {
         if (!visible || screen!=turn) return;
         reading=null;
         selected=match;
+        sources="";
         last=reply;
         until=SystemClock.elapsedRealtime()+60000;
     }
@@ -154,6 +155,10 @@ final class Assistant {
                         draft=task;
                     }
                     display(turn,reply,found[0]);
+                    if("result".equals(task.optString("action")) && task.has("sources")){
+                        sources=task.optString("sources");
+                        if(!sources.isEmpty()) last=reply+"\n\n查看出处  ›";
+                    }
                 }
                 if (voice && speak!=null) speak.accept(reply);
             });

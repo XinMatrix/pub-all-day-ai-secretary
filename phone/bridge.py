@@ -24,7 +24,9 @@ import app_update
 from voice_codec import QuietDecoder
 from traffic import VoiceUsage
 from day_book import DayBook, SourceTimes
-from trusted_phone import TrustedPhone, VOICE_MODES, DAY_MODES
+from trusted_phone import TrustedPhone, VOICE_MODES, DAY_MODES, RESEARCH_MODES
+from research import Research, Followup, owner_id
+import web_answer
 from aiohttp import web
 from conversation import ADDRESS, Conversation, Decision, SYSTEM, SYLLABLES, wake_prompt, direct_reply
 from wake import Model, Receipts
@@ -204,6 +206,7 @@ class Lab:
         self.use_audio = True
         self.archive = archive
         self.day = DayBook(archive.path, self.phone.file) if self.phone and archive else None
+        self.research = Research(self) if self.phone else None
         self.connection = None
         self.key = key
         self.host = (root / "assets/host").read_text().strip()
@@ -342,6 +345,12 @@ class Lab:
             self.cloud_session(True)
             try:
                 async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20, connect=5), trust_env=False) as client:
+                    if mode==b"ask/1":
+                        # A signed read-only question never falls through to the tool dispatcher.
+                        reply,_ = await self.research.answer(client,prompt,datetime.datetime.now(),
+                                                             token_counts,typed=True)
+                        writer.write((json.dumps(reply,ensure_ascii=False)+"\n").encode())
+                        return
                     result = await skills80.reason(client, self.key,
                         [{"role": "user", "content": prompt}], False, self.usage, token_counts,
                         personal=self.secretary is not None)
@@ -378,7 +387,10 @@ class Lab:
             if not line.endswith(b"\n") or len(line) > 4096:
                 raise ValueError()
             item = validate(json.loads(line.decode("utf8"), object_pairs_hook=skills80.unique))
-            code = await asyncio.to_thread(self.memory.save, item)
+            if self.phone:
+                code = await asyncio.to_thread(self.memory.save, item, owner_id(self.phone))
+            else:
+                code = await asyncio.to_thread(self.memory.save, item)
             self.sync_counts[code] += 1
             self.note("记忆同步 · " + {"SAVED": "新增", "UPDATED": "更新", "EXISTS": "已存在",
                       "CONFLICT": "版本冲突", "DELETED": "此编号已删除"}[code])
@@ -483,8 +495,10 @@ class Lab:
                 writer.write((json.dumps(info) + "\n").encode())
                 await writer.drain()
                 return
-            if mode in (b"memory/1", b"check/1", b"text/1", b"confirm/1"):
-                if mode in (b"text/1", b"confirm/1"):
+            if mode in (b"memory/1", b"check/1", b"text/1", b"confirm/1", b"ask/1"):
+                if mode==b"ask/1" and not self.phone:
+                    return
+                if mode in (b"text/1", b"confirm/1", b"ask/1"):
                     await self.text_session(reader, writer, mode)
                 elif mode == b"memory/1":
                     await self.memory_session(reader, writer)
@@ -567,6 +581,9 @@ class Lab:
 
     async def stream(self, reader, writer, cloud, started, record=False, barge=False, multi=False,
                      assistant_mode=None, decoder=None):
+        research = self.research if assistant_mode in RESEARCH_MODES else None
+        if assistant_mode in RESEARCH_MODES:
+            assistant_mode = assistant_mode[:-1]+b"3"
         day = self.day if assistant_mode in DAY_MODES and record else None
         captions = assistant_mode in DAY_MODES or assistant_mode in (b"assist/2", b"assist-auto/2", b"talk/2")
         sparse = isinstance(decoder, QuietDecoder)
@@ -632,6 +649,7 @@ class Lab:
             await send(event)
 
         source_times = None
+        clarification = Followup()
         passive_jobs = set()
 
         async def ambient(client, text, epoch):
@@ -699,17 +717,39 @@ class Lab:
                         sources = []
                         followup = SourceTimes.followup(prompt, stamp, source_times)
                         reply = followup
-                        try:
-                            if not followup:
+                        task = None
+                        if research:
+                            prompt=clarification.resolve(prompt,stamp)
+                        lookup = web_answer.plan(prompt) if research else None
+                        if not reply and day and (not lookup or lookup.kind=="local" and
+                                                  not web_answer.LOCAL.match(prompt)):
+                            try:
                                 reply = await asyncio.to_thread(day.answer, prompt, stamp, sources)
-                            row = await asyncio.to_thread(day.record, raw, prompt, True, stamp,
-                                                          speech_only=bool(reply))
-                            if not reply:
-                                reply = day.confirm(row, prompt)
-                                if reply:
-                                    sources.append(SourceTimes.from_rows(stamp.date(), [row], stamp))
-                        except Exception:
-                            self.note("日记不可用，未写入明文")
+                            except Exception:
+                                self.note("日记暂时无法读取")
+                        if not reply and lookup and turn==generation:
+                            self.metrics.update(voice_status="正在核对资料",voice_error="")
+                            try:
+                                task,ref = await research.answer(client,prompt,stamp,token_counts,
+                                                                 live=lambda:turn==generation)
+                                if ref:
+                                    sources.append(ref)
+                            except Exception:
+                                task=web_answer.result("暂时无法核实资料，请稍后再试。")
+                            if task:
+                                if turn==generation:
+                                    clarification.remember(task,prompt,stamp)
+                                reply=task["text"]
+                        if day:
+                            try:
+                                row = await asyncio.to_thread(day.record, raw, prompt, True, stamp,
+                                                              speech_only=bool(reply or lookup))
+                                if not reply and not lookup:
+                                    reply = day.confirm(row, prompt)
+                                    if reply:
+                                        sources.append(SourceTimes.from_rows(stamp.date(), [row], stamp))
+                            except Exception:
+                                self.note("日记不可用，未写入明文")
                         if turn != generation:
                             return None
                         if not followup:
@@ -718,9 +758,9 @@ class Lab:
                             return None
                         self.metrics["replies"] += 1
                         self.metrics.update(voice_status="已在本机回答", voice_error="")
-                        await send({"assistant": dict(action="result", private=True, text=reply)})
+                        await send({"assistant": task or dict(action="result", private=True, text=reply)})
                         # Only a placeholder enters subsequent online conversations.
-                        return Decision("reply", "已在本机处理。", prompt)
+                        return Decision("reply", "已在本机处理。", "已核对资料" if task else prompt)
 
                     async def assistant(client, messages, text):
                         nonlocal phase
@@ -803,7 +843,7 @@ class Lab:
                             if not captions and chat.active and turn == generation:
                                 await progress("recognizing", "正在识别语音")
                             options = {"assistant": assistant} if assistant_mode and assistant_mode != b"talk/2" else {}
-                            if day and path:
+                            if (day and path) or research:
                                 options["daily"] = daily
                             result = await deepseek(client, self.key, clip, deliver, usage=measured,
                                                     prepare=prepare, **options)
@@ -1015,6 +1055,7 @@ class Lab:
                                       "uplink": self.voice_usage.snapshot(),
                                       "linked": bool(self.phone and self.phone.file.exists()),
                                       "index_pending": len(self.index_jobs),
+                                      "semantic_ready": bool(self.research and self.research.encoder),
                                       "busy": self.busy, "events": list(self.events), "wake_word": ADDRESS,
                                       "audio_ready": bool(self.model), "audio_enabled": self.use_audio,
                                       "phonetic": bool(SYLLABLES),
@@ -1180,6 +1221,7 @@ def main(meter=None):
     parser.add_argument("--key-file", type=Path)
     parser.add_argument("--opus-dll", type=Path, help="Trusted locally built libopus DLL")
     parser.add_argument("--wake-model", type=Path)
+    parser.add_argument("--hybrid-model", type=Path)
     parser.add_argument("--archive-dir", type=Path)
     parser.add_argument("--memory-dir", type=Path)
     parser.add_argument("--background", action="store_true", help="Run phone jobs for the selected profile")
@@ -1197,6 +1239,11 @@ def main(meter=None):
     from memory_store import MemoryStore
     memory = MemoryStore(args.memory_dir) if args.memory_dir else None
     lab = Lab(args.work, key, archive, meter, memory, personal=args.personal)
+    if args.hybrid_model and lab.research:
+        try:
+            lab.research=Research(lab,args.hybrid_model)
+        except Exception:
+            lab.note("本地向量模型未就绪，使用关键词检索")
     if args.background and not (args.library_dir and args.personal):
         parser.error("--background requires --personal and --library-dir")
     if args.library_dir:
