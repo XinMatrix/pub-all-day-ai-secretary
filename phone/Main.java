@@ -131,8 +131,9 @@ public class Main extends LocalPage {
 
     private boolean options() {
         new AlertDialog.Builder(this).setTitle("聆听与权限")
-            .setItems(new String[]{"管理权限","这次也帮我记下日常对话","语音对话，不保存录音","只测声音","仅在电脑保存录音","扫码连接电脑","改回家庭网络","仅在手机查找"},
+            .setItems(new String[]{"管理权限","这次也帮我记下日常对话","语音对话，不保存录音","只测声音","仅在电脑保存录音","扫码连接电脑","改回家庭网络","仅在手机查找","今天与提醒"},
                 (d,i) -> {
+                    if (i==8) {open(Today.class);return;}
                     if (i==7) {phoneActions.local(input.getText().toString());return;}
                     if (i==0) { open(Info.class); return; }
                     if (Mic.active) { toast("请先停止聆听"); return; }
@@ -210,6 +211,7 @@ public class Main extends LocalPage {
             checked=r.connected;
             checking=false;
             connected=r.connected;
+            if (connected) Today.connected(this);
             issue=r.connected?"":r.summary;
             wake=r.wake;
             nextCheck=SystemClock.elapsedRealtime()+(connected?60000:12000);

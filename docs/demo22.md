@@ -4,7 +4,7 @@
 
 ## 在电脑试用
 
-在仓库根目录运行 `python -B -X utf8 phone/desktop.py D:\SecretaryDemo --example`。以当前 Windows 账户运行。首次创建独立的 example 子目录，一次性导入[虚构资料](../examples/secretary-demo.json)。相对日期以首次导入当天为准。重开保留之前的处理进度。用新的空目录可以重新演练。
+在仓库根目录运行 `python -B -X utf8 phone/desktop.py D:\SecretaryDemo --example --legacy-window`。以当前 Windows 账户运行。首次创建独立的 example 子目录，一次性导入[虚构资料](../examples/secretary-demo.json)。相对日期以首次导入当天为准。重开保留之前的处理进度。用新的空目录可以重新演练。
 
 「查找」可直接用文字离线提问。「问 AI」会要求单次确认，使用现有 DeepSeek 接口按量调用，实际费用以平台为准。可通过本机 SECRETARY_MODEL_KEY_FILE 指定模型凭据文件，不要放在仓库内。
 

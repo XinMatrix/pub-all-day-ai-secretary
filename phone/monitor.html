@@ -24,13 +24,15 @@ p,small{color:#b6bac9}summary,a{color:#c4b6ff}
 summary{cursor:pointer;margin:22px 0}img{background:white;padding:12px;border-radius:14px;margin-bottom:12px}
 </style><main>
 <header><strong>80 号秘书</strong><span id="status">连接中</span></header>
-<h1>我的电脑</h1>
+<h1>电脑后台</h1>
+<p id="agent"></p>
 <p><strong id="address"></strong>听到两声提示音后，就可以说话了。</p>
 <section><article>
 <h2>手机扫码安装</h2>
-<img src="/qr.svg" alt="请使用下方局域网地址">
+<button hidden id="renew">重新生成安装码</button>
+<div id="install"><img src="/qr.svg" alt="请使用下方局域网地址">
 <a href="@URL@">@URL@</a>
-<small>请连接同一个私人 Wi-Fi<br>安装包下载地址 1 小时内有效</small>
+<small>请连接同一个私人 Wi-Fi<br>安装包下载地址 1 小时内有效</small></div>
 <div id="legacy" hidden>手机配对码<code>@PIN@</code></div>
 <p id="phone"></p>
 <button id="invite" hidden>连接外出使用的手机</button>
@@ -54,10 +56,18 @@ async function poll(){
  const s=await r.json();
  el('status').textContent=s.busy?(s.chat_busy?'正在思考':s.chat_active?'对话中':'聆听中'):s.linked?'已就绪':'等待手机';
  el('legacy').hidden=!!s.personal;
+ if(s.agent){
+   const names={idle:'等待手机',waiting:'等待上传',processing:'识别中',done:'已完成',retry:'重试中',error:'接收失败',expired:'已过期'};
+   el('agent').textContent='提醒'+(s.agent.reminders?'正常':'自检中或异常')+' · 文件'+(s.agent.configured?names[s.agent.transfer]:'未配置')+' · 在手机上查看和处理';
+   if(!s.lan) el('agent').textContent+=' · 等待家庭网络';
+   el('install').hidden=!s.lan||!s.install;
+   el('renew').hidden=!s.lan||s.install;
+   el('renew').onclick=async()=>{if((await fetch('/renew',{method:'POST',headers:{'X-Renew':'yes'}})).ok) location.reload();};
+ }
  el('invite').hidden=!s.relay;
  el('phone').textContent=s.relay&&!s.linked?'请扫码连接手机。':!s.personal?'':s.linked?'已认出你的手机，下次会自动连接。':'打开手机上的秘书，首次连接会自动记住这台手机。';
  el('forget').hidden=!s.linked||s.busy;
- el('policy').textContent=(s.archive?'录音加密保存 · 本轮已存 '+(s.saved||0)+' 段':'短测不保存录音 · 两小时后退出')+
+ el('policy').textContent=(s.archive?'录音加密保存 · 本轮已存 '+(s.saved||0)+' 段':s.agent?'不保存录音 · 后台运行':'短测不保存录音 · 两小时后退出')+
  ' · 已识别语音 '+((s.asr_ms||0)/1000).toFixed(1)+' 秒';
  for(const k of ['frames','segments','lost','gap_ms','replies'])el(k).textContent=s[k]||0;
  el('address').textContent=s.wake_word?'唤醒词「'+s.wake_word+'」　':'';
@@ -73,7 +83,7 @@ async function poll(){
  const audio=s.audio_ready&&s.audio_enabled;
  el('wakeInfo').textContent='叫醒秘书 '+(s.wakes||0)+' 次，回答 '+(s.replies||0)+' 次';
  const toggle=el('wakeMode');
- toggle.hidden=!s.audio_ready||s.busy;
+ toggle.hidden=!!s.agent||!s.audio_ready||s.busy;
  toggle.textContent=audio?'下轮仅用转写对照':'恢复本地声音优先';
  toggle.onclick=async()=>{toggle.disabled=true;try{await fetch('/wake-mode',{method:'POST',headers:{'X-Wake':audio?'text':'audio'}});await poll();}finally{toggle.disabled=false;}};
  el('secs').textContent=((s.frames||0)/10).toFixed(1)+' s';

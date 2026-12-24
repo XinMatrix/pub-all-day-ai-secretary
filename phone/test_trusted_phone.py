@@ -34,7 +34,7 @@ class AutoConnect(unittest.IsolatedAsyncioTestCase):
         self.server.close()
         await self.server.wait_closed()
 
-    async def request(self, key, mode=b"check/1", malformed=False):
+    async def request(self, key, mode=b"check/1", malformed=False, payload=None):
         r, w = await asyncio.open_connection("127.0.0.1", self.server.sockets[0].getsockname()[1],
                                              ssl=self.context, server_hostname=self.lab.host)
         try:
@@ -51,10 +51,28 @@ class AutoConnect(unittest.IsolatedAsyncioTestCase):
             sig = key.sign(challenge, ec.ECDSA(hashes.SHA256()))
             proof = base64.b64encode(pub) + b" " + base64.b64encode(sig)
             w.write((b"invalid" if malformed else proof) + b"\n")
+            if payload is not None:
+                self.assertEqual(await r.readline(), b"READY agent/1\n")
+                w.write(json.dumps(payload).encode() + b"\n")
             return await asyncio.wait_for(r.readline(), 4)
         finally:
             w.close()
             await w.wait_closed()
+
+    async def test_agent_only_for_known_phone(self):
+        from agent import Agent
+        from personal import Library
+        from knowledge import Knowledge
+        self.lab.agent = Agent(Knowledge(Library(self.root / "profile")))
+        self.assertEqual(await self.request(self.first, b"agent/1"), b"FAIL\n")
+        await self.request(self.first)
+        self.assertEqual(await self.request(self.other, b"agent/1"), b"FAIL\n")
+        info = json.loads(await self.request(self.first, b"agent/1", payload=dict(op="poll")))
+        self.assertNotIn("items", info)
+        result = json.loads(await self.request(self.first, b"agent/1", payload=dict(op="today")))
+        self.assertEqual(result["items"], [])
+        bad = await self.request(self.first, b"agent/1", payload=dict(op="receive", password="short"))
+        self.assertEqual(json.loads(bad), {"error": True})
 
     async def test_compression_requires_explicit_support(self):
         self.assertEqual(await self.request(self.first, b"opus1/local"), b"FAIL\n")

@@ -129,6 +129,7 @@ class Planner:
                 state["alerted"][key] = date
                 hits += 1
         if hits or daily:
+            state["notice"] = secrets.token_hex(12)
             self.save(state)
         return hits, daily
 

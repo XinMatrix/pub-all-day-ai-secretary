@@ -152,6 +152,8 @@ class Lab:
         self.memory = memory
         self.desk = skills80.Desk(root, memory)
         self.secretary = None
+        self.agent = None
+        self.lan_ready = False
         self.operations = collections.Counter()
         self.totals = collections.Counter()
         self.text_busy = False
@@ -385,6 +387,11 @@ class Lab:
             if relay and mode.startswith(b"join/1/"):
                 writer.write(b"LINKED\n")
                 await writer.drain()
+                return
+            if self.phone and mode == b"agent/1":
+                if self.agent:
+                    await self.agent.session(reader, writer)
+                    await writer.drain()
                 return
             if self.phone and mode == b"status/1":
                 writer.write((json.dumps({"wake": ADDRESS}) + "\n").encode())
@@ -776,6 +783,8 @@ class Lab:
                    "Content-Security-Policy": "default-src 'self'; img-src 'self' blob:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"}
         if request.path == "/state":
             return web.json_response({"personal": bool(self.phone), "relay": bool(self.relay_address),
+                                      "agent": self.agent.diagnostics() if self.agent else None,
+                                      "lan": self.lan_ready, "install": time.monotonic() - self.started < 3600,
                                       "uplink": self.voice_usage.snapshot(),
                                       "linked": bool(self.phone and self.phone.file.exists()),
                                       "busy": self.busy, "events": list(self.events), "wake_word": ADDRESS,
@@ -802,7 +811,7 @@ class Lab:
             return web.Response(body=data.getvalue(), content_type="image/png", headers=headers)
         if (self.phone and request.path == "/forget-phone" and request.method == "POST"
                 and request.headers.get("X-Forget") == "yes"):
-            if self.busy or self.text_busy or self.sync_busy or self.recovering:
+            if self.busy or self.text_busy or self.sync_busy or self.recovering or (self.agent and self.agent.busy):
                 raise web.HTTPConflict()
             self.phone.forget()
             self.desk.pending.clear()
@@ -811,6 +820,16 @@ class Lab:
         if request.path == "/stop" and request.method == "POST" and request.headers.get("X-Stop") == "yes":
             self.stop.set()
             return web.Response(text="OK")
+        if self.agent and request.path == "/renew" and request.method == "POST" and request.headers.get("X-Renew") == "yes":
+            self.download = secrets.token_urlsafe(16)
+            self.started = time.monotonic()
+            (self.root / "download.txt").write_text(self.url, encoding="ascii")
+            return web.Response(text="OK")
+        if self.agent and request.path == "/qr.svg":
+            import segno
+            data = io.BytesIO()
+            segno.make_qr(self.url).save(data, kind="svg", scale=6)
+            return web.Response(body=data.getvalue(), content_type="image/svg+xml", headers=headers)
         if request.path == "/qr.svg" and (self.root / "qr.svg").is_file():
             return web.FileResponse(self.root / "qr.svg", headers=headers)
         if request.path != "/":
@@ -829,52 +848,88 @@ class Lab:
         ctx.load_cert_chain(self.root / "server.pem", self.root / "server.key")
         return ctx
 
+    async def serve_lan(self, ready):
+        # A logon can precede DHCP. Bind only the address pinned in the APK.
+        warned = False
+        while not self.stop.is_set():
+            app = web.Application(client_max_size=2048)
+            app.router.add_get("/{path:.*}", self.apk)
+            runner = web.AppRunner(app, access_log=None)
+            await runner.setup()
+            try:
+                async with await asyncio.start_server(self.accept, self.host, 18443, ssl=self.context(),
+                                                      ssl_handshake_timeout=5, limit=8192):
+                    await web.TCPSite(runner, self.host, 18444).start()
+                    self.lan_ready = True
+                    ready.set()
+                    await self.stop.wait()
+            except OSError:
+                if not self.agent:
+                    raise
+                if not warned:
+                    self.note("正在等待家庭网络或本机端口，后台会自动重试")
+                    warned = True
+                try:
+                    await asyncio.wait_for(self.stop.wait(), 15)
+                except asyncio.TimeoutError:
+                    pass
+            finally:
+                self.lan_ready = False
+                await runner.cleanup()
+
     async def serve(self):
         self.startup = await asyncio.to_thread(self.diagnostics)
         for name, title in [("archive", "录音归档"), ("memory", "记忆库"), ("dialogue", "对话状态")]:
             state = "通过" if self.startup[name] else (
                 "异常" if self.startup.get(name+"_enabled", True) else "未启用")
             self.note("启动自检 · " + title + " · " + state)
-        servers = []
-        remote = None
-        async with await asyncio.start_server(self.accept, self.host, 18443, ssl=self.context(),
-                                              ssl_handshake_timeout=5, limit=8192) as listener:
+        remote = worker = None
+        app = web.Application(client_max_size=2048)
+        app.router.add_get("/{path:.*}", self.monitor)
+        for path in ("renew", "link-phone", "forget-phone", "stop", "wake-mode"):
+            app.router.add_post("/" + path, self.monitor)
+        runner = web.AppRunner(app, access_log=None)
+        await runner.setup()
+        ready = asyncio.Event()
+        lan = asyncio.create_task(self.serve_lan(ready))
+        try:
+            if not self.agent:
+                online = asyncio.create_task(ready.wait())
+                await asyncio.wait([online, lan], return_when=asyncio.FIRST_COMPLETED)
+                if lan.done():
+                    online.cancel()
+                    await lan
+                    return
+            if self.relay_address:
+                remote = await asyncio.start_server(self.accept_relay, "127.0.0.1", 18446, ssl=self.context(),
+                                                    ssl_handshake_timeout=5, limit=8192)
+            await web.TCPSite(runner, "127.0.0.1", 18445).start()
+            (self.root / "download.txt").write_text(self.url, encoding="ascii")
+            if self.agent:
+                worker = asyncio.create_task(self.agent.run())
+            self.note("服务就绪 · " + ("后台运行" if self.archive or self.agent else "两小时后自动退出"))
             try:
-                if self.relay_address:
-                    remote = await asyncio.start_server(self.accept_relay, "127.0.0.1", 18446, ssl=self.context(),
-                                                        ssl_handshake_timeout=5, limit=8192)
-                for host, port, handler in [(self.host, 18444, self.apk), ("127.0.0.1", 18445, self.monitor)]:
-                    app = web.Application(client_max_size=2048)
-                    app.router.add_get("/{path:.*}", handler)
-                    if port == 18445:
-                        app.router.add_post("/link-phone", handler)
-                        app.router.add_post("/forget-phone", handler)
-                        app.router.add_post("/stop", handler)
-                        app.router.add_post("/wake-mode", handler)
-                    runner = web.AppRunner(app, access_log=None)
-                    await runner.setup()
-                    servers.append(runner)
-                    await web.TCPSite(runner, host, port).start()
-                (self.root / "download.txt").write_text(self.url, encoding="ascii")
-                self.note("服务就绪 · " + ("电脑记录可用，按面板停止" if self.archive else "两小时后自动退出"))
-                try:
-                    await asyncio.wait_for(self.stop.wait(), None if self.archive else 7200)
-                except asyncio.TimeoutError:
-                    pass
-            finally:
-                listener.close()
-                if remote:
-                    remote.close()
-                    await remote.wait_closed()
-                if self.connection:
-                    self.connection.close()
-                    while self.busy:
-                        await asyncio.sleep(.05)
-                while self.sync_busy or self.text_busy or self.recovering:
+                await asyncio.wait_for(asyncio.shield(lan), None if self.archive or self.agent else 7200)
+            except asyncio.TimeoutError:
+                pass
+        finally:
+            self.stop.set()
+            await asyncio.gather(lan, return_exceptions=True)
+            if worker:
+                self.agent.halt.set()
+            if remote:
+                remote.close()
+                await remote.wait_closed()
+            if self.connection:
+                self.connection.close()
+                while self.busy:
                     await asyncio.sleep(.05)
-                for runner in servers:
-                    await runner.cleanup()
-                self.note("服务退出")
+            if worker:
+                await worker
+            while self.sync_busy or self.text_busy or self.recovering or (self.agent and self.agent.busy):
+                await asyncio.sleep(.05)
+            await runner.cleanup()
+            self.note("服务退出")
 
 
 def main(meter=None):
@@ -885,6 +940,7 @@ def main(meter=None):
     parser.add_argument("--wake-model", type=Path)
     parser.add_argument("--archive-dir", type=Path)
     parser.add_argument("--memory-dir", type=Path)
+    parser.add_argument("--background", action="store_true", help="Run phone jobs for the selected profile")
     parser.add_argument("--library-dir", type=Path, help="Opt in to the selected desktop profile")
     parser.add_argument("--relay", help="FRP public DNS:port. Enable QR enrollment and local relay-only port 18446")
     parser.add_argument("--personal", action="store_true", help="Automatically trust the first phone on this private network")
@@ -899,17 +955,25 @@ def main(meter=None):
     from memory_store import MemoryStore
     memory = MemoryStore(args.memory_dir) if args.memory_dir else None
     lab = Lab(args.work, key, archive, meter, memory, personal=args.personal)
+    if args.background and not (args.library_dir and args.personal):
+        parser.error("--background requires --personal and --library-dir")
     if args.library_dir:
         from personal import Library
         from knowledge import Knowledge
         from secretary import Secretary
         library = Library(args.library_dir)
         if not library.path.is_file():
-            parser.error("Open the desktop example or import a profile first")
+            parser.error("Initialize a profile first (see docs/demo23.md)")
         notes = MemoryStore(library.root / "notes")
         # Only the selected profile and its own notes participate. The phone archive
         # remains independent, including when an example profile is being evaluated.
-        lab.secretary = Secretary(Knowledge(library, lambda: (notes,)))
+        knowledge = Knowledge(library, lambda: (notes,))
+        if args.background:
+            import segno
+            from agent import Agent
+            lab.agent = Agent(knowledge)
+            knowledge.stores = lab.agent.stores
+        lab.secretary = Secretary(knowledge)
     if args.relay:
         import segno
         if not args.personal or not re.fullmatch(r"[a-zA-Z0-9.-]{1,253}:[0-9]{1,5}", args.relay) or not (

@@ -443,6 +443,7 @@ def main():
     parser.add_argument("work", type=Path, help="Private directory outside Git")
     parser.add_argument("--check", action="store_true", help="Run synthetic demo without a window")
     parser.add_argument("--example", action="store_true", help="Use a separate synthetic profile")
+    parser.add_argument("--legacy-window", action="store_true", help="Open the archived 0.22 test harness explicitly")
     args = parser.parse_args()
     root = args.work.resolve()
     if args.example:
@@ -458,6 +459,9 @@ def main():
         with tempfile.TemporaryDirectory(dir=root) as temp:
             _, index, bucket = exercise(Path(temp), secrets.token_urlsafe(32))
             print(restored_text(index, bucket))
+        return
+    if not args.legacy_window:
+        print("0.23 · 在手机上操作。后台启动见 docs/demo23.md，本机维护页 http://127.0.0.1:18445/")
         return
     window = tk.Tk()
     Desktop(window, root)

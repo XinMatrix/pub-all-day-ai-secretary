@@ -316,9 +316,19 @@ public class Mic extends Service {
         });
     }
 
+    private final Runnable updates=new Runnable(){
+        public void run() {
+            if(finished) return;
+            if(!reconnecting) Today.connected(Mic.this);
+            ui.postDelayed(this,30000);
+        }
+    };
+
     void linked(BufferedReader input,Socket current) {
         if (finished) return;
         socket=current;
+        ui.removeCallbacks(updates);
+        ui.post(updates);
         sent=lastWake=0;
         reconnecting=false;
         int token=++generation;

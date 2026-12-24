@@ -54,9 +54,8 @@ public final class ObsUpload extends LocalPage {
         LinearLayout box=card("1   确认家里的 Wi-Fi","系统需要精确位置权限来辨认热点。不会读取 GPS 坐标。");
         network=label(box,"尚未确认",14);
         approve=button(box,"确认当前 Wi-Fi",v->approveWifi());
-        box=card("2   扫电脑上的接收码","只扫自己电脑生成的码，并核对桶名。");
-        scan=button(box,"扫码",v->startActivityForResult(new Intent(this,LinkCamera.class)
-            .putExtra("obs",true),10));
+        box=card("2   让电脑接收","请保管好恢复密码。电脑将加密暂存密码，接收完成或过期清理。");
+        scan=button(box,"连接电脑",v->requestTicket());
         account=label(box,"",14);
         box=card("3   选择两个本机样本","一张 JPG 或 PNG，一段 MP4。每个最多 32 MiB。");
         photo=button(box,"选图片",v->pick(11));
@@ -65,14 +64,60 @@ public final class ObsUpload extends LocalPage {
         start=button(column,"确认并上传",v->{
             if(queued) {queued=false;interrupt();state.setText("已暂停");refresh();return;}
             if(batch==null || trusted==null || image==null || clip==null) {
-                state.setText("请先确认 Wi-Fi、扫码并选齐两个文件。");return;
+                state.setText("请先确认 Wi-Fi、连接电脑并选齐两个文件。");return;
             }
             new AlertDialog.Builder(this).setTitle("上传这两个文件？")
-                .setMessage("请核对自己电脑上的桶名\n"+batch.bucket+"\n\n会产生云服务费用。请保持本页打开。")
+                .setMessage("请核对云端存储桶\n"+batch.bucket+"\n\n会产生云服务费用。请保持本页打开。")
                 .setPositiveButton("开始",(d,w)->{queued=true;attempts=0;refresh();resume();})
                 .setNegativeButton("取消",null).show();
         });
         tint(start,ACCENT,DARK);
+    }
+
+    private void requestTicket() {
+        if(trusted==null || !trusted.equals(accessPoint(cm.getActiveNetwork()))) {
+            state.setText("请先确认当前 Wi-Fi。");return;
+        }
+        LinearLayout form=new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        EditText password=new EditText(this), repeat=new EditText(this);
+        for(EditText input:new EditText[]{password,repeat}) {
+            input.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            input.setHint(input==password?"恢复密码，至少 10 位":"再输入一次");
+            input.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO);
+            form.addView(input);
+        }
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("开启一小时接收")
+            .setMessage("现在会访问付费云存储。还没有传照片和视频。续传请用相同密码。")
+            .setView(form).setNegativeButton("取消",null).setPositiveButton("同意并连接",(d,w)->{
+                String value=password.getText().toString();
+                boolean match=value.equals(repeat.getText().toString());
+                password.setText("");repeat.setText("");
+                if(!match||value.length()<10||value.length()>128) {
+                    state.setText("请两次输入相同的 10 到 128 位密码。");return;
+                }
+                if(!visible||!Assistant.unlocked(this)||!trusted.equals(accessPoint(cm.getActiveNetwork()))) return;
+                busy=true;refresh();state.setText("正在联系电脑…");
+                work.execute(()->{
+                    try {
+                        org.json.JSONObject req=new org.json.JSONObject().put("op","receive").put("password",value);
+                        ObsTransfer next=new ObsTransfer(Today.call(this,req).getString("ticket"));
+                        main.post(()->{
+                            if(closed){next.close();return;}
+                            if(batch!=null) batch.close();
+                            batch=next;prepared=false;busy=false;account.setText("目标桶  "+batch.bucket);
+                            state.setText("已连接，请选择文件并核对目标桶。");refresh();
+                        });
+                    } catch(Exception e) {
+                        main.post(()->{
+                            if(closed)return;
+                            busy=false;state.setText("连接失败，请核对电脑配置或使用上次的恢复密码。");refresh();
+                        });
+                    }
+                });
+            }).create();
+        dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.show();
     }
 
     private void pick(int code) {
@@ -186,12 +231,12 @@ public final class ObsUpload extends LocalPage {
                 prepared=true;
             }
             batch.send(new BoundLink(network));
-            success=true;message="两份文件已上传。识别结果请在电脑查看。";
+            success=true;message="两份文件已上传。长按聆听，打开「今天与提醒」查看进度。";
         } catch(ObsTransfer.Expired | Refused denied) {
-            message="授权过期或服务拒绝，请在电脑重新生成接收码。";
+            message="授权过期或服务拒绝，请重新连接。";
         } catch(Exception error) {
             again=prepared;
-            message=again?"网络中断，等待原 Wi-Fi 后重试。":"请核对文件类型、大小和本机可用空间，再重新扫码。";
+            message=again?"网络中断，等待原 Wi-Fi 后重试。":"请核对文件类型、大小和本机可用空间，再重新连接。";
             if(!prepared) batch.close();
         } finally {route=null;}
         boolean done=success,wait=again;
