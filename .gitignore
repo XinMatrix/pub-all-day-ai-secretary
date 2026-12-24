@@ -3,6 +3,9 @@
 .env.*
 *.pem
 *.key
+credentials*.csv
+*accessKeys*.csv
+*access_key*.csv
 *.pfx
 *.local.*
 .mcp.json

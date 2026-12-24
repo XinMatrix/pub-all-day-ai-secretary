@@ -108,7 +108,7 @@ class Desktop:
         self.sandbox = tempfile.TemporaryDirectory(dir=root)
         self.buttons = []
         self.mode = "查找"
-        window.title("个人秘书   ·   0.18.1")
+        window.title("个人秘书   ·   0.18.2")
         window.geometry("920x680")
         window.minsize(800, 620)
         window.configure(bg=BG)
@@ -117,7 +117,7 @@ class Desktop:
         self.label(header, "80    /    个人秘书", INK, 15).pack(side="left")
         from obs_panel import open_transfer
         self.button(header, "从手机接收   /   OBS", lambda: open_transfer(self), True)
-        self.label(header, "DEMO   /   0.18.1", SUB, 10).pack(side="right")
+        self.label(header, "DEMO   /   0.18.2", SUB, 10).pack(side="right")
         actions = self.row(2)
         for name, command in [("一键演示", self.demo), ("备份样本", self.backup),
                               ("恢复副本", self.restore), ("导出原件", self.export),

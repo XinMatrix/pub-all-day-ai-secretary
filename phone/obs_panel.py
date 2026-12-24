@@ -6,7 +6,10 @@ import threading
 import time
 import tkinter as tk
 
+from tkinter import filedialog
+
 from cryptography.exceptions import InvalidTag
+from obs_credentials import read_pair
 from memory_store import MemoryStore
 from obs_drop import Batch, CloudError, Huawei
 
@@ -64,7 +67,7 @@ def open_transfer(app):
     ui = dict(bg=BG, fg=FG, font=("Microsoft YaHei UI", 10))
     form = tk.Frame(top, bg=BG)
     form.pack(fill="x")
-    labels = ["桶名", "区域 Endpoint", "专用 AK", "专用 SK", "恢复密码", "新建时重复密码", "续收批次编号（可空）"]
+    labels = ["桶名", "区域 Endpoint", "访问密钥 AK", "秘密密钥 SK", "恢复密码", "新建时重复密码", "续收批次编号（可空）"]
     inputs = []
     for i, name in enumerate(labels):
         tk.Label(form, text=name, **ui).grid(row=i, column=0, sticky="w", pady=6)
@@ -83,6 +86,26 @@ def open_transfer(app):
     picture.pack()
     status = tk.Label(top, text="", wraplength=460, **ui)
     status.pack(pady=8)
+    def import_csv():
+        path = filedialog.askopenfilename(parent=top, title="选择本机的华为云访问密钥 CSV",
+                                          filetypes=[("访问密钥", "*.csv")])
+        if not path:
+            return
+        for field in inputs[2:4]:
+            field.delete(0, "end")
+        try:
+            pair = read_pair(path)
+        except (OSError, ValueError):
+            status.configure(text="未导入，请选择只有一组 AK 和 SK 的 UTF-8 CSV。")
+            return
+        for field, value in zip(inputs[2:4], pair):
+            field.insert(0, value)
+        status.configure(text="已在本机导入。本次窗口关闭后需重新选择。")
+        inputs[4].focus_set()
+
+    tk.Button(form, text="从本机 CSV 导入 AK 和 SK", command=import_csv, relief="flat",
+              bg="#262d34", fg=MINT, font=("Microsoft YaHei UI", 10), pady=5).grid(
+                  row=len(labels), columnspan=2, sticky="ew", pady=5)
     events, cancel = queue.Queue(), threading.Event()
     running = False
 

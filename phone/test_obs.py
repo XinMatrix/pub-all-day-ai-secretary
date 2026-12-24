@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 from cryptography.exceptions import InvalidTag
 from obs_drop import Batch, CloudError, Huawei, PART
 from obs_panel import receive
+from obs_credentials import read_pair
 
 
 class FakeCloud:
@@ -32,6 +33,28 @@ class FakeCloud:
 
     def close(self):
         pass
+
+
+class CredentialTest(unittest.TestCase):
+    def test_local_csv(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "key.csv"
+            ak, sk = secrets.token_hex(10), secrets.token_urlsafe(30)
+            path.write_text(f'Secret Access Key,User Name,Access Key Id\n{sk},"test, user",{ak}\n',
+                            encoding="utf-8-sig")
+            self.assertEqual(read_pair(path), (ak, sk))
+
+    def test_invalid_csv(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "key.csv"
+            dummy = secrets.token_hex(24)
+            for text in ("", f"AK,SK\n{dummy},", f"AK,SK\n{dummy},{dummy}\na,b",
+                         f"AK,AK,SK\n{dummy},{dummy},{dummy}", f'AK,SK\n"{dummy},{dummy}',
+                         f"AK,SK\n{dummy},{dummy}\x01", dummy*400):
+                path.write_text(text, encoding="utf8")
+                with self.assertRaises(ValueError) as error:
+                    read_pair(path)
+                self.assertNotIn(dummy, str(error.exception))
 
 
 class TransferTest(unittest.TestCase):
