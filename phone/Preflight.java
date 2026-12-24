@@ -95,7 +95,7 @@ final class Preflight {
         r[4] = installed(c,Info.class) ? "已注册 · 每种来源单独管理" : "入口异常";
         r[5] = "照片"+(picker(c,"image/*") ? "可选" : "缺选择器")+" · 视频"+
             (picker(c,"video/*") ? "可选" : "缺选择器")+" · 仅元数据";
-        r[6] = granted(c,Manifest.permission.READ_CONTACTS) ? "已授权 · 按需读取" : "统计人数待授权 · 可单选联系人";
+        r[6] = granted(c,Manifest.permission.READ_CONTACTS) ? "已授权 · 按需读取" : "按条件查询待授权 · 可单选联系人";
         r[7] = granted(c,Manifest.permission.READ_CALENDAR) ? "已授权 · 可按需查看" : "待授权 · 未读取日程";
         r[8] = (granted(c,Manifest.permission.ACCESS_COARSE_LOCATION) ?
             networkLocation(c)

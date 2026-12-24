@@ -26,6 +26,19 @@ def plan(obj, passive=False, prompt="一条合成文本"):
 
 
 class PersonalTest(unittest.TestCase):
+    def test_local_phone_queries(self):
+        for kind in ("contacts", "calendar", "notifications", "photos", "videos", "files", "alarm"):
+            obj = dict(action="phone", kind=kind, query="sample")
+            self.assertEqual(plan(obj, prompt="lookup sample"), obj)
+            with self.assertRaises(ValueError):
+                plan(obj, True, "sample")
+        obj = dict(action="phone", kind="contacts", query="")
+        for patch in ({}, {"query": "invented"}, {"query": None}, {"kind": "unknown"},
+                      {"kind": "files", "uri": "content://sample"}, {"kind": []}):
+            with self.assertRaises(ValueError):
+                plan({**obj, **patch})
+        self.assertEqual(plan(dict(action="phone", kind="alarm", query=""))["kind"], "alarm")
+
     def test_facts_grounded_in_original_words(self):
         fact = dict(kind="place", subject="box", field="location", value="attic")
         obj = dict(action="remember", tags=["box"], fact=fact)

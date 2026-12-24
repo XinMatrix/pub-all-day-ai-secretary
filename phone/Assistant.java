@@ -121,6 +121,11 @@ final class Assistant {
                        Consumer<String> speak) {
         Context c=context.getApplicationContext();
         long turn=screen;
+        if ("phone".equals(task.optString("action"))) {
+            if (!task.optBoolean("ambient") && live.getAsBoolean())
+                PhoneData.answer(c,task,turn,live,voice?speak:null);
+            return;
+        }
         JSONObject[] found=new JSONObject[1];
         NoteStore.IO.execute(() -> {
             if (!live.getAsBoolean()) return;

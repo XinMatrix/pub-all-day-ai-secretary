@@ -13,7 +13,7 @@ import java.util.*;
 
 public class Inbox extends LocalPage {
     // Only user-selected apps, only newly posted notifications. Never fetch the system backlog.
-    private static final LinkedHashMap<String,Entry> cache=new LinkedHashMap<>();
+    private static final Map<String,Entry> cache=Collections.synchronizedMap(new LinkedHashMap<>());
     private static final class Entry {
         String app, text;
         long posted;
@@ -69,6 +69,26 @@ public class Inbox extends LocalPage {
             if (item!=null) cache.remove(item.getKey());
         }
         @Override public void onListenerDisconnected() { cache.clear(); }
+    }
+
+    static void search(Context c,PhoneData.Result result,String q) throws Exception {
+        Set<String> allow=sources(c);
+        if (allow.isEmpty()) {result.fail("denied","请先选择允许查看通知的应用。");return;}
+        ArrayList<Entry> items;
+        synchronized(cache) {items=new ArrayList<>(cache.values());}
+        Collections.reverse(items);
+        for (Entry e:items) {
+            if (result.full()) break;
+            if (!allow.contains(e.app)) continue;
+            String app=e.app;
+            try {app=c.getPackageManager().getApplicationLabel(
+                c.getPackageManager().getApplicationInfo(e.app,0)).toString();}
+            catch (Exception ignored) {}
+            if (!PhoneData.matches(app+" "+e.text,q)) continue;
+            String text=PhoneData.clean(e.text,120);
+            result.add(PhoneData.date(e.posted)+"  "+PhoneData.clean(app,40)+"  "+text,
+                new org.json.JSONObject().put("posted",e.posted));
+        }
     }
 
     private int fixed;

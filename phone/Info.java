@@ -29,7 +29,8 @@ public class Info extends LocalPage {
     private final String[] drafts = new String[5];
     private Button saveAlarm;
     private String alarmDraft;
-    private static final int PERSON = 15;
+    private static final int PERSON = 15, DOCUMENTS=16;
+    private TextView documents;
     private boolean titles;
     private TextView person;
     private Button savePerson;
@@ -52,7 +53,16 @@ public class Info extends LocalPage {
         label(column,"你可以随时更改允许使用的内容。",14);
         button(column,"其他应用的通知",v -> open(Inbox.class));
         LinearLayout box;
-        box = card("相册与视频", "只看所选文件的类型和大小。");
+        box=card("文件与相册","可多选照片、视频和文档供以后按名称查找。只查看文件名、类型和大小，不读取正文。最多 64 个。");
+        documents=label(box,"",15);
+        button(box,"选择允许查找的文件",v->launch(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),DOCUMENTS));
+        button(box,"停止查找全部文件",v->{
+            int left=PhoneData.forget(this);
+            documents.setText(left==0?"已停止查找，原文件保留。":"仍有 "+left+" 个授权，请重试。");
+        });
+        box = card("临时查看照片或视频", "只看所选文件的类型和大小。");
         media(box, PHOTO, "选择一张照片");
         media(box, VIDEO, "选择一个视频");
 
@@ -75,7 +85,7 @@ public class Info extends LocalPage {
         person=label(box,"未选择",15);
         savePerson=button(box,"记下来",v -> draft("contact",contactDraft));
         savePerson.setVisibility(View.GONE);
-        permission(CONTACTS, "联系人数量", "需读取权限。仅统计可见联系人数量，不读取姓名和号码。");
+        permission(CONTACTS, "通讯录", "授权后可查人数，也能在对话中按姓名或号码片段查找。结果只在解锁后的本机显示。");
         permission(CALENDAR, "日历", "授权后可问近期日程。开启提醒后只在手机上定期查看开始时间，系统省电时可能延迟。");
         permission(LOCATION, "大致位置", "只读上一次的位置，可能已过期。");
 
@@ -149,6 +159,17 @@ public class Info extends LocalPage {
 
     @Override protected void onActivityResult(int code, int response, Intent data) {
         super.onActivityResult(code, response, data);
+        if (code==DOCUMENTS) {
+            if (response!=RESULT_OK || data==null || !Assistant.unlocked(this)) return;
+            Set<Uri> selected=new LinkedHashSet<>();
+            if (data.getData()!=null) selected.add(data.getData());
+            ClipData list=data.getClipData();
+            if (list!=null) for (int i=0;i<list.getItemCount() && i<PhoneData.FILE_LIMIT;i++)
+                selected.add(list.getItemAt(i).getUri());
+            int added=PhoneData.grant(this,selected);
+            Toast.makeText(this,"本次获准 "+added+" 个，合计最多 64 个",Toast.LENGTH_LONG).show();
+            return;
+        }
         if (code==PERSON) {
             savePerson.setVisibility(View.GONE);
             contactDraft=null;
@@ -262,6 +283,7 @@ public class Info extends LocalPage {
 
     @Override protected void onResume() {
         super.onResume();
+        documents.setText("已允许查找 "+PhoneData.grants(this).size()+" 个文件");
         for (int i = CONTACTS; i <= LOCATION; i++) {
             status[i - CONTACTS].setText(allowed(i) ? "已授权" : "未授权");
             if (!allowed(i) && !result[i - PHOTO].getText().toString().startsWith("未授权"))
