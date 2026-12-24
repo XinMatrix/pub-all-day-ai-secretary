@@ -151,6 +151,7 @@ class Lab:
         self.opus = None
         self.memory = memory
         self.desk = skills80.Desk(root, memory)
+        self.secretary = None
         self.operations = collections.Counter()
         self.totals = collections.Counter()
         self.text_busy = False
@@ -230,7 +231,10 @@ class Lab:
                     audio=bool(self.model and self.use_audio))
 
     async def run_task(self, task):
-        result = await self.desk.execute(task)
+        if task["action"] == "personal" and self.secretary:
+            result = await self.secretary.mobile(task, self.desk)
+        else:
+            result = await self.desk.execute(task)
         self.operations[task["action"]] += 1
         return result
 
@@ -266,7 +270,8 @@ class Lab:
             try:
                 async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=22), trust_env=False) as client:
                     result = await skills80.reason(client, self.key,
-                        [{"role": "user", "content": prompt}], False, self.usage, token_counts)
+                        [{"role": "user", "content": prompt}], False, self.usage, token_counts,
+                        personal=self.secretary is not None)
             finally:
                 self.cloud_session(False)
             if isinstance(result, Decision):
@@ -563,7 +568,8 @@ class Lab:
                                     self.note("记忆筛选繁忙，本段跳过")
                             return None
                         phase = "秘书意图"
-                        decision = await skills80.reason(client, self.key, messages, False, measured, token_counts)
+                        decision = await skills80.reason(client, self.key, messages, False, measured, token_counts,
+                                                         personal=self.secretary is not None)
                         if turn != generation:
                             return None
                         if isinstance(decision, Decision):
@@ -879,6 +885,7 @@ def main(meter=None):
     parser.add_argument("--wake-model", type=Path)
     parser.add_argument("--archive-dir", type=Path)
     parser.add_argument("--memory-dir", type=Path)
+    parser.add_argument("--library-dir", type=Path, help="Opt in to the selected desktop profile")
     parser.add_argument("--relay", help="FRP public DNS:port. Enable QR enrollment and local relay-only port 18446")
     parser.add_argument("--personal", action="store_true", help="Automatically trust the first phone on this private network")
     args = parser.parse_args()
@@ -892,6 +899,15 @@ def main(meter=None):
     from memory_store import MemoryStore
     memory = MemoryStore(args.memory_dir) if args.memory_dir else None
     lab = Lab(args.work, key, archive, meter, memory, personal=args.personal)
+    if args.library_dir:
+        from personal import Library
+        from knowledge import Knowledge
+        from secretary import Secretary
+        library = Library(args.library_dir)
+        if not library.path.is_file():
+            parser.error("Open the desktop example or import a profile first")
+        notes = MemoryStore(library.root / "notes")
+        lab.secretary = Secretary(Knowledge(library, lambda: (notes, memory)))
     if args.relay:
         import segno
         if not args.personal or not re.fullmatch(r"[a-zA-Z0-9.-]{1,253}:[0-9]{1,5}", args.relay) or not (

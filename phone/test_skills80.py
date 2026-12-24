@@ -236,6 +236,27 @@ class EndToEnd(unittest.IsolatedAsyncioTestCase):
                 w.close()
                 await w.wait_closed()
 
+    async def test_personal_text_and_voice(self):
+        from personal import Library, seed
+        from knowledge import Knowledge
+        from secretary import Secretary
+        seed(self.path)
+        self.lab.secretary = Secretary(Knowledge(Library(self.path)))
+        plan = dict(action="personal", op="contact", terms=["昵称"])
+        events = await self.voice("assist/1", "马斯克，我女朋友的微信号是什么", plan, "result")
+        self.assertIn("summer_demo_80", events[-1]["assistant"]["text"])
+        self.assertTrue(events[-1]["assistant"]["private"])
+        with patch("aiohttp.ClientSession.post", return_value=Response(dict(
+                choices=[choice(dict(action="personal", op="export", terms=[]))]))) as posted:
+            proposal = json.loads(await self.request("text/1", {"text": "导出林知夏的微信消息"}))
+            self.assertNotIn("雾蓝色", str(posted.call_args))
+            self.assertNotIn("summer_demo_80", str(posted.call_args))
+        self.assertEqual(proposal["action"], "draft")
+        self.assertTrue(proposal["private"])
+        self.assertFalse(self.lab.desk.folder.exists())
+        self.assertEqual(await self.request("confirm/1", {"ticket": proposal["ticket"]}), "SAVED")
+        self.assertNotIn("summer_demo_80", (self.path/"events.log").read_text(encoding="utf8"))
+
     async def test_wake_to_computer(self):
         msgs = await self.voice("assist/1", "马斯克，帮我算一下", dict(action="calculate", expression="321/3"), "result")
         self.assertIn("107", msgs[-1]["assistant"]["text"])

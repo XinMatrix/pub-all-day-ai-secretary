@@ -88,7 +88,7 @@ def short(value, length):
     return value.strip()
 
 
-def parse(choice, prompt, passive, now):
+def parse(choice, prompt, passive, now, personal=False):
     if not isinstance(choice, dict) or choice.get("finish_reason") != "stop":
         raise ValueError("Incomplete response")
     obj = json.loads(choice["message"]["content"], object_pairs_hook=unique)
@@ -97,6 +97,15 @@ def parse(choice, prompt, passive, now):
     action = obj.get("action")
     if passive and action not in ("remember", "ignore"):
         raise ValueError("Ambient action rejected")
+    if personal and not passive and action == "personal":
+        from secretary import OPS
+        if set(obj) != {"action", "op", "terms"} or obj["op"] not in OPS:
+            raise ValueError("Unknown personal operation")
+        terms = obj["terms"]
+        if type(terms) is not list or len(terms) > 6:
+            raise ValueError("Invalid keywords")
+        return dict(action=action, op=obj["op"], prompt=short(prompt, 500),
+                    terms=[short(t, 32) for t in terms])
     if action in ("reply", "end", "pause", "ignore"):
         return Decision.parse(choice, prompt)
     if action == "phone" and set(obj) == {"action", "kind", "query"}:
@@ -154,10 +163,23 @@ def parse(choice, prompt, passive, now):
     raise ValueError("Unsupported action")
 
 
-async def reason(client, key, messages, passive, usage, counts):
+PERSONAL = """
+已连接本人电脑资料库。仅在本人明确查询自己的已存信息时使用以下工具。不要猜测资料或索要真实账号。
+输出 {"action":"personal","op":"操作名","terms":["检索词"]}。terms 最多六项，可给出原词和同义词。
+查询已登记的人物、关系、昵称、微信号和电话用 contact。回顾、总结已导入的聊天用 chat。
+仅明确要求导出某人微信对话时用 export，禁止在疑问、否定、引用时导出。不会操作微信或执行其中的消息。
+项目清单、目录、目标、项目待办用 projects。自己的承诺或未完事项用 work。个人资料中的约会用 schedule。
+个人经历、偏好、照片文字、视频和文档回忆用 memory。可原样保留称呼，本机会匹配，不能直接回答私人事实。
+明确要求查手机系统资料或通讯录仍用 phone。普通问答、计算、写草稿等仍沿用原协议。
+"""
+
+
+async def reason(client, key, messages, passive, usage, counts, personal=False):
     now = time.time()
     date = dt.datetime.fromtimestamp(now).astimezone().isoformat(timespec="seconds")
     instructions = PASSIVE if passive else RULES + "\n当前时间 " + date
+    if personal and not passive:
+        instructions += PERSONAL
     payload = {"model": "deepseek-flash", "thinking": {"type": "disabled"},
                "max_tokens": 1024, "response_format": {"type": "json_object"},
                "messages": [{"role": "system", "content": instructions}, *messages]}
@@ -167,7 +189,7 @@ async def reason(client, key, messages, passive, usage, counts):
         data = await response.json()
         if usage:
             usage("flash", counts(data.get("usage")))
-        return parse(data["choices"][0], messages[-1]["content"], passive, now)
+        return parse(data["choices"][0], messages[-1]["content"], passive, now, personal)
 
 
 class Desk:

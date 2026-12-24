@@ -21,6 +21,7 @@ from cryptography.exceptions import InvalidTag
 import skills80
 from personal import Library, seed
 from knowledge import Knowledge
+from secretary import Secretary, output
 from bridge import token_counts
 from desktop_media import exercise, map_link
 from desktop_vault import LocalBucket, export_originals, restore
@@ -87,7 +88,7 @@ class Meter:
 async def ask(key, text, meter):
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=45)) as client:
         return await skills80.reason(client, key, [{"role": "user", "content": text}],
-                                     False, meter, token_counts)
+                                     False, meter, token_counts, personal=True)
 
 
 def restored_text(index, bucket):
@@ -104,6 +105,7 @@ class Desktop:
         self.notes = MemoryStore(root / "notes")
         self.library = Library(root)
         self.knowledge = Knowledge(self.library, self.stores)
+        self.secretary = Secretary(self.knowledge)
         self.desk = skills80.Desk(root, self.notes)
         self.meter = Meter(root)
         self.recovered = self.synced = None
@@ -112,7 +114,7 @@ class Desktop:
         self.sandbox = tempfile.TemporaryDirectory(dir=root)
         self.buttons = []
         self.mode = "查找"
-        window.title("个人秘书   ·   0.20")
+        window.title("个人秘书   ·   0.21")
         window.geometry("920x680")
         window.minsize(800, 620)
         window.configure(bg=BG)
@@ -122,7 +124,7 @@ class Desktop:
         from obs_panel import open_transfer
         self.button(header, "从手机接收   /   OBS", lambda: open_transfer(self), True)
         self.button(header, "导入资料", self.import_data)
-        self.label(header, "DEMO   /   0.20", SUB, 10).pack(side="right")
+        self.label(header, "DEMO   /   0.21", SUB, 10).pack(side="right")
         actions = self.row(2)
         for name, command in [("一键演示", self.demo), ("备份样本", self.backup),
                               ("恢复副本", self.restore), ("导出原件", self.export),
@@ -200,7 +202,7 @@ class Desktop:
         self.entry.delete(0, "end")
         self.knowledge.clear()
         self.show("准备好了", "选择「一键演示」，用一张海报和一段短视频试跑备份与恢复。\n\n"
-                  "也可以输入关键词查资料，或切换到记事、计算和提醒。\n\n"
+                  "也可以直接输入称呼或项目名称查资料，或切换到记事、计算和提醒。\n\n"
                   "本地演示退出后清理。使用云端需单独开启「从手机接收」。")
 
     def close(self):
@@ -351,21 +353,30 @@ class Desktop:
         self.entry.delete(0, "end")
         if self.mode == "问 AI":
             key = os.environ.get("DEEPSEEK_API_KEY")
-            if not key:
-                self.show("尚未连接模型", "使用本机环境变量 DEEPSEEK_API_KEY 配置。请勿在输入框粘贴密钥。")
+            key_path = os.environ.get("SECRETARY_MODEL_KEY_FILE")
+            if not key and not key_path:
+                self.show("尚未连接模型", "配置 DEEPSEEK_API_KEY 或 SECRETARY_MODEL_KEY_FILE。请勿在对话里粘贴密钥。")
             elif messagebox.askyesno("按量调用", "仅发送以下文字给 DeepSeek？\n\n" + text):
                 def finish(task):
                     if isinstance(task, dict) and task["action"] == "recall":
                         task["prompt"] = text
                     self.action(task)
-                self.start("等待回答", lambda: asyncio.run(ask(key, text, self.meter)), finish)
+                def request():
+                    token = key or Path(key_path).read_text(encoding="utf-8-sig").strip()
+                    if not token.startswith("sk-") or not token.isascii() or not token.isprintable():
+                        raise ValueError("Invalid model credentials")
+                    return asyncio.run(ask(token, text, self.meter))
+                self.start("等待回答", request, finish)
             return
         if self.mode == "提醒":
             minutes = simpledialog.askinteger("提醒", "多少分钟后提醒？", minvalue=1, maxvalue=1440)
             if not minutes:
                 return
             return self.action(dict(action="remind", text=text, at=int(time.time()*1000)+minutes*60000))
-        task = {"查找": dict(action="recall", terms=[text]), "记下": dict(action="remember", text=text),
+        if self.mode == "查找":
+            self.start("本机秘书", lambda: self.secretary.handle(text), self.action)
+            return
+        task = {"记下": dict(action="remember", text=text),
                 "计算": dict(action="calculate", expression=text), "草稿": dict(action="draft", body=text)}
         self.action(task[self.mode])
 
@@ -376,7 +387,17 @@ class Desktop:
             if not isinstance(task, dict):
                 return self.show("AI", task.reply or "本轮已结束。")
             kind = task["action"]
-            if kind == "recall":
+            if kind == "personal":
+                self.action(self.secretary.handle(task["prompt"], task["op"], task["terms"]))
+            elif kind == "result":
+                self.show("本机秘书", task["text"])
+            elif kind == "export":
+                if messagebox.askyesno("导出到本机？", task["preview"] + "\n\n将这些消息明文另存到 exports 目录？"):
+                    target = output(self.root, task["body"])
+                    self.show("已导出到本机", str(target))
+                else:
+                    self.show("已取消", "未导出任何记录。")
+            elif kind == "recall":
                 self.show("本机查找", self.knowledge.query(task.get("prompt", task["terms"][0]), task["terms"]))
             elif kind == "remember":
                 if self.mode == "记下" or messagebox.askyesno("保存笔记？", task["text"]):

@@ -87,3 +87,53 @@ class LibraryTest(unittest.TestCase):
         store = MemoryStore(self.root/"notes")
         remember(store, "海风项目约在新城美术馆见面")
         self.assertIn("新城美术馆", Knowledge(self.lib, lambda: [store]).query("相册项目在哪里见面"))
+
+    def test_chat_filter_and_projects(self):
+        from secretary import Secretary, output
+        assistant = Secretary(Knowledge(self.lib))
+        reply = assistant.handle("各个项目在哪个目录，有什么待办")
+        self.assertIn("演练工作区/海风相册", reply["text"])
+        self.assertIn("移动端导航", reply["text"])
+        self.assertNotIn("确认报名页文案", reply["text"])
+        self.assertIn("林知夏", assistant.handle("宝贝都说了啥")["text"])
+        proposal = assistant.handle("帮我导出她的微信聊天")
+        self.assertEqual(proposal["action"], "export")
+        self.assertNotIn("北辰", proposal["body"])
+        self.assertFalse((self.root/"exports").exists())
+        path = output(self.root, proposal["body"])
+        content = json.loads(path.read_text(encoding="utf8"))
+        self.assertEqual(len(content["messages"]), 3)
+        self.assertIn("待跟进", content["summary"])
+        self.assertNotIn("10000000001", str(content))
+        for prompt in ("不要导出阿夏的微信聊天", "帮我导出小夏的微信记录", "保存为文件", "怎么导出微信"):
+            self.assertNotEqual(assistant.handle(prompt, "export")["action"], "export")
+
+    def test_personal_model_action(self):
+        import skills80
+        def classify(data, passive=False, enabled=True):
+            choice = dict(finish_reason="stop", message=dict(content=json.dumps(data)))
+            return skills80.parse(choice, "查询他的项目", passive, 0, personal=enabled)
+        raw = dict(action="personal", op="projects", terms=["项目"])
+        self.assertEqual(classify(raw)["prompt"], "查询他的项目")
+        with self.assertRaises(ValueError): classify(raw, passive=True)
+        with self.assertRaises(ValueError): classify(raw, enabled=False)
+        with self.assertRaises(ValueError): classify(dict(raw, path="private"))
+        with self.assertRaises(ValueError): classify(dict(raw, op="run"))
+
+    def test_phone_export_requires_confirmation(self):
+        import asyncio
+        from pc_archive import unprotect
+        from secretary import Secretary
+        from skills80 import Desk
+        assistant = Secretary(Knowledge(self.lib))
+        desk = Desk(self.root, MemoryStore(self.root/"phone"))
+        async def test():
+            proposal = await assistant.mobile(dict(op="export", prompt="导出北辰的聊天消息"), desk)
+            self.assertEqual(proposal["action"], "draft")
+            self.assertNotIn("改好了", proposal["body"])
+            self.assertFalse(desk.folder.exists())
+            self.assertEqual(await desk.confirm(proposal["ticket"]), "SAVED")
+            self.assertEqual(await desk.confirm(proposal["ticket"]), "SAVED")
+        asyncio.run(test())
+        path, = list(desk.folder.iterdir())
+        self.assertEqual(len(json.loads(unprotect(path.read_bytes()))["messages"]), 1)

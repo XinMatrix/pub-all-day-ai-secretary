@@ -53,7 +53,7 @@ final class Assistant {
     private static String apply(Context c, JSONObject task, boolean voice, JSONObject[] found) throws Exception {
         String action=task.getString("action");
         if ("draft".equals(action)) {
-            return "草稿写好了，确认后才会保存。";
+            return task.optBoolean("private")?"请核对聊天对象和范围，确认后才会加密导出到电脑。":"草稿写好了，确认后才会保存。";
         }
         if ("result".equals(action)) return task.getString("text")+
             (task.has("detail")?"\n算式  "+task.getString("detail"):"");
@@ -139,6 +139,10 @@ final class Assistant {
             boolean quiet=task.optBoolean("ambient");
             UI.post(() -> {
                 if (quiet || !live.getAsBoolean()) return;
+                if (task.optBoolean("private") && (!visible || turn!=screen || !unlocked(c))) {
+                    if (voice && speak!=null) speak.accept("请解锁并打开秘书，再查询个人资料。");
+                    return;
+                }
                 if (("agenda".equals(task.optString("action")) || "recall".equals(task.optString("action"))) && !unlocked(c)) return;
                 if ("draft".equals(task.optString("action")) && (!visible || turn!=screen || !unlocked(c))) {
                     if (voice && speak!=null) speak.accept("请打开手机上的秘书，再让我写一次草稿。");
