@@ -115,6 +115,55 @@ abstract class LocalPage extends Activity {
                 c.translate(bounds.left,bounds.top);
                 c.scale(bounds.width()/24f,bounds.height()/24f);
                 switch(kind){
+                    case "gear":
+                        p.setStrokeWidth(1.7f);
+                        for(int i=0;i<8;i++) {
+                            for(int j=0;j<4;j++) {
+                                double angle=Math.toRadians(i*45+new int[]{-12,-8,8,12}[j]);
+                                float r=j==0 || j==3?7.5f:10f;
+                                float x=12+r*(float)Math.cos(angle),y=12+r*(float)Math.sin(angle);
+                                if(i==0 && j==0) path.moveTo(x,y); else path.lineTo(x,y);
+                            }
+                        }
+                        path.close();
+                        c.drawCircle(12,12,3.1f,p);break;
+                    case "scan":
+                        for(int i=0;i<4;i++) {
+                            c.drawLine(3,3,8,3,p);c.drawLine(3,3,3,8,p);
+                            c.rotate(90,12,12);
+                        }
+                        c.drawLine(5,12,19,12,p);break;
+                    case "download":
+                        path.moveTo(12,3);path.lineTo(12,15);
+                        path.moveTo(7,10);path.lineTo(12,15);path.lineTo(17,10);
+                        path.moveTo(4,16);path.lineTo(4,20);path.lineTo(20,20);path.lineTo(20,16);break;
+                    case "calendar":
+                        c.drawRoundRect(3,5,21,21,3,3,p);
+                        c.drawLine(3,10,21,10,p);c.drawLine(8,3,8,7,p);c.drawLine(16,3,16,7,p);
+                        c.drawLine(8,15,12,15,p);break;
+                    case "retry":
+                        c.drawArc(4,4,20,20,207,294,false,p);
+                        path.moveTo(4,3);path.lineTo(4,9);path.lineTo(10,9);break;
+                    case "link":
+                        c.drawLine(9,15,15,9,p);c.rotate(-45,12,12);
+                        c.drawArc(1,7,12,17,90,180,false,p);c.drawArc(12,7,23,17,-90,180,false,p);
+                        for(int y:new int[]{7,17}){c.drawLine(6.5f,y,10,y,p);c.drawLine(14,y,17.5f,y,p);}
+                        break;
+                    case "note":
+                        c.drawRoundRect(4,3,20,21,3,3,p);c.drawLine(8,9,16,9,p);
+                        c.drawLine(8,14,13,14,p);break;
+                    case "clock":
+                        c.drawCircle(12,12,9,p);
+                        path.moveTo(12,6);path.lineTo(12,12);path.lineTo(16,14);break;
+                    case "record":
+                        c.drawCircle(12,12,9,p);p.setStyle(Paint.Style.FILL);
+                        c.drawCircle(12,12,4,p);break;
+                    case "pause":
+                        c.drawLine(8,5,8,19,p);c.drawLine(16,5,16,19,p);break;
+                    case "trash":
+                        path.moveTo(5,6);path.lineTo(6.5f,21);path.lineTo(17.5f,21);path.lineTo(19,6);
+                        c.drawLine(3,6,21,6,p);c.drawLine(9,3,15,3,p);
+                        c.drawLine(10,10,10,17,p);c.drawLine(14,10,14,17,p);break;
                     case "mic":
                         c.drawRoundRect(8.5f,2,15.5f,14,4,4,p);
                         c.drawArc(5,4,19,18,0,180,false,p);

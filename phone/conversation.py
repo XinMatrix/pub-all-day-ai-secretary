@@ -1,4 +1,6 @@
 """Per-connection conversational state. Uses only the audio stream's monotonic clock."""
+import datetime as dt
+import re
 import math
 import json
 import unicodedata
@@ -36,8 +38,9 @@ def wake_prompt(text):
 
 SYSTEM = """你是面向通用场景的语音助手。结合上下文判断最后一条转写的真实交流意图，同时生成本轮回复。
 理解整句的目的、指代、否定、引用、自我更正和语气，不能靠个别字词判断。转写可能包含环境声、旁人说话或助手回声。
-只返回一个 JSON 对象，结构示例 {"action":"reply","reply":"回答正文"}。只允许以下四种 action：
-reply：用户在向你提问、追问、更正、讨论或提出需要答复的请求。按最新的完整意图用一两句中文回答。
+只返回一个 JSON 对象，结构示例 {"action":"reply","reply":"回答正文"}。只允许以下五种 action：
+reply：用户在向你提问、追问、更正、讨论或提出需要答复的请求。先给结论，简单问题只说一句，不加括号复述，不重复不同制式的时间。
+wait：用户明显只说了半句话，正在组织下文。留出时间，不催促。
 pause：用户只想让你暂时停止说话，仍有继续对话的意愿。
 end：用户明确希望结束当前交流，或正在向你告别。讨论或引用告别本身不代表用户要结束对话。
 ignore：明显的回声、无关背景声、不是对你说的话或听不清的片段。
@@ -68,11 +71,26 @@ class Decision:
         if not isinstance(data, dict) or set(data) != {"action", "reply"}:
             raise ValueError("Unexpected model fields")
         action, reply = data["action"], data["reply"]
-        if action not in ("reply", "pause", "end", "ignore") or not isinstance(reply, str):
+        if action not in ("reply", "pause", "end", "ignore", "wait") or not isinstance(reply, str):
             raise ValueError("Invalid decision")
         if bool(reply.strip()) != (action == "reply"):
             raise ValueError("Inconsistent decision")
         return cls(action, reply.strip()[:220], prompt)
+
+
+def direct_reply(prompt, now=None):
+    """Handle complete, standalone voice requests only, never a substring of a task."""
+    s = re.sub(r"\s+", "", prompt).strip("，,。.!！、")
+    if re.fullmatch(r"(?:请)?(?:你)?(?:退下|结束(?:这次|本次|当前|这轮)?(?:对话|聊天|交流)?|退出(?:对话|聊天)|先到这[里儿]|就到这[里儿]|不用再回答)(?:吧|了|啦)?", s):
+        return Decision("end", "", prompt)
+    if not re.fullmatch(r"(?:(?:请问|请告诉我|告诉我|我想问一下|帮我看一下)[，,]?)?(?:现在|这会儿)?(?:是)?(?:几点(?:钟|几分)?|什么时间|什么时刻)(?:了|啦)?(?:啊|呀|呢)?[?？]?", s):
+        return None
+    t = now if now is not None else dt.datetime.now().astimezone()
+    h = t.hour
+    period = ("凌晨" if h < 6 else "早上" if h < 9 else "上午" if h < 12 else
+              "中午" if h == 12 else "下午" if h < 18 else "晚上")
+    text = f"今天是{t.year%100:02d}年{t.month}月{t.day}日{period}{h%12 or 12}:{t.minute:02d}。"
+    return Decision("reply", text, prompt)
 
 
 class Conversation:
@@ -81,6 +99,7 @@ class Conversation:
 
     def __init__(self):
         self.history = deque(maxlen=self.HISTORY)
+        self.unfinished = ''
         self.epoch = 0
         self.until = self.play_limit = 0.0
         self.active = False
@@ -89,6 +108,7 @@ class Conversation:
     def close(self):
         self.epoch += 1
         self.history.clear()
+        self.unfinished = ''
         self.active = False
         self.rounds = 0
         self.until = self.play_limit = 0.0
@@ -134,19 +154,28 @@ class Conversation:
         for user, answer in self.history:
             messages.extend([{"role": "user", "content": user},
                              {"role": "assistant", "content": answer}])
+        # Two consecutive user messages denote a partial phrase and its continuation.
+        if self.unfinished:
+            messages.append({"role": "user", "content": self.unfinished})
         messages.append({"role": "user", "content": prompt})
         return messages
 
     def apply(self, decision, now):
         if not self.active:
             return
-        if decision.action == "end":
+        previous = self.unfinished
+        self.unfinished = ""
+        if decision.action == "wait":
+            self.unfinished = (previous + decision.prompt)[-1200:]
+            self.until = now + self.WINDOW
+            self.play_limit = 0
+        elif decision.action == "end":
             self.close()
         elif decision.action == "pause":
             self.until = now + self.WINDOW
             self.play_limit = 0
         elif decision.action == "reply":
-            self.remember((decision.prompt, decision.reply), now)
+            self.remember(((previous + decision.prompt)[-1200:], decision.reply), now)
 
     def remember(self, turn, now):
         if self.active:

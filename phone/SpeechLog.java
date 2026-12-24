@@ -9,7 +9,28 @@ final class SpeechLog {
     static final int LIMIT=200;
     static volatile long revision=1;
     private static JSONArray transientRows=new JSONArray();
-    private static boolean warned;
+    private static boolean warned,temporaryRound;
+
+    // The same serial executor orders the wake boundary before its first transcript.
+    // Keep the encrypted rows for the existing retention period, but only show this round.
+    static void beginRound(Context context,boolean keep) {
+        Context c=context.getApplicationContext();
+        NoteStore.IO.execute(()->{
+            try {
+                transientRows=new JSONArray();
+                temporaryRound=!keep;
+                if(keep) {
+                    NoteStore store=new NoteStore(c,true);
+                    JSONArray saved=store.load();
+                    if(saved.length()>0) {
+                        saved.getJSONObject(saved.length()-1).put("endOfRound",true);
+                        store.save(saved);
+                    }
+                }
+                revision++;
+            } catch(Exception e) {failed(c);}
+        });
+    }
 
     private static void failed(Context c) {
         if(warned) return;
@@ -45,13 +66,14 @@ final class SpeechLog {
             try {
                 new NoteStore(c,true).save(new JSONArray());
                 transientRows=new JSONArray();
+                temporaryRound=false;
                 revision++;
             } catch(Exception e) {failed(c);}
         });
     }
 
     static void clearTemporary() {
-        NoteStore.IO.execute(()->{transientRows=new JSONArray();revision++;});
+        NoteStore.IO.execute(()->{transientRows=new JSONArray();temporaryRound=false;revision++;});
     }
 
     static void load(Main page,long screen,long version) {
@@ -59,8 +81,11 @@ final class SpeechLog {
         NoteStore.IO.execute(()->{
             JSONArray items=new JSONArray();
             try {
-                JSONArray saved=new NoteStore(c,true).load();
-                for(int i=Math.max(0,saved.length()+transientRows.length()-LIMIT);i<saved.length();i++)
+                JSONArray saved=temporaryRound?new JSONArray():new NoteStore(c,true).load();
+                int first=saved.length();
+                while(first>0 && !saved.getJSONObject(first-1).optBoolean("endOfRound")) first--;
+                first=Math.max(first,saved.length()+transientRows.length()-LIMIT);
+                for(int i=first;i<saved.length();i++)
                     items.put(saved.get(i));
                 for(int i=0;i<transientRows.length();i++) items.put(transientRows.get(i));
             } catch(Exception e) {failed(c);}

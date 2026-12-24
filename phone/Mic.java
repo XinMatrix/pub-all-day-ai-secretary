@@ -143,6 +143,10 @@ public class Mic extends Service {
     private void confirmWake(int id) {
         if (finished || leaving || !cloudMode || id<=lastWake) return;
         lastWake=id;
+        SpeechLog.beginRound(this,recordMode);
+        ui.post(()->{
+            if(!finished && Assistant.draft==null && !Assistant.sending) Assistant.clear();
+        });
         inChat=true;
         conversation="已唤醒 · 听完双响请说";
         cuePlaying=true;
@@ -389,11 +393,15 @@ public class Mic extends Service {
                         (recordMode?"\n电脑已加密保存 "+event.optInt("saved")+" 段":"");
                 }else{
                     if(event.optBoolean("left_chat")){
-                        leaving=inChat=thinking=false;
+                        leaving=inChat=thinking=speaking=false;
                         conversation=waiting;
+                        ui.post(()->{
+                            if(!finished && token==generation && engine!=null) engine.stop();
+                        });
                     }
                     if(event.has("spoken")) {
-                        SpeechLog.append(this,false,event.getString("spoken"),recordMode);
+                        if(event.optInt("clip_id",lastWake)>=lastWake)
+                            SpeechLog.append(this,false,event.getString("spoken"),recordMode);
                         continue;
                     }
                     String msg=event.getString("text");

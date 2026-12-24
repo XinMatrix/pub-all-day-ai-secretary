@@ -107,7 +107,7 @@ def parse(choice, prompt, passive, now, personal=False):
             raise ValueError("Invalid keywords")
         return dict(action=action, op=obj["op"], prompt=short(prompt, 500),
                     terms=[short(t, 32) for t in terms])
-    if action in ("reply", "end", "pause", "ignore"):
+    if action in ("reply", "end", "pause", "ignore", "wait"):
         return Decision.parse(choice, prompt)
     if action == "phone" and set(obj) == {"action", "kind", "query"}:
         kind, query = obj["kind"], obj["query"]
@@ -175,21 +175,23 @@ PERSONAL = """
 """
 
 
-async def reason(client, key, messages, passive, usage, counts, personal=False):
+async def reason(client, key, messages, passive, usage, counts, personal=False, voice=False):
     now = time.time()
     date = dt.datetime.fromtimestamp(now).astimezone().isoformat(timespec="seconds")
     instructions = PASSIVE if passive else RULES + "\n当前时间 " + date
     if personal and not passive:
         instructions += PERSONAL
+    if voice and not passive:
+        instructions += '\n口语直接回答，简单问题一句话，不要括号复述。时间只用一种说法。明显没说完时返回 {"action":"wait","reply":""}，不要催促。'
     payload = {"model": "deepseek-flash", "thinking": {"type": "disabled"},
                "max_tokens": 1024, "response_format": {"type": "json_object"},
                "messages": [{"role": "system", "content": instructions}, *messages]}
     return await completion(client, key, payload, usage, counts,
                             lambda choice: parse(choice, messages[-1]["content"], passive, now, personal),
-                            passive=passive)
+                            passive=passive, voice=voice)
 
 
-async def completion(client, key, payload, usage, counts, validate, passive=False):
+async def completion(client, key, payload, usage, counts, validate, passive=False, voice=False):
     """Only a valid first response can select a tool. Recovery has no tool access."""
     prompt = payload["messages"][-1]["content"]
     for attempt in range(2):
@@ -200,11 +202,17 @@ async def completion(client, key, payload, usage, counts, validate, passive=Fals
             usage("flash", counts(data.get("usage") if isinstance(data, dict) else None))
         try:
             choice = data["choices"][0]
-            return Decision.parse(choice, prompt) if attempt else validate(choice)
+            result = Decision.parse(choice, prompt) if attempt else validate(choice)
+            if voice and isinstance(result, Decision) and result.reply.rstrip("。！! ") in (
+                    "我没能回答这句话，请换个说法", "我没能回答这句话，请再说一次"):
+                return Decision("wait", "", prompt)
+            return result
         except (ValueError, TypeError, KeyError, IndexError, RecursionError, OverflowError):
             if passive:
                 return Decision("ignore", "", prompt)
             if attempt:
+                if voice:
+                    return Decision("wait", "", prompt)
                 return Decision("reply", "我没能回答这句话，请换个说法。", prompt)
             # Never quote the malformed response or attempt to repair a side effect.
             system = SYSTEM + "\n当前时间 " + dt.datetime.now().astimezone().isoformat(timespec="seconds")

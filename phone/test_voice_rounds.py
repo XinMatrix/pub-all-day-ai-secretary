@@ -1,0 +1,85 @@
+"""Synthetic speech transcripts, never a real account, recording, or hardware action."""
+import datetime as dt
+import unittest
+from unittest.mock import Mock, AsyncMock, patch
+from conversation import Conversation, Decision, direct_reply
+from bridge import deepseek
+from test_skills80 import Response, choice
+import skills80
+
+
+class VoiceRounds(unittest.IsolatedAsyncioTestCase):
+    def test_clock(self):
+        for hour, expected in [(0,"凌晨12:08"), (9,"上午9:08"), (12,"中午12:08"),
+                               (14,"下午2:08"), (23,"晚上11:08")]:
+            now = dt.datetime(2026, 12, 24, hour, 8)
+            self.assertEqual(direct_reply("现在几点了？", now).reply, "今天是26年12月24日"+expected+"。")
+        for text in ("提醒我现在几点了", "纽约现在几点了", "今天几点开会", "几点了是什么意思"):
+            self.assertIsNone(direct_reply(text))
+
+    def test_end_only_as_whole_command(self):
+        for text in ("退下", "退下吧。", "结束！", "结束这轮对话", "请退出聊天吧", "先到这里"):
+            self.assertEqual(direct_reply(text).action, "end")
+        for text in ("不要结束", "结束了吗", "‘退下吧’", "结束后提醒我", "结束这轮对话是什么意思", "结束？"):
+            self.assertIsNone(direct_reply(text))
+
+    def test_wait_does_not_leak_across_wakes_or_timeout(self):
+        c = Conversation()
+        c.activate(1)
+        c.apply(Decision("wait", "", "半句"), 2)
+        self.assertFalse(c.history)
+        self.assertEqual(c.plan("马斯克，新话题", c.ticket(3), 3), [dict(role="user", content="新话题")])
+        c.apply(Decision("wait", "", "半句"), 5)
+        self.assertTrue(c.tick(21))
+        self.assertFalse(c.unfinished)
+        self.assertFalse(c.plan("后半句", None, 22))
+
+    async def ask(self, chat, text, choices):
+        client = Mock()
+        client.post.side_effect = [Response({"text":text})] + [Response({"choices":[c]}) for c in choices]
+        emit = AsyncMock()
+        async def assistant(client, messages, text):
+            if not messages:
+                return
+            return await skills80.reason(client, "fake", messages, False, None, None, voice=True)
+        with patch("cloud_link.local_proxy", return_value=None):
+            result = await deepseek(client, "fake", bytes(3200), emit, assistant=assistant,
+                                    prepare=lambda t: chat.plan(t, chat.ticket(3), 3))
+        if result:
+            chat.apply(result, 4)
+        return result, client, emit
+
+    async def test_bad_output_then_completion(self):
+        chat = Conversation()
+        invalid = choice(dict(action="unknown"))
+        first, _, emit = await self.ask(chat, "马斯克，我想知道", [invalid, invalid])
+        self.assertEqual(first.action, "wait")
+        self.assertEqual(emit.await_count, 1)
+        self.assertFalse(chat.history)
+        second, client, emit = await self.ask(chat, "为什么会下雨？",
+                                              [choice(dict(action="reply", reply="水汽凝结。"))])
+        self.assertEqual(second.reply, "水汽凝结。")
+        messages = client.post.call_args.kwargs["json"]["messages"]
+        self.assertEqual([m["content"] for m in messages[1:]], ["我想知道","为什么会下雨？"])
+        self.assertEqual(list(chat.history), [("我想知道为什么会下雨？", "水汽凝结。")])
+        emit.assert_awaited_with("回答 · 水汽凝结。", "水汽凝结。")
+
+    async def test_unfinished_never_replays_tools(self):
+        chat = Conversation()
+        await self.ask(chat, "马斯克，帮我", [choice(dict(action="wait",reply=""))])
+        tool = choice(dict(action="storage"))
+        result, _, _ = await self.ask(chat, "看一下", [tool, tool])
+        self.assertEqual(result.action, "wait")
+        self.assertFalse(chat.history)
+
+    async def test_split_clock_and_local_exit(self):
+        chat = Conversation()
+        await self.ask(chat, "马斯克，现在", [choice(dict(action="wait",reply=""))])
+        result, client, _ = await self.ask(chat, "几点了？", [])
+        self.assertIn("今天是", result.reply)
+        self.assertEqual(client.post.call_count, 1)
+        result, _, _ = await self.ask(chat, "退下吧。", [])
+        self.assertEqual(result.action, "end")
+        self.assertFalse(chat.active)
+        result, _, _ = await self.ask(chat, "几点了", [])
+        self.assertIsNone(result)

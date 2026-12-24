@@ -24,7 +24,7 @@ from voice_codec import QuietDecoder
 from traffic import VoiceUsage
 from trusted_phone import TrustedPhone, VOICE_MODES
 from aiohttp import web
-from conversation import ADDRESS, Conversation, Decision, SYSTEM, SYLLABLES, wake_prompt
+from conversation import ADDRESS, Conversation, Decision, SYSTEM, SYLLABLES, wake_prompt, direct_reply
 from wake import Model, Receipts
 
 ASR = "https://api.deepseek.com/v1/tools/asr"
@@ -130,15 +130,36 @@ async def deepseek(client, key, pcm, emit, prior=None, usage=None, prepare=None,
         return
     messages = prepare(text) if prepare else dialogue(text, prior)
     await emit("转写 · " + text)
-    if assistant is not None:
+    continuing = len(messages) >= 2 and messages[-2]["role"] == "user"
+    if messages and prepare:
+        prompt = messages[-1]["content"]
+        local = direct_reply(prompt)
+        if continuing and local is None:
+            # A combined fragment may answer a clock query, but never trigger an exit.
+            combined = direct_reply(messages[-2]["content"].rstrip("，。,. ") + prompt)
+            if combined and combined.action == "reply":
+                local = Decision("reply", combined.reply, prompt)
+        if local:
+            if local.action == "reply":
+                await emit("回答 · " + local.reply, local.reply)
+            return local
+    if assistant is not None and not continuing:
         return await assistant(client, messages, text)
     if not messages:
         return
+    # Re-evaluate fragments as conversation only. Do not replay pending tool actions.
+    instructions = SYSTEM
+    if continuing:
+        instructions += ("\n最后两条用户消息分别是未完成的前半句和新转写。连起来理解，"
+                         "若后一句明确改口或另问，按新问题回答。仍没说完就用 wait。"
+                         "涉及操作请用户完整重述，不得声称已执行。\n当前时间 " +
+                         datetime.datetime.now().astimezone().isoformat(timespec="seconds"))
     payload = {"model": "deepseek-flash", "max_tokens": 256, "thinking": {"type": "disabled"},
                "response_format": {"type": "json_object"},
-               "messages": [{"role": "system", "content": SYSTEM}, *messages]}
+               "messages": [{"role": "system", "content": instructions}, *messages]}
     decision = await skills80.completion(client, key, payload, usage, token_counts,
-                                         lambda choice: Decision.parse(choice, messages[-1]["content"]))
+                                         lambda choice: Decision.parse(choice, messages[-1]["content"]),
+                                         voice=prepare is not None)
     if decision.action == "reply":
         await emit("回答 · " + decision.reply, decision.reply)
     return decision
@@ -593,7 +614,12 @@ class Lab:
                             return []
                         old_epoch = chat.epoch
                         at = time.monotonic()
-                        messages = chat.plan(text, prior, at, confirmed)
+                        # An immediately following clip can start while the first wake is
+                        # still being transcribed. Only accept it for that pending turn.
+                        ticket = prior
+                        if ticket is None and chat.unfinished and clip_id == receipts.last_id + 1:
+                            ticket = chat.ticket(at)
+                        messages = chat.plan(text, ticket, at, confirmed)
                         prompted = bool(messages)
                         if chat.epoch != old_epoch and chat.active:
                             announce(clip_id, "转写", round(1000*(at-closed)))
@@ -615,7 +641,7 @@ class Lab:
                             return None
                         phase = "秘书意图"
                         decision = await skills80.reason(client, self.key, messages, False, measured, token_counts,
-                                                         personal=self.secretary is not None)
+                                                         personal=self.secretary is not None, voice=True)
                         if turn != generation:
                             return None
                         if isinstance(decision, Decision):
@@ -635,7 +661,7 @@ class Lab:
                     async def deliver(text, answer=None):
                         if captions and text.startswith("转写 · "):
                             # Even when a later wake/cut invalidates a command, keep the speech record.
-                            await send({"text": "转写完成", "spoken": text[5:]})
+                            await send({"text": "转写完成", "spoken": text[5:], "clip_id": clip_id})
                             self.metrics.update(voice_status="已转写", voice_error="")
                         elif turn == generation:
                             if chat and text.startswith("转写 · "):
@@ -668,7 +694,10 @@ class Lab:
                                 if result.action == "end":
                                     generation += 1
                                     self.note("语义判断 · 结束对话")
-                                    await emit("已结束对话，仍在收音")
+                                    self.metrics.update(chat.status(time.monotonic(), False))
+                                    await send({"text": "已结束对话，仍在收音", "left_chat": True})
+                                elif result.action == "wait":
+                                    self.metrics.update(voice_status="等待补充", voice_error="")
                                 elif result.action == "pause":
                                     self.note("语义判断 · 暂停播报")
                                     await emit("已暂停播报，可以继续说")

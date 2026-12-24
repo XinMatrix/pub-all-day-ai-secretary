@@ -61,7 +61,7 @@ public class Main extends LocalPage {
     void present(long requested,long version,org.json.JSONArray items) {
         if(requested!=screen) return;
         loading=false;
-        if(!Assistant.visible || !Assistant.unlocked(this)) return;
+        if(version!=SpeechLog.revision || !Assistant.visible || !Assistant.unlocked(this)) return;
         boolean follow=lines.getCount()==0 || history.getLastVisiblePosition()>=lines.getCount()-1;
         displayed=version;
         lines.data=items;
@@ -108,20 +108,25 @@ public class Main extends LocalPage {
             return insets;
         });
         column.requestApplyInsets();
-        status=center("",15);
-        status.setMinHeight(dp(44));
-        status.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
-        status.setContentDescription("连接与更新");
+        LinearLayout toolbar=new LinearLayout(this);
+        toolbar.setGravity(Gravity.CENTER_VERTICAL|Gravity.END);
+        column.addView(toolbar,-1,-2);
+        status=label(toolbar,"",14);
+        status.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));
+        status.setPadding(dp(12),0,dp(10),0);
+        status.setMinHeight(dp(48));
+        status.setGravity(Gravity.CENTER_VERTICAL);
         status.setOnClickListener(v->{
-            if(Mic.active) {options();return;}
-            if(!updateVersion.isEmpty()) {open(Updater.class);return;}
-            new AlertDialog.Builder(this).setTitle(route.isEmpty()?"连接与更新":"连接与更新 · "+route)
-                .setItems(new String[]{"扫码连接与更新","检查更新","重新连接"},(d,i)->{
-                    if(i==0) open(LinkCamera.class);
-                    else if(i==1) open(Updater.class);
-                    else check();
-                }).setNegativeButton("取消",null).show();
+            if(!Mic.active && !updateVersion.isEmpty()) open(Updater.class);
+            else options();
         });
+        ImageButton gear=new ImageButton(this);
+        gear.setContentDescription("设置");
+        gear.setImageDrawable(icon("gear",INK));
+        gear.setBackground(new android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x27ffffff),null,surface("#FFFFFF",24)));
+        gear.setOnClickListener(v->options());
+        toolbar.addView(gear,dp(48),dp(48));
         FrameLayout content=new FrameLayout(this);
         column.addView(content,new LinearLayout.LayoutParams(-1,0,1));
         light=new VoiceLight(this);
@@ -174,45 +179,60 @@ public class Main extends LocalPage {
     }
 
     private boolean options() {
-        String[] modes={"管理权限","扫码连接与更新","检查更新","今天与提醒","恢复默认连接",
-            "这次也帮我记下日常对话","语音对话，不保存录音","只测声音","仅在电脑保存录音"};
-        String[] active={"管理权限","今天与提醒","打断播报","结束这轮对话","清除手机对话记录"};
         boolean live=Mic.active;
-        String[] menu=live?active:java.util.Arrays.copyOf(modes,modes.length+1);
-        if(!live) menu[modes.length]="清除手机对话记录";
-        new AlertDialog.Builder(this).setItems(menu,(d,i)->{
-            if(i==menu.length-1) {clearHistory();return;}
-            if(i==0) {open(Info.class);return;}
-            if(live) {
-                if(i==1) open(Today.class);
-                if(i==2) Mic.requestCut();
-                if(i==3) Mic.requestLeave();
-                return;
-            }
-            if(i==1) {open(LinkCamera.class);return;}
-            if(i==2) {open(Updater.class);return;}
-            if(i==3) {open(Today.class);return;}
-            if(i==4) {
-                new AlertDialog.Builder(this).setTitle("恢复默认连接？")
-                    .setMessage("将使用安装包里的默认连接方式，清除扫码保存的中转地址。配对和记录会保留。")
-                    .setNegativeButton("取消",null).setPositiveButton("恢复",(x,w)->{
-                        Peer.restoreDefault(this);
-                        connected=checked=false;
-                        updateVersion=route=issue="";
-                        check();
-                    }).show();
-                return;
-            }
-            if(!ready()) return;
-            String mode=new String[]{"assist-auto/1","cloud-barge-chat","local","record"}[i-5];
-            String message=i<=6 ? audioNotice()+(i==5 ?
-                "这次还会筛选长期记忆，可能记下旁人的话，额外按量计费。" :
-                "本轮不保存录音，文字仅在前台临时显示，最多 10 分钟。")
-                : "请先征得在场的人同意。声音只传到电脑，"+(i==7?"不保存，最多 10 分钟。":"加密保存，断网时手机暂存后补传，最长 24 小时。");
-            new AlertDialog.Builder(this).setMessage(message).setNegativeButton("取消",null)
-                .setPositiveButton("同意并开始",(x,w)->permit(mode)).show();
-        }).setNegativeButton("关闭",null).show();
+        String network=route.isEmpty()?"":route+" · ";
+        SettingsMenu menu=new SettingsMenu(this,network+(Mic.reconnecting?"重连中":
+            (connected || Mic.capturing)?"已连接":checking?"连接中":"未连接"));
+        if(live) {
+            menu.section("正在聆听");
+            menu.row("pause","打断播报","",Mic::requestCut);
+            menu.row("stop","结束这轮对话","继续聆听，等待下次唤醒",Mic::requestLeave);
+        }
+        menu.section("常用");
+        menu.row("calendar","今天与提醒","",()->open(Today.class));
+        menu.row("shield","管理权限","",()->open(Info.class));
+        if(!live) {
+            String version="";
+            try {version=getPackageManager().getPackageInfo(getPackageName(),0).versionName;}
+            catch(PackageManager.NameNotFoundException ignored) {}
+            menu.section("连接与更新");
+            menu.row("scan","扫码连接与更新","",()->open(LinkCamera.class));
+            menu.row("download","检查更新",updateVersion.isEmpty()?"当前版本 "+version:"可更新至 "+updateVersion,
+                ()->open(Updater.class));
+            menu.row("link","重新连接","",this::check);
+            menu.row("retry","恢复默认连接","",this::restoreConnection);
+            menu.section("其他聆听方式");
+            menu.row("note","筛选日常记忆","仅本次聆听生效",()->modePrompt(5));
+            menu.row("clock","临时语音对话","不保存录音",()->modePrompt(6));
+            menu.row("wave","只测声音","",()->modePrompt(7));
+            menu.row("record","仅在电脑保存录音","",()->modePrompt(8));
+        }
+        menu.section("数据");
+        menu.row("trash","清除手机对话记录","",this::clearHistory);
+        menu.show();
         return true;
+    }
+
+    private void restoreConnection() {
+        new AlertDialog.Builder(this).setTitle("恢复默认连接？")
+            .setMessage("将使用安装包里的默认连接方式，清除扫码保存的中转地址。配对和记录会保留。")
+            .setNegativeButton("取消",null).setPositiveButton("恢复",(x,w)->{
+                Peer.restoreDefault(this);
+                connected=checked=false;
+                updateVersion=route=issue="";
+                check();
+            }).show();
+    }
+
+    private void modePrompt(int i) {
+        if(!ready()) return;
+        String mode=new String[]{"assist-auto/1","cloud-barge-chat","local","record"}[i-5];
+        String message=i<=6 ? audioNotice()+(i==5 ?
+            "这次还会筛选长期记忆，可能记下旁人的话，额外按量计费。" :
+            "本轮不保存录音，文字仅在前台临时显示，最多 10 分钟。")
+            : "请先征得在场的人同意。声音只传到电脑，"+(i==7?"不保存，最多 10 分钟。":"加密保存，断网时手机暂存后补传，最长 24 小时。");
+        new AlertDialog.Builder(this).setMessage(message).setNegativeButton("取消",null)
+            .setPositiveButton("同意并开始",(x,w)->permit(mode)).show();
     }
 
     private void clearHistory() {
@@ -298,8 +318,9 @@ public class Main extends LocalPage {
             update(response,answer);
             response.setVisibility(answer.isEmpty()?View.GONE:View.VISIBLE);
             actions.setVisibility(unlocked && shown!=null?View.VISIBLE:View.GONE);
-            update(status,active?"•••":!updateVersion.isEmpty()?"更新至 "+updateVersion:
-                online?"•••":"扫码连接");
+            update(status,active?"":!updateVersion.isEmpty()?"更新至 "+updateVersion:
+                online || checking?"":"未连接");
+            status.setVisibility(status.length()>0?View.VISIBLE:View.GONE);
             status.setTextColor(Color.parseColor(!active && !updateVersion.isEmpty()?ACCENT:MUTED));
             boolean empty=lines.getCount()==0 && answer.isEmpty();
             light.setVisibility(empty?View.VISIBLE:View.GONE);
