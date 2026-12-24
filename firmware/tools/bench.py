@@ -47,7 +47,7 @@ def command(dev, text, timeout=5):
         line = dev.readline().decode("ascii", "replace").strip()
         if not line:
             continue
-        if line.startswith(("PONG ", "XM80 ", "ACK ", "SCAN ", "BEGIN ", "METER ", "CLOCK ", "END ", "RESULT ")):
+        if line.startswith(("BLE ", "PONG ", "XM80 ", "ACK ", "SCAN ", "BEGIN ", "METER ", "CLOCK ", "END ", "RESULT ")):
             print(line)
         lines.append(line)
         if line == "PONG XM80":
@@ -99,7 +99,7 @@ def run(dev, action, pc=None):
     command(dev, "ping")
     if action == "selftest":
         status = command(dev, "status")
-        if not any(re.match(r"XM80 fw=0\.1\.0 chip=esp32s3 cores=2 flash=16777216 flash_read=ESP_OK psram=8388608 free=\d+ audio=idle wifi=off ", x) for x in status):
+        if not any(re.match(r"XM80 fw=0\.[12]\.0 chip=esp32s3 cores=2 flash=16777216 flash_read=ESP_OK psram=8388608 free=\d+ audio=idle wifi=off ", x) for x in status):
             raise RuntimeError("Unexpected target, memory, radio or audio state")
         result = command(dev, "scan", 12)
         if not any(re.fullmatch(r"SCAN count=\d+", x) for x in result):
@@ -122,7 +122,7 @@ def run(dev, action, pc=None):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", required=True)
-    ap.add_argument("action", choices=["selftest", "status", "scan", "probe", "level", "replay", "stop", "wifi", "led 48", "led 38"])
+    ap.add_argument("action", choices=["ble on", "ble off", "ble status", "selftest", "status", "scan", "probe", "level", "replay", "stop", "wifi", "led 48", "led 38"])
     ap.add_argument("--pc", help="IPv4 address of this PC for temporary UDP echo")
     opts = ap.parse_args()
     if opts.action == "wifi" and not opts.pc:

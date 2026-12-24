@@ -23,3 +23,6 @@ esp_err_t network_join(const char *params);
 esp_err_t network_check(const char *params);
 void network_off(void);
 bool network_on(void);
+esp_err_t ble_boot(void);
+esp_err_t ble_window(bool on);
+void ble_report(void);

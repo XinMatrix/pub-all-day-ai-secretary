@@ -30,13 +30,17 @@ static esp_err_t command(const char *s)
 {
     if (!strcmp(s,"status")) {status(); return ESP_OK;}
     if (!strcmp(s,"ping")) {puts("PONG XM80"); return ESP_OK;}
+    if (!strcmp(s,"ble status")) { ble_report(); return ESP_OK; }
+    if (!strcmp(s,"ble on")) return ble_window(true);
+    if (!strcmp(s,"ble off")) return ble_window(false);
     if (!strcmp(s,"help")) {
-        puts("status ping led 48|38 scan off stop probe level replay");
+        puts("status ping ble on|off|status led 48|38 scan off stop probe level replay");
         puts("Verify electrical levels and headset first. probe arms one level/replay for 60s.");
         return ESP_OK;
     }
     if (!strcmp(s,"stop") || !strcmp(s,"off")) {
         armed_until=0;
+        ble_window(false);
         audio_stop();
         network_off();
         return ESP_OK;
@@ -68,7 +72,10 @@ void app_main(void)
     setvbuf(stdout,NULL,_IONBF,0);
     ESP_ERROR_CHECK(uart_driver_install(UART_NUM_0,1024,0,0,NULL,0));
     status();
-    puts("READY XM80 / help / audio and radio off");
+    esp_err_t ble = ble_boot();
+    if (ble != ESP_OK) printf("WARN BLE init %s\n", esp_err_to_name(ble));
+    ble_report();
+    puts("READY XM80 / help / audio and Wi-Fi off");
     char line[224]={0};
     size_t used=0;
     bool discard=false;

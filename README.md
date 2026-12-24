@@ -11,6 +11,7 @@
 | 目录 | 从哪里开始 |
 |---|---|
 | [firmware/](firmware/) | ESP32-S3 耳麦端固件、构建参数、出厂备份与 USB 验收工具 |
+| [BLE 双向测试](docs/ble.md) | 0.2.0 通信协议、模拟帧和手机中继边界 |
 | [系统架构](docs/architecture.md) | 各端职责、实现边界和选择依据 |
 | [研发记录](docs/hardware-log.md) | 硬件测试结果、排障与下一步 |
 | [phone/](phone/) | 原生 Android 应用、Windows 接收服务、电脑面板、加密录音归档与联调测试 |

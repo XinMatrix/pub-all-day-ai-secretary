@@ -16,3 +16,5 @@ captures/
 compile_commands.json
 sdkconfig.desk
 sdkconfig.desk.old
+sdkconfig.ble02
+sdkconfig.ble02.old
