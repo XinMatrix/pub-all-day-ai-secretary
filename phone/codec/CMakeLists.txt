@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.22)
+project(voice80 C)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+add_subdirectory("../opus-1.6.1" opus EXCLUDE_FROM_ALL)
+add_library(voice80 SHARED voice.c)
+target_link_libraries(voice80 PRIVATE opus m)
+target_link_options(voice80 PRIVATE "-Wl,--exclude-libs,ALL" "-Wl,-z,max-page-size=16384" "-Wl,-s")

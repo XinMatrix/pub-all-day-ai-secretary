@@ -1,4 +1,4 @@
-"""Phone lab. Private LAN TLS for PCM, loopback-only live monitor, opt-in cloud."""
+"""Phone lab. Private LAN TLS for Opus and legacy PCM, loopback-only live monitor, opt-in cloud."""
 import argparse
 import asyncio
 import collections
@@ -18,7 +18,7 @@ from pathlib import Path
 
 import aiohttp
 import skills80
-from trusted_phone import TrustedPhone
+from trusted_phone import TrustedPhone, VOICE_MODES
 from aiohttp import web
 from conversation import ADDRESS, Conversation, Decision, SYSTEM, SYLLABLES, wake_prompt
 from wake import Model, Receipts
@@ -145,6 +145,7 @@ async def deepseek(client, key, pcm, emit, prior=None, usage=None, prepare=None,
 class Lab:
     def __init__(self, root, key=None, archive=None, meter=None, memory=None, personal=False):
         self.phone = TrustedPhone(root) if personal else None
+        self.opus = None
         self.memory = memory
         self.desk = skills80.Desk(root, memory)
         self.operations = collections.Counter()
@@ -218,7 +219,7 @@ class Lab:
             dialogue_ready = chat.ticket(2) is not None and chat.tick(2+chat.WINDOW)
         except Exception:
             dialogue_ready = False
-        return dict(assistant=True, drafts=bool(self.desk.folder), archive=probe(self.archive), memory=probe(self.memory),
+        return dict(opus=self.opus is not None, assistant=True, drafts=bool(self.desk.folder), archive=probe(self.archive), memory=probe(self.memory),
                     archive_enabled=bool(self.archive), memory_enabled=bool(self.memory),
                     cloud=bool(self.key), dialogue=dialogue_ready, wake=ADDRESS,
                     audio=bool(self.model and self.use_audio))
@@ -341,6 +342,14 @@ class Lab:
                     writer.write((json.dumps(status) + "\n").encode())
                 await writer.drain()
                 return
+            decoder = None
+            if mode.startswith(b"opus1/"):
+                mode = mode[6:]
+                if not self.phone or mode not in VOICE_MODES or not self.opus:
+                    writer.write(b"NO_CODEC\n")
+                    await writer.drain()
+                    return
+                decoder = self.opus.decoder()
             assistant_mode = mode if mode in (b"assist/1", b"assist-auto/1") else None
             if assistant_mode:
                 mode = b"auto-cloud-barge-chat"
@@ -378,7 +387,7 @@ class Lab:
                       (" · 电脑加密记录" if record else " · 不存录音"))
             writer.write((b"OK record\n" if record else b"OK cloud\n") if multi else b"OK\n")
             await writer.drain()
-            await self.stream(reader, writer, cloud, started, record, barge, multi, assistant_mode)
+            await self.stream(reader, writer, cloud, started, record, barge, multi, assistant_mode, decoder)
         except (ValueError, OSError, asyncio.IncompleteReadError, asyncio.TimeoutError):
             pass
         finally:
@@ -392,7 +401,9 @@ class Lab:
                            "最大帧间隔 %(gap_ms)d ms · 回答 %(replies)d 次 · 保存 %(saved)d 段" % self.metrics))
             writer.close()
 
-    async def stream(self, reader, writer, cloud, started, record=False, barge=False, multi=False, assistant_mode=None):
+    async def stream(self, reader, writer, cloud, started, record=False, barge=False, multi=False,
+                     assistant_mode=None, decoder=None):
+        self.metrics.update(codec="Opus" if decoder else "PCM", audio_bytes=0)
         queue = asyncio.Queue(maxsize=3)
         detector = Segmenter()
         previous = None
@@ -550,7 +561,11 @@ class Lab:
         try:
             while time.monotonic() - started < duration:
                 try:
-                    packet = await asyncio.wait_for(reader.readexactly(4 + FRAME), 6)
+                    if decoder is not None:
+                        packet, received = await asyncio.wait_for(decoder.read(reader), 6)
+                    else:
+                        packet = await asyncio.wait_for(reader.readexactly(4 + FRAME), 6)
+                        received = len(packet)
                 except asyncio.TimeoutError:
                     self.note("连续 6 秒未收到完整帧，已断开")
                     break
@@ -578,6 +593,7 @@ class Lab:
                 self.metrics["lost"] += seq - last - 1
                 last = seq
                 self.metrics["frames"] += 1
+                self.metrics["audio_bytes"] += received
                 if leave:
                     generation += 1
                     chat.close()
@@ -771,6 +787,7 @@ def main(meter=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("work", type=Path)
     parser.add_argument("--key-file", type=Path)
+    parser.add_argument("--opus-dll", type=Path, help="Trusted locally built libopus DLL")
     parser.add_argument("--wake-model", type=Path)
     parser.add_argument("--archive-dir", type=Path)
     parser.add_argument("--memory-dir", type=Path)
@@ -786,6 +803,9 @@ def main(meter=None):
     from memory_store import MemoryStore
     memory = MemoryStore(args.memory_dir) if args.memory_dir else None
     lab = Lab(args.work, key, archive, meter, memory, personal=args.personal)
+    if args.opus_dll:
+        from voice_codec import Opus
+        lab.opus = Opus(args.opus_dll)
     if args.wake_model:
         try:
             lab.model = Model(args.wake_model)

@@ -54,6 +54,13 @@ class AutoConnect(unittest.IsolatedAsyncioTestCase):
             w.close()
             await w.wait_closed()
 
+    async def test_compression_requires_explicit_support(self):
+        self.assertEqual(await self.request(self.first, b"opus1/local"), b"FAIL\n")
+        self.assertFalse(self.lab.phone.file.exists())
+        self.assertFalse(json.loads(await self.request(self.first))["opus"])
+        self.assertEqual(await self.request(self.first, b"opus1/local"), b"NO_CODEC\n")
+        self.assertFalse(self.lab.busy)
+
     async def test_first_phone_persists(self):
         self.assertTrue(json.loads(await self.request(self.first))["assistant"])
         self.lab.phone = TrustedPhone(self.root)

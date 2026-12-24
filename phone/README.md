@@ -2,7 +2,13 @@
 
 先看[研发清单](../docs/roadmap.md)。本实验用 Android 麦克风代替有线耳麦与 ESP32-S3。手机和 Windows 在可信家庭网络的同一个 IPv4 /24 子网。测试版仅用于自己手动启动的短时实验。
 
-## 0.9 单页对话和自动连接
+## 0.10 语音压缩
+
+0.10 手机统一在本地压缩语音后再用 TLS 发到电脑。Opus 目标 24 kbps，静音时自动降低数据量。保留原有的唤醒、插话、语音回执和分段流程。压缩有损，电脑端存档和送去转写的波形来自解码结果。压缩不能减少云端计费时长。电脑页「运行详情」统计本次应用层上行字节，含序号和包长度，不含 TLS、网络、中转与下行流量。仍需在真机验证语音质量与耗电。
+
+需同时更新电脑和手机。电脑通过 `--opus-dll` 指定自己构建的动态库，兼容旧版手机的原始语音。手机不会在压缩不可用时悄悄改用大流量传输。仍只支持私人局域网，不要直接映射首次绑定、安装或电脑管理入口。
+
+## 单页对话和自动连接
 
 使用同版手机和电脑服务。保留仓库中的 `tools/calculator.py`。开始前请先看下方构建和启动命令。带密钥的服务才能理解自然语言。桌面语音演练、自动化脚本和消息发送没有接入此通道。
 
@@ -30,7 +36,7 @@
 
 ~~~powershell
 $memory = Read-Host 'Private memory directory outside Git'
-python -B phone/bridge.py $work --personal --memory-dir $memory
+python -B phone/bridge.py $work --personal --opus-dll "$work\codec\opus.dll" --memory-dir $memory
 ~~~
 
 2. 对秘书说出或输入要记的内容，或从权限管理中选取一条资料并明确保存。问起这件事，解锁后点本次回答可修改、删除、设置提醒或确认「存到电脑」。没有记忆库或同步记录的浏览入口。不会传媒体文件、通讯录整库或其他笔记。
@@ -73,7 +79,7 @@ python -B phone/bridge.py $work --personal --memory-dir $memory
 
 ~~~powershell
 $archive = Read-Host 'Private local archive directory outside Git'
-python -B phone/bridge.py $work --personal --archive-dir $archive --key-file $KeyFile
+python -B phone/bridge.py $work --personal --opus-dll "$work\codec\opus.dll" --archive-dir $archive --key-file $KeyFile
 ~~~
 
 录音时通知显示模式、时长和停止按钮。仅电脑加密记录模式不需要密钥，可省略 --key-file 参数。
@@ -88,6 +94,8 @@ python -B phone/bridge.py $work --personal --archive-dir $archive --key-file $Ke
 ## 运行条件
 
 - Android 8 或更新，编译使用 Android SDK Platform 35 和 Build Tools 35.0.0、JDK 22、PowerShell 7。未使用 Gradle。
+- 使用 Android NDK 28.2.13676358、SDK CMake 3.30.4 及 Visual Studio x64 C++ 工具链。默认构建 arm64-v8a 和 x86_64，可用 `-Target windows,arm64-v8a,x86_64,armeabi-v7a` 增加 32 位 ARM。请选择只含英文和数字、不带空格的独立构建目录。若单独构建压缩库，用 `-CodecDir` 指定库目录，并相应更新电脑端路径。
+- 编译脚本下载并验证 [Xiph 官方 libopus 1.6.1](https://opus-codec.org/downloads/) 源码。项目自身使用 MIT。第三方 Opus 遵循其自己的许可，库目录与 APK 内均包含 OPUS-LICENSE.txt。重新分发库时保留该文件。只在自己控制的全新或可信构建目录运行脚本。
 - Windows 电脑准备 Python 3.11 和 [requirements.txt](requirements.txt) 中的库，归档使用 pywin32。
 - 在仓库外新建私有工作目录，使用英文路径。该目录包含签名材料、TLS 私钥、日志与临时下载地址，禁止公开。只把生成的 APK 交给测试手机。
 
@@ -98,14 +106,15 @@ python -B phone/bridge.py $work --personal --archive-dir $archive --key-file $Ke
 ~~~powershell
 $work = (Read-Host 'Absolute path outside repository')
 python -B phone/identity.py $work 192.168.1.10
+./phone/build-codec.ps1 -Out "$work\codec"
 ./phone/build.ps1 -Work $work
-python -B phone/bridge.py $work --personal
+python -B phone/bridge.py $work --personal --opus-dll "$work\codec\opus.dll"
 ~~~
 
 如果需要云端功能，将最后一条改为下列命令，参数为本地仅自己可读的密钥文件路径。密钥不会写入 APK。
 
 ~~~powershell
-python -B phone/bridge.py $work --personal --key-file $KeyFile
+python -B phone/bridge.py $work --personal --opus-dll "$work\codec\opus.dll" --key-file $KeyFile
 ~~~
 
 1. 电脑访问 http://127.0.0.1:18445/ 查看连接状态和用量。APK 已绑定本次电脑地址和证书。可通过数据线复制安装包，也可在可信家庭网络用面板上的临时下载地址。二维码为可选项，只有工作目录存在与本次下载地址匹配的 qr.svg 时才使用。下载使用局域网 HTTP，未做传输加密，不要在陌生网络使用。首次安装前核对包来源和签名，勿关闭安全防护。
@@ -116,7 +125,7 @@ python -B phone/bridge.py $work --personal --key-file $KeyFile
 ## 协议及边界
 
 - 18443 使用 TLS，手机仅信任打包的服务证书并校验主机地址。个人模式使用设备签名，失败限流，同时只接受一路收音和一路记忆写入。check/1、memory/1、text/1 与 confirm/1 共用配对限流，均不传音频。assist/1 与 assist-auto/1 沿用音频帧格式。18444 仅提供随机路径下的 APK，18445 仅监听本机回环地址。
-- 每帧 100 ms，4 字节大端序号加 3200 字节小端 16 kHz 单声道 PCM16。电脑约每半秒返回 JSON 行。缺帧只表示序号跳变，无法证明底层录音没有中断。分段是音量估计，噪声或低声说话可能误判。
+- 0.10 在语音模式名前加 `opus1/` 并一并签名。每 100 ms 发送 4 字节大端序号（含原有标志）、5 字节长度表和 5 个顺序排列的 20 ms Opus 包。单包 1–255 字节，解码必须恰好得到 320 个 16 kHz 单声道样本。解码状态只属于当前连接。旧版每帧为序号加 3200 字节 PCM16。电脑约每半秒返回 JSON 行。缺帧只表示序号跳变，无法证明底层录音没有中断。分段是音量估计，噪声或低声说话可能误判。
 - 默认对话时，**所有检测到的有声片段都将上传**，包括唤醒词之前的讲话和背景声。[DeepSeek 语音识别](https://api-docs.deepseek.com/zh-cn/guides/asr/)按完整音频段返回文本。等待唤醒时通过句首声音或读音判断是否进入对话。默认秘书模式支持上表列出的受限动作。按量计费。停止时已发出的请求可能仍会处理。
 - 手机最近 35 条日志在进程内保存到下轮开始或进程结束。电脑 events.log 只记时间、状态、片段时长、处理耗时与帧数等统计，不含音频、转写正文或问答。持续记录的音频和转写单独加密存放。电脑端的自动语音测试仅使用合成音频。
 - 局域网仅供短时验证。0.1 在小米 10S 完成短测，详见研发清单。最大收帧间隔会受网络影响，日志不能单独证明锁屏或底层无丢音。回答下发不代表手机已播报。长时间稳定性、耗电、弱网补传和回声抑制仍待验证。
@@ -139,6 +148,8 @@ python -B phone/bridge.py $work --personal --key-file $KeyFile
 收音采用 [麦克风前台服务](https://developer.android.com/develop/background-work/services/fgs/service-types#microphone)。从可见页面启动，配对与采集分别显示状态，采集时显示计时和停止入口。不请求悬浮窗、自启动或忽略省电权限。进程被终止后不自动开麦。
 
 ## 测试
+
+将环境变量 `SECRETARY_OPUS_DLL` 设为自己编译的 opus.dll 绝对路径，再运行 Python 回归，可包含真实解码、异常包与语音控制标记测试。
 
 ~~~powershell
 python -B -m unittest discover -s phone -v

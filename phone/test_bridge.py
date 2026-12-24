@@ -235,6 +235,17 @@ class PhoneTest(unittest.IsolatedAsyncioTestCase):
             for i in range(1, 16):
                 w.write(struct.pack(">I", i)+(tone if i <= 4 or i > 12 else bytes(FRAME)))
             await w.drain()
+            # Drain both responses before TLS shutdown, regardless of worker scheduling.
+            seen_text = seen_tail = False
+            while not (seen_text and seen_tail):
+                line = await asyncio.wait_for(r.readline(), 5)
+                self.assertTrue(line)
+                item = json.loads(line)
+                seen_text |= item.get("text") == "转写 · 模拟测试文本"
+                if item.get("frames") == 15:
+                    self.assertEqual(item["codec"], "PCM")
+                    self.assertEqual(item["audio_bytes"], 15 * (FRAME + 4))
+                    seen_tail = True
             for _ in range(150):
                 if any("云端处理完成" in e for e in self.lab.events):
                     break

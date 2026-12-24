@@ -177,13 +177,14 @@ public class Mic extends Service {
     private void capture(String mode,boolean cloud){
         AudioRecord mic=null;
         AcousticEchoCanceler echo=null;
-        try(SSLSocket s=Peer.connect(this, link -> socket=link)){
+        try(VoiceCodec codec=new VoiceCodec(); SSLSocket s=Peer.connect(this, link -> socket=link)){
             DataOutputStream out=new DataOutputStream(new BufferedOutputStream(s.getOutputStream()));
             BufferedReader in=new BufferedReader(new InputStreamReader(s.getInputStream(),StandardCharsets.UTF_8));
-            String first=Peer.authenticate(in,out,mode);
+            String first=Peer.authenticate(in,out,"opus1/"+mode);
             if(cloud && "OK record".equals(first) && (assistantMode || "auto-cloud-barge-chat".equals(mode))) recordMode=true;
             else if(!(cloud ? "OK cloud".equals(first) : "OK".equals(first))){
-                problem("NO_ARCHIVE".equals(first)?"电脑没有开启录音保存。":
+                problem("NO_CODEC".equals(first)?"请在电脑上启用新版语音服务。":
+                    "NO_ARCHIVE".equals(first)?"电脑没有开启录音保存。":
                     "NO_KEY".equals(first)?"请先在电脑上开启语音服务。":
                     "BUSY".equals(first)?"电脑正在使用麦克风。":"请检查电脑连接。");
                 return;
@@ -234,9 +235,7 @@ public class Mic extends Service {
                 }
                 // Bits 0..19 cover 24 hours at 10 Hz. Only reply to a numbered wake.
                 flags |= cueReceipt.getAndSet(0);
-                out.writeInt((++sent) | flags);
-                out.write(pcm);
-                out.flush();
+                codec.write(out,(++sent) | flags,pcm);
             };
             boolean stopping=false;
             long playbackTail=0;

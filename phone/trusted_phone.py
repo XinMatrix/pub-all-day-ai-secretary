@@ -8,8 +8,9 @@ from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
-MODES = frozenset((b"check/1", b"status/1", b"memory/1", b"text/1", b"confirm/1",
-                   b"assist/1", b"assist-auto/1", b"cloud-barge-chat", b"record", b"local"))
+VOICE_MODES = frozenset((b"assist/1", b"assist-auto/1", b"cloud-barge-chat", b"record", b"local"))
+MODES = (VOICE_MODES | {b"opus1/" + name for name in VOICE_MODES} |
+         {b"check/1", b"status/1", b"memory/1", b"text/1", b"confirm/1"})
 
 
 class TrustedPhone:

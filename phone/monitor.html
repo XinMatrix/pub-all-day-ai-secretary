@@ -36,6 +36,7 @@ summary{cursor:pointer;margin:22px 0}img{background:white;padding:12px;border-ra
 </article><article>
 <h2>本次用量</h2><p id="totals"></p><p id="wakeInfo"></p><button id="wakeMode" hidden>切换唤醒方式</button>
 <details><summary>运行详情</summary>
+<p id="traffic"></p>
 <div class="stats"><div>收音时长<b id="secs">0 s</b></div><div>帧数<b id="frames">0</b></div>
 <div>分段<b id="segments">0</b></div><div>缺帧<b id="lost">0</b></div></div>
 <meter id="level" min="-96" max="0" value="-96"></meter>
@@ -57,6 +58,8 @@ async function poll(){
  ' · 已识别语音 '+((s.asr_ms||0)/1000).toFixed(1)+' 秒';
  for(const k of ['frames','segments','lost','gap_ms','replies'])el(k).textContent=s[k]||0;
  el('address').textContent=s.wake_word?'唤醒词「'+s.wake_word+'」　':'';
+ el('traffic').textContent=s.frames?'手机发送的声音 '+(s.audio_bytes/1e6).toFixed(2)+' MB · '+s.codec+
+    ' · 每秒 '+(s.audio_bytes*0.08/s.frames).toFixed(1)+' 千比特（不含网络开销）':'';
  const u=s.totals||{};
  el('totals').textContent='转写 '+((u.asr_ms||0)/1000).toFixed(1)+' 秒 · 模型 '+(u.requests||0)+' 次 · 输入 '+(u.input||0)+
  ' Token（缓存命中 '+(u.cached||0)+'）· 输出 '+(u.output||0)+' Token'+(u.missing_usage?' · 缺少用量 '+u.missing_usage+' 次':'');
