@@ -23,7 +23,7 @@ flowchart LR
 |---|---|---|
 | 手机、后台、更新与配对 | [部署边界](demo23.md) · [手机协议](phone-api.md) | [phone](../phone/) |
 | 联网与本地资料 | [检索设计](information-retrieval.md) · [混合检索](hybrid-memory.md) · [联网](research.md) | [服务与测试](../phone/README.md) |
-| 2026-12-25 离线实验 | [增量索引与盲测](hybrid-blind2.md) · [跨库 RAG](archive-rag.md) · [只读档案 MCP](mcp-archive.md) · [MCP 真实档案导出](mcp-archive-bridge.md) · [软件基础补强](software-foundations.md) · [软件基础补强（二）](software-foundations2.md) · [文档按页目录](document-catalog.md) | 仅虚构数据/本地只读，未接入线上 0.35 |
+| 2026-12-25 离线实验 | [增量索引与盲测](hybrid-blind2.md) · [跨库 RAG](archive-rag.md) · [只读档案 MCP](mcp-archive.md) · [MCP 真实档案导出](mcp-archive-bridge.md) · [软件基础补强](software-foundations.md) · [软件基础补强（二）](software-foundations2.md) · [文档按页目录](document-catalog.md) · [联网+记忆题库](web-memory-bench.md) | 仅虚构数据/本地只读，未接入线上 0.35 |
 | 归档选择和恢复 | [个人归档设计](personal-archive-design.md) | 仅记录设计，不自动上传用户资料 |
 | 硬件的选择和验证 | [方案与接线](hardware.md) · [实验记录](hardware-log.md) | [固件](../firmware/) · [联调工具](../firmware/tools/) |
 | 旧版练习与迁移 | [接口示例](integration.md) · [迁移](migration.md) | [src](../src/) · [test](../test/) |
