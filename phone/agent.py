@@ -178,6 +178,36 @@ class Agent:
             if op == "poll":
                 return dict(notice=state.get("notice", ""), **self.diagnostics())
             now = dt.datetime.now()
+            if op == "unified":
+                from task_unify import brief, merge, pc_tasks, phone_tasks
+
+                phone_rows = req.get("phone", [])
+                if type(phone_rows) is not list or len(phone_rows) > 200:
+                    raise ValueError()
+                cleaned = []
+                for row in phone_rows:
+                    if type(row) is not dict or set(row) - {"id", "text", "due", "done", "repeat"}:
+                        raise ValueError()
+                    if type(row.get("text")) is not str or not 1 <= len(row["text"].strip()) <= 300:
+                        raise ValueError()
+                    if row.get("id") is not None and (type(row["id"]) is not str or len(row["id"]) > 64):
+                        raise ValueError()
+                    if row.get("due") is not None:
+                        due = dt.datetime.fromisoformat(row["due"])
+                        if due.tzinfo is not None:
+                            raise ValueError()
+                    cleaned.append(row)
+                owner = self.day.path(now).parent.name if self.day else None
+                pc = pc_tasks(state, owner=owner)
+                items = merge(pc, phone_tasks(cleaned))
+                summary = brief(items, now)
+                return dict(
+                    items=[t.as_dict() for t in items[:100]],
+                    open=summary["open"],
+                    due=summary["due"],
+                    active=state.get("active", False),
+                    **self.diagnostics(),
+                )
             if op == "enable" and isinstance(req["value"], bool):
                 self.plan.enable(req["value"])
             elif op == "add":

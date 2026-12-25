@@ -101,6 +101,35 @@ class Background(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             req(dict(op="execute"))
 
+    async def test_unified_view_merges_pc_and_phone_tasks(self):
+        req = self.agent.request
+        now = dt.datetime.now().replace(microsecond=0)
+        at = (now + dt.timedelta(hours=2)).replace(second=0, microsecond=0)
+        req(dict(op="enable", value=True))
+        req(dict(op="add", text="把发票交给财务", at=at.isoformat(timespec="seconds")))
+        phone = [
+            dict(id="a" * 32, text="把发票交给财务", due=at.isoformat(timespec="seconds")),
+            dict(id="b" * 32, text="给妈妈打电话", due=(now + dt.timedelta(hours=1)).isoformat(timespec="seconds")),
+        ]
+        result = req(dict(op="unified", phone=phone))
+        texts = [t["text"] for t in result["items"]]
+        # Same text+due appears once (deduped, PC id kept with phone alias).
+        self.assertEqual(texts.count("把发票交给财务"), 1)
+        self.assertIn("给妈妈打电话", texts)
+        self.assertEqual(result["open"], 2)
+        self.assertTrue(any(t["source"] == "phone" for t in result["items"]))
+        self.assertTrue(any(t["source"] == "pc" for t in result["items"]))
+        # No phone data still returns the PC task.
+        plain = req(dict(op="unified", phone=[]))
+        self.assertEqual([t["text"] for t in plain["items"]], ["把发票交给财务"])
+        # Invalid phone rows are rejected rather than partially merged.
+        for bad in ({"id": "x"}, {"id": "x", "text": " "}, {"id": "x", "text": "ok", "extra": 1},
+                    {"id": "x", "text": "ok", "due": "not-a-date"}, {"id": "x", "text": "ok", "due": "2032-01-01T00:00:00+08:00"}):
+            with self.assertRaises(ValueError):
+                req(dict(op="unified", phone=[bad]))
+        with self.assertRaises(ValueError):
+            req(dict(op="unified", phone="not-a-list"))
+
     async def test_encrypted_resume_and_processing(self):
         password = secrets.token_hex(14)
         request = dict(op="receive", password=password)
