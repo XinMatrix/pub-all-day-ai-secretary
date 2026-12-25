@@ -25,3 +25,12 @@
 - 没有做「公开信息 + 本地记忆」的联合真实联网实测（本地记忆库目前为空）；联合判断仍靠冻结题库与 `Research.public_model` 的纯函数测试。
 - 没有做多来源矛盾/过期的真实网页实测；没有覆盖深度模式（`web_fetch` 扩展）与公开链接读取的真实网页。
 - 没有把 `web_lookup_live.py` 接到维护页或定时任务。
+
+## 追加：2026-12-26 凌晨 · 深度模式与公开链接实测 + URL 片段修复
+
+- 发现并修复：搜索接口返回的 URL 带引用片段（`...#1`、`...#2`）。`web_answer.pages()` 原先原样保留，导致深度模式（`Plan(..., deep=True)`）用带 `#` 的 URL 直接抓取时被 `safe_url(direct=True)` 拒绝（`web_fetch` 一直为 0），同一文章的多个片段也无法去重。现 `pages()` 去掉 `#<数字>` 结尾片段；`test_research.py` 新增 `test_pages_strip_search_citation_fragments`。
+- `web_lookup_live.py` 新增 `--deep` 与 `--link <公开 https URL>`，输出增加 `mode/deep`；只打印计数。
+- 真实联网实测（同一生产 `web_answer.lookup`，消耗少量额度）：
+  - 深度模式：`国家文物局 长城 总长度` → answered，`web_search=1`、**`web_fetch=1`**（修复前为 0）；`长城有多长` 也 answered。
+  - 公开链接读取：`https://api-docs.deepseek.com/zh-cn/news/news1226/` → answered（`web_fetch=1`、`web_search=0`）；`https://www.gov.cn/zhengce/`、`https://www.gov.cn/` 读取到内容但摘要校验为 unknown（如实弃答）。
+- 仍未做：真实多来源矛盾/过期网页的专项实测；深度模式仍最多扩展 2 篇；没有把实时冒烟接维护页或定时任务。
