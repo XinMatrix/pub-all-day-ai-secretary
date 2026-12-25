@@ -227,6 +227,12 @@ public class Main extends LocalPage {
         Tasks.ask(getApplicationContext(),(web?"联网查 ":"查记忆 ")+value);
     }
 
+    private void askLocal(String question) {
+        if(!ready() || !Assistant.unlocked(this)) return;
+        if(Assistant.sending || Assistant.draft!=null){toast("请先处理当前任务");return;}
+        Tasks.ask(getApplicationContext(),"查记忆 "+question);
+    }
+
     private boolean options() {
         boolean live=Mic.active;
         String network=route.isEmpty()?"":route+" · ";
@@ -240,6 +246,13 @@ public class Main extends LocalPage {
         menu.section("常用");
         menu.row("note","搜索与记忆","联网搜索、查记录、读公开链接",this::ask);
         menu.row("note","记忆管理","更正、删除或存到电脑",()->open(MemoriesPage.class));
+        if(!live) {
+            menu.section("本机日问法");
+            menu.row("note","今天有什么安排","本机证据问答 · 不联网",()->askLocal("今天有什么安排"));
+            menu.row("note","今天日记简介","来自电脑里的语音日记",()->askLocal("今天日记简介"));
+            menu.row("note","我今天说了什么","仅查今天的语音记录",()->askLocal("我今天说了什么"));
+            menu.row("note","今天有哪些待办","待办与提醒",()->askLocal("今天有哪些待办"));
+        }
         if(!live)menu.row("wave","耳麦中继",headsetSelected?"已选耳麦板 · 切换声源":"切换到蓝牙耳麦板",
             ()->startActivityForResult(new Intent(this,Headset.class),81));
         menu.row("calendar","今天与提醒","",()->open(Today.class));
