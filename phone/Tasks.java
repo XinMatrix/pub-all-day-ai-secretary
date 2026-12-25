@@ -36,11 +36,15 @@ final class Tasks {
                 out.flush();
                 String response=in.readLine();
                 if (selected!=null) {
-                    boolean saved="SAVED".equals(response);
+                    String ticket=selected.optString("ticket","");
+                    String receipt="SAVED".equals(response)?"已存到电脑，未发送。回执 "+receipt(ticket)
+                        :"EXPIRED".equals(response)?"确认已过期，没有保存。请重新发起。"
+                        :"UNCERTAIN".equals(response)?"保存结果不确定，请到电脑核对草稿。回执 "+receipt(ticket)
+                        :"没能确认保存，请到电脑查看。";
                     Assistant.UI.post(() -> {
                         if (selected!=Assistant.draft) return;
                         Assistant.draft=null;
-                        Assistant.display(turn,saved?"已存到电脑，未发送。":"没能确认保存，请在电脑上查看。",null);
+                        Assistant.display(turn,receipt,null);
                     });
                 } else if (turn==Assistant.screen) {
                     Assistant.accept(c,new JSONObject(response),false,() -> turn==Assistant.screen,null);
@@ -48,6 +52,17 @@ final class Tasks {
             } catch (Exception e) { show(turn,"暂时联系不上电脑，请稍后再试。"); }
             finally { Assistant.sending=false; }
         });
+    }
+
+    /** Same first-16-hex SHA-256 hash the computer writes to the tool audit log. */
+    static String receipt(String ticket) {
+        try {
+            byte[] d=java.security.MessageDigest.getInstance("SHA-256")
+                .digest(ticket.getBytes(StandardCharsets.UTF_8));
+            StringBuilder s=new StringBuilder();
+            for(int i=0;i<8;i++) s.append(String.format("%02x",d[i]&255));
+            return s.toString();
+        } catch (Exception e) { return "（不可用）"; }
     }
 
     private static void show(long turn,String message) {

@@ -60,6 +60,7 @@ async function poll(){
  try {
  const r=await fetch('/state',{cache:'no-store'});
  const s=await r.json();
+ const mnt=s.maintenance||{};
  el('status').textContent=s.updating?'正在更新':s.busy?(s.chat_busy?'正在思考':s.chat_active?'对话中':'聆听中'):s.linked?'已就绪':'等待手机';
  el('voice').textContent=s.voice_error||s.voice_status||'';
  el('voice').style.color=s.voice_error?'#ec8b85':'';
@@ -109,13 +110,15 @@ async function poll(){
  toggle.onclick=async()=>{toggle.disabled=true;try{await fetch('/wake-mode',{method:'POST',headers:{'X-Wake':audio?'text':'audio'}});await poll();}finally{toggle.disabled=false;}};
  el('secs').textContent=((s.frames||0)/10).toFixed(1)+' s';
  el('level').value=s.busy?(s.db??-96):-96;
- const mnt=s.maintenance||{};
  if(mnt.archive_daily||mnt.index){
    const daily=mnt.archive_daily?.files||0, idx=(mnt.index?.files||[]).reduce((a,f)=>a+(f.records||0),0);
    const auditLines=(mnt.audit?.lines||0)+(mnt.memory_audit?.lines||0);
    const docPages=mnt.documents?.pages||0;
    const snapCount=mnt.snapshots?.count||0;
-   el('policy').textContent+=' · 归档 '+daily+' 天 · 索引 '+idx+' 条'+(docPages?' · 文档 '+docPages+' 页':'')+(snapCount?' · 快照 '+snapCount+' 个':'')+(auditLines?' · 审计 '+auditLines+' 条':'');
+   const oc=mnt.audit?.outcomes||{};
+   const tag={saved:'已保存',proposed:'待确认',expired:'已过期',rejected:'已拒绝',uncertain:'结果不确定',result:'已返回'};
+   const outcomeText=Object.keys(oc).filter(k=>oc[k]).map(k=>(tag[k]||k)+' '+(oc[k]||0)).join(' · ');
+   el('policy').textContent+=' · 归档 '+daily+' 天 · 索引 '+idx+' 条'+(docPages?' · 文档 '+docPages+' 页':'')+(snapCount?' · 快照 '+snapCount+' 个':'')+(auditLines?' · 审计 '+auditLines+' 条'+(outcomeText?'（'+outcomeText+'）':''):'');
  }
  el('events').textContent=s.events.join('\n');
  }catch{el('status').textContent='服务未连接';}
