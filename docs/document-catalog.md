@@ -62,3 +62,9 @@
 - `parse_messages` / `parse_text` / `build_pages` / `convert_export`；按最多 `--max-chars`（默认 1800）分页、**不拆断单条消息**；写 `<documents_dir>/<owner>/<doc_id>.json`，`document_source`/`Research` 即可按页引用；空导出不写文件；坏 owner 拒绝；跳过空消息并计数。CLI：`--input <导出文件> --owner --dir [--doc-id --title --max-chars]`。
 - **测试** `test_wechat_export.py` 5 项：JSON 消息解析/文本续行、旧演示格式按天与人物、长消息不拆断与写入/另一 owner 隔离/第 1 页引用、空/坏导出不写，以及端到端 `Research.answer("查记忆 林知夏说周末去哪儿看展")` 由聊天页回答（含标题+第1页、不调 `lookup`）。**CLI 实测**：演示 JSON → 4 条消息/1 页（499 字节）；文本 → 2 条/1 页（262 字节）。
 - 仍未做：真实微信数据库/PC 客户端导出格式适配；附件/图片/音视频时间片段；加密存储（`Documents/` 当前为普通私有文件）；手机端上传入口；不自动提取聊天中的待办/承诺。
+
+## 追加：2026-12-26 凌晨 · 显式文档问法「查文档 / 查附件 / 查文件」（S10 第七步）
+
+- 之前档案有数据时，文档页只在档案无证据时才被使用；用户想明确查文档（如「查文档 发票金额是多少」）没有入口。现新增 `web_answer.DOCUMENT` 前缀（`查文档/搜文档/查附件/搜附件/查文件/查资料/…`），`plan()` 返回 `kind="local"` 且去掉前缀；`Research.answer()` 当 `document_dir` 已配置且问句带该前缀时，**先用文档页回答**（页级引用、不联网）；文档无证据再走原本地档案/记忆判断。
+- 未配置 `--document-dir` 时前缀仍本地路由但不编造（回退本地判断）；`查文档` 只有明确前缀才优先文档，普通「查记忆 …」仍档案优先、文档兜底，原有行为不变。
+- 测试 `test_document_source.py` 新增 2 项：三种前缀都由文档页回答且不调 `lookup`；无文档目录时正常回退且不编造。`test_document_source` 8 项；`test_research`+`test_archive_bridge`+`test_voice_local_router`+`test_document_source`+`test_wechat_export`+`test_pdf_to_documents`+`test_web_memory_bench` 65 项通过。
