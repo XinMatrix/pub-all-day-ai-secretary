@@ -164,7 +164,25 @@ def snapshot_summary(snapshot_dir):
             "latest": status.get("latest", "")}
 
 
-def summary(lab, *, index_dir=None, audit=None, memory_audit=None, document_dir=None, owner=None, snapshot_dir=None, now=None, deep=False):
+def mcp_export_summary(export_dir):
+    """Counts for the maintenance-page MCP dataset export (no record text)."""
+    if not export_dir:
+        return {"enabled": False, "exists": False, "records": 0, "sources": 0, "bytes": 0}
+    path = Path(export_dir) / "dataset.json"
+    if not path.is_file():
+        return {"enabled": True, "exists": False, "records": 0, "sources": 0, "bytes": 0}
+    records = sources = 0
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        records = len(data.get("records", [])) if isinstance(data, dict) else 0
+        sources = len(data.get("sources", [])) if isinstance(data, dict) else 0
+    except (OSError, ValueError):
+        return {"enabled": True, "exists": True, "records": 0, "sources": 0, "bytes": 0, "error": "unreadable"}
+    return {"enabled": True, "exists": True, "records": records, "sources": sources,
+            "bytes": path.stat().st_size}
+
+
+def summary(lab, *, index_dir=None, audit=None, memory_audit=None, document_dir=None, owner=None, snapshot_dir=None, mcp_export_dir=None, now=None, deep=False):
     archive = getattr(lab, "archive", None)
     memory = getattr(lab, "memory", None)
     day_dir = Path(archive.path) / "Daily" if archive else None
@@ -179,6 +197,7 @@ def summary(lab, *, index_dir=None, audit=None, memory_audit=None, document_dir=
         "memory_audit": audit_summary(memory_audit),
         "documents": document_summary(document_dir, owner),
         "snapshots": snapshot_summary(snapshot_dir),
+        "mcp_export": mcp_export_summary(mcp_export_dir),
     }
     # A full recursive scan of the archive root is opt-in: /state is polled
     # every few seconds and the root may hold many recordings.
