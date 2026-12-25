@@ -1,4 +1,4 @@
-# 跨库 RAG：仅本地资料的有据问答（实验）
+﻿# 跨库 RAG：仅本地资料的有据问答（实验）
 
 **状态：独立离线实验，未接入线上。** 本轮只新增四个文件：`phone/archive_rag.py`、`phone/test_archive_rag.py`、`phone/archive_rag_demo.py`、`docs/archive-rag.md`。不改 `research.py`、`web_answer.py`、`hybrid_memory.py` 等已有模块。只用代码生成的虚构资料，不联网、不访问真实个人档案、不调用付费模型、不执行工具。线上仍为 0.32 的既有行为。
 
@@ -186,3 +186,14 @@ $env:SECRETARY_HYBRID_TEST_MODEL='<模型目录>'
 3. 按需把摘要/索引与原始快照解耦（摘要带来源版本，源变则摘要失效），并评估长语音截断、增量重建、持久化加密索引。
 4. 若引入本地生成模型：把 `composer` 接到本地小模型，仍只传 `brief()` 最小证据、无工具、无网络，并做引用一致性与注入抵抗评测；未过评测不接入线上。
 5. 与 0.32 `research.py` 的衔接放在后续版本：先以独立模块和开关并存，保留 0.32 行为与回归基线，再评估哪些问答类型走"仅本地资料"路径。
+
+## 追加：2026-12-26 凌晨 · 解除绑定清理扩展（S5）
+
+`/forget-phone`（维护页「更换手机」）原先只清理旧 owner 的持久索引文件。现在同时清理该 owner 的**全部派生存储**，防止换机后旧派生数据残留：
+
+- `archive_index.purge_owner_index(index_dir, owner)`（已有）；
+- `document_source.purge_owner_documents(document_dir, owner)`：只删 `<document_dir>/<owner>/` 下文件与空目录（拒绝含 `/`、`\`、`..` 的 owner）；
+- `relations_source.purge_owner_relations(relations_dir, owner)`：删该 owner 的 DPAPI 关系文件与 `.tmp`；
+- `Research` 里关闭打开的持久索引、`relations = None`（旧 owner 的关系句柄不再可用）。
+- 不触碰其他 owner 的文件；解绑本身不改写原始归档/记忆库/Planner（它们仍按 owner 隔离、不再对旧手机开放）；失败只记事件「旧设备索引清理未完成，请检查」，不阻断解绑。
+- **测试** `test_revocation_purge.py` 2 项：解绑后旧 owner 的文档/关系文件消失、`relations=None`、其他 owner 的文件仍在；`../..` 之类 owner 被拒绝且不删任何东西。`test_revocation_purge`+`test_s5_revocation`+`test_relations_source`+`test_document_source`+`test_archive_index` 27 项通过（1 项跳过：本地 BGE 模型可选）。
