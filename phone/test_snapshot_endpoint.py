@@ -1,0 +1,79 @@
+"""S15/S9 wiring tests: POST /snapshot maintenance endpoint."""
+
+import datetime as dt
+import ipaddress
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from aiohttp import web
+
+from bridge import Lab
+from day_book import DayBook
+from identity import init
+from memory_store import MemoryStore
+from secure_snapshot import verify
+
+
+class SnapshotEndpoint(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        init(self.root, "192.168.10.20")
+        self.storage = patch("day_book.encrypted")
+        self.storage.start()
+        self.addCleanup(self.storage.stop)
+        self.lab = Lab(self.root, personal=True, memory=MemoryStore(self.root / "memory"))
+        self.lab.network = ipaddress.ip_network("127.0.0.0/8")
+        self.archive_dir = self.root / "archive"
+        self.archive_dir.mkdir()
+        self.lab.day = DayBook(self.archive_dir, self.lab.phone.file)
+        self.lab.archive = SimpleNamespace(path=self.archive_dir)
+        self.lab.phone.file.write_bytes(b"synthetic-phone-key")
+        self.lab.day.record("晚上吃火锅，去南街那家。", "晚上吃火锅，去南街那家。", False, dt.datetime.now())
+        self.lab.snapshot_dir = self.root / "snapshots"
+        self.lab.busy = False
+
+    def request(self, headers=None, host="127.0.0.1:18445", path="/snapshot"):
+        return SimpleNamespace(remote="127.0.0.1", path=path, method="POST",
+                               headers=headers if headers is not None else {"X-Snapshot": "yes"}, host=host)
+
+    async def test_snapshot_requires_loopback_and_header(self):
+        with self.assertRaises(web.HTTPForbidden):
+            await self.lab.monitor(self.request(host="not-loopback.invalid"))
+        for headers in ({}, {"X-Snapshot": "no"}):
+            with self.assertRaises((web.HTTPNotFound, web.HTTPForbidden)):
+                await self.lab.monitor(self.request(headers=headers))
+
+    async def test_snapshot_when_disabled_or_busy_conflicts(self):
+        self.lab.snapshot_dir = None
+        with self.assertRaises(web.HTTPConflict):
+            await self.lab.monitor(self.request())
+        self.lab.snapshot_dir = self.root / "snapshots"
+        self.lab.busy = True
+        with self.assertRaises(web.HTTPConflict):
+            await self.lab.monitor(self.request())
+        self.lab.busy = False
+
+    async def test_snapshot_creates_verified_encrypted_backup(self):
+        reply = await self.lab.monitor(self.request())
+        self.assertEqual(reply.status, 200)
+        info = __import__("json").loads(reply.text)
+        self.assertEqual(info["files"], 1)
+        self.assertGreater(info["bytes"], 0)
+        target = self.lab.snapshot_dir / info["name"]
+        ok, problems = verify(target)
+        self.assertTrue(ok, problems)
+        self.assertTrue(any("快照" in e for e in self.lab.events))
+        # Maintenance summary reports the snapshot count without text.
+        state = __import__("json").loads((await self.lab.monitor(
+            SimpleNamespace(remote="127.0.0.1", path="/state", method="GET", headers={}, host="127.0.0.1:18445")
+        )).text)
+        self.assertEqual(state["maintenance"]["snapshots"]["count"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -207,6 +207,7 @@ class Lab:
         self.use_audio = True
         self.archive = archive
         self.archive_index_dir = None
+        self.snapshot_dir = None
         self.day = DayBook(archive.path, self.phone.file) if self.phone and archive else None
         self.research = Research(self) if self.phone else None
         self.connection = None
@@ -1183,7 +1184,7 @@ class Lab:
             return summary(self, index_dir=getattr(self, "archive_index_dir", None), audit=audit_path,
                            memory_audit=getattr(self, "memory_audit_path", None),
                            document_dir=getattr(getattr(self, "research", None), "document_dir", None),
-                           owner=owner)
+                           owner=owner, snapshot_dir=getattr(self, "snapshot_dir", None))
         except Exception:
             return {"error": "unavailable"}
 
@@ -1260,6 +1261,19 @@ class Lab:
             except Exception:
                 raise web.HTTPInternalServerError()
             return web.json_response(report, headers=headers)
+        if (request.path == "/snapshot" and request.method == "POST"
+                and request.headers.get("X-Snapshot") == "yes"):
+            snapshots = getattr(self, "snapshot_dir", None)
+            archive_dir = getattr(self.archive, "path", None) if self.archive else None
+            if not snapshots or not archive_dir or self.busy or self.text_busy or self.sync_busy or self.updating or self.recovering or (self.agent and self.agent.busy):
+                raise web.HTTPConflict()
+            try:
+                from snapshot_service import create_snapshot
+                info = await asyncio.to_thread(create_snapshot, archive_dir, snapshots)
+            except Exception:
+                raise web.HTTPInternalServerError()
+            self.note("本机加密快照已创建")
+            return web.json_response(info, headers=headers)
         if (request.path == "/rebuild-index" and request.method == "POST"
                 and request.headers.get("X-Rebuild") == "yes"):
             if (not self.research or not getattr(self.research, "archive_index_dir", None)
@@ -1343,7 +1357,7 @@ class Lab:
         remote = worker = None
         app = web.Application(client_max_size=2048)
         app.router.add_get("/{path:.*}", self.monitor)
-        for path in ("renew", "link-phone", "forget-phone", "stop", "wake-mode", "rebuild-index"):
+        for path in ("renew", "link-phone", "forget-phone", "stop", "wake-mode", "rebuild-index", "snapshot"):
             app.router.add_post("/" + path, self.monitor)
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
@@ -1419,6 +1433,8 @@ def main(meter=None):
                         help="Opt in to explicitly extracted document pages (json/txt) for local page-level answers")
     parser.add_argument("--relations-dir", type=Path,
                         help="Opt in to a per-owner encrypted people/item relation store (explicit facts only)")
+    parser.add_argument("--snapshot-dir", type=Path,
+                        help="Opt in to local DPAPI-encrypted snapshots of the archive (maintenance button)")
     parser.add_argument("--archive-dir", type=Path)
     parser.add_argument("--memory-dir", type=Path)
     parser.add_argument("--background", action="store_true", help="Run phone jobs for the selected profile")
@@ -1440,6 +1456,7 @@ def main(meter=None):
         from action_audit import AuditLog
         lab.desk.audit = AuditLog(args.action_audit)
     lab.memory_audit_path = args.memory_audit
+    lab.snapshot_dir = args.snapshot_dir
     if lab.research:
         lab.research.document_dir = args.document_dir
         if args.relations_dir:

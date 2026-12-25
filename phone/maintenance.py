@@ -103,7 +103,20 @@ def document_summary(document_dir, owner):
     return {"enabled": True, "files": files, "pages": pages}
 
 
-def summary(lab, *, index_dir=None, audit=None, memory_audit=None, document_dir=None, owner=None, now=None, deep=False):
+def snapshot_summary(snapshot_dir):
+    """Counts/dates of local encrypted snapshots from their plaintext headers."""
+    if not snapshot_dir:
+        return {"enabled": False, "count": 0, "latest": ""}
+    try:
+        from snapshot_service import snapshot_status
+        status = snapshot_status(snapshot_dir)
+    except Exception:
+        return {"enabled": True, "count": 0, "latest": "", "error": "unreadable"}
+    return {"enabled": bool(status.get("enabled")), "count": status.get("count", 0),
+            "latest": status.get("latest", "")}
+
+
+def summary(lab, *, index_dir=None, audit=None, memory_audit=None, document_dir=None, owner=None, snapshot_dir=None, now=None, deep=False):
     archive = getattr(lab, "archive", None)
     memory = getattr(lab, "memory", None)
     day_dir = Path(archive.path) / "Daily" if archive else None
@@ -115,6 +128,7 @@ def summary(lab, *, index_dir=None, audit=None, memory_audit=None, document_dir=
         "audit": audit_summary(audit),
         "memory_audit": audit_summary(memory_audit),
         "documents": document_summary(document_dir, owner),
+        "snapshots": snapshot_summary(snapshot_dir),
     }
     # A full recursive scan of the archive root is opt-in: /state is polled
     # every few seconds and the root may hold many recordings.

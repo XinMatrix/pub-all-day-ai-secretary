@@ -1,4 +1,4 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>80 号秘书</title>
@@ -53,7 +53,7 @@ summary{cursor:pointer;margin:22px 0}img{background:white;padding:12px;border-ra
 <small>最大收帧间隔 <span id="gap_ms">0</span> ms　·　已下发回答 <span id="replies">0</span> 次<br>间隔包含网络延迟，锁屏时间需另行核对。</small>
 <h2>最近动态</h2><div id="events" aria-live="polite"></div>
 </details></article></section>
-<footer><small id="policy">正在核对电脑记录状态</small><button id="rebuild" hidden>重建本地索引</button><button id="stop">停止电脑服务</button></footer>
+<footer><small id="policy">正在核对电脑记录状态</small><button id="snapshot" hidden>创建本机加密快照</button><button id="rebuild" hidden>重建本地索引</button><button id="stop">停止电脑服务</button></footer>
 </main><script>
 const el=id=>document.getElementById(id);
 async function poll(){
@@ -84,6 +84,7 @@ async function poll(){
  el('phone').textContent=s.relay&&!s.linked?'请扫码连接手机。':!s.personal?'':s.linked?(s.relay?'已配对。0.26 中转版可用移动数据对话、同步和更新。':'已认出你的手机，下次会自动连接。'):'打开手机上的秘书，首次连接会自动记住这台手机。';
  el('forget').hidden=!s.linked||s.busy||s.updating;
  el('rebuild').hidden=!s.archive_index||s.busy||s.updating;
+ el('snapshot').hidden=!(mnt.snapshots&&mnt.snapshots.enabled)||s.busy||s.updating;
  if(s.updating) el('phone').textContent='手机正在下载更新，请保持连接。';
  el('policy').textContent=(s.archive?'录音加密保存 · 本轮已存 '+(s.saved||0)+' 段':s.agent?'不保存录音 · 后台运行':'短测不保存录音 · 两小时后退出')+
  ' · 已识别语音 '+((s.asr_ms||0)/1000).toFixed(1)+' 秒'+
@@ -112,7 +113,8 @@ async function poll(){
    const daily=mnt.archive_daily?.files||0, idx=(mnt.index?.files||[]).reduce((a,f)=>a+(f.records||0),0);
    const auditLines=(mnt.audit?.lines||0)+(mnt.memory_audit?.lines||0);
    const docPages=mnt.documents?.pages||0;
-   el('policy').textContent+=' · 归档 '+daily+' 天 · 索引 '+idx+' 条'+(docPages?' · 文档 '+docPages+' 页':'')+(auditLines?' · 审计 '+auditLines+' 条':'');
+   const snapCount=mnt.snapshots?.count||0;
+   el('policy').textContent+=' · 归档 '+daily+' 天 · 索引 '+idx+' 条'+(docPages?' · 文档 '+docPages+' 页':'')+(snapCount?' · 快照 '+snapCount+' 个':'')+(auditLines?' · 审计 '+auditLines+' 条':'');
  }
  el('events').textContent=s.events.join('\n');
  }catch{el('status').textContent='服务未连接';}
@@ -148,6 +150,15 @@ el('rebuild').onclick=async()=>{
  try{const r=await fetch('/rebuild-index',{method:'POST',headers:{'X-Rebuild':'yes'}});
   alert(r.ok?'索引已重建':'现在不能重建（可能正忙或未启用索引）。');await poll();}
  finally{el('rebuild').disabled=false;}
+};
+el('snapshot').onclick=async()=>{
+ if(!confirm('创建本机加密快照？会用当前 Windows 账户保护归档副本，只保存在这台电脑。'))return;
+ el('snapshot').disabled=true;
+ try{const r=await fetch('/snapshot',{method:'POST',headers:{'X-Snapshot':'yes'}});
+  if(r.ok){const d=await r.json();alert('已创建本机加密快照：'+d.files+' 个文件，'+d.bytes+' 字节');}
+  else alert('现在不能创建快照（可能正忙或未启用）。');
+  await poll();}
+ finally{el('snapshot').disabled=false;}
 };
 poll();setInterval(poll,1000);
 async function consistency(){
