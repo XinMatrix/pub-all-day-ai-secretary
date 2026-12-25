@@ -1,4 +1,4 @@
-# 软件基础补强：S3 持久增量索引、S6 记忆更正/遗忘、S7 人物与物品关系
+﻿# 软件基础补强：S3 持久增量索引、S6 记忆更正/遗忘、S7 人物与物品关系
 
 2026-12-25 晚，承接 [archive-rag.md](archive-rag.md) 的真实档案适配层。三个模块都**只用代码生成的虚构数据测试**，不联网、不调用模型、不写真实档案，也未接入线上 0.35 默认行为；它们是后续把手机入口、真实资料与提醒任务接起来的基础件。
 
@@ -37,3 +37,10 @@
 - 新增：`test_archive_index.py` 6 项、`test_memory_governance.py` 7 项、`test_knowledge_relations.py` 9 项，均通过（带本地 BGE 时模型用例通过）。
 - 原有：voice 45、memory 41、`test_research`/`test_bridge`/`test_archive_bridge` 全过；全量 `DSH-test.py all` 通过（见 [README](../README.md) 与接续文档）。
 - 未改手机包、未改固件、未重启正式后台、未改线上 0.35 默认行为。
+
+## 追加：2026-12-26 凌晨 · 人物/物品关系接入加密存储与本地问答（S7 接线）
+
+- `phone/relations_source.py`：`RelationsStore(root, owner)` 每个配对 owner 一个 DPAPI 加密文件 `<root>/<owner[:24]>/relations.json.enc`（写后回读校验；另一 owner 看不到）；`add_item/move_item/forget_item/add_person` 立即持久化并保留位置历史；CLI 可显式录入（`add-item`/`add-person`/`move`/`forget`/`list`/`ask`），不自动从语音提取事实、不调用模型。
+- 本地问答：`Research.answer` 在 `--relations-dir` 启用时，先识别两类窄问法（`relations_source.looks_like_question`）：物品位置（「备用钥匙在哪/放在哪里/我的…放哪了」）与按显式标签的保暖物品（「耳朵冷有什么能保暖的」）；命中返回文本 + `[relation/<name>]` 出处，不调云端；多个候选时列出候选不猜；没有记录则回退原路径（不编造）。`bridge.py` 加 `--relations-dir`，在 hybrid 重建 `Research` 后同样保留。
+- **测试** `test_relations_source.py` 9 项：加密往返与 owner 隔离、移动持久化与历史、位置问法引用、未知/无位置不编造、按标签找保暖物品、多候选列出不猜、问法识别与物品名提取、seed 历史、以及 `Research` 接线（本地回答不调 `lookup`、未启用时保持旧行为、未命中回退）。`test_research`+`test_archive_bridge`+`test_s5_revocation`+`test_document_source`+`test_relations_source` 57 项通过。
+- **未做**：没有把关系数据接到手机 UI/语音写入（只读本地问答 + CLI 显式录入）；没有接真实联系人或微信导入；没有关系数据的维护页计数；正式后台已加 `--relations-dir E:\Secretary80-Private\Relations`（当前目录为空，尚无关系数据）。
