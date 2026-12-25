@@ -75,3 +75,10 @@
 - `load_docx(path, owner, doc_id, title, at)` → `Page` 记录；`convert_docx(docx, owner, documents_dir, doc_id, title, now)` 写 `Documents/<owner>/<doc_id>.json`（与 `document_source` 同格式，随后可用 `查文档 …` 按页引用）；CLI `--docx --owner --dir [--doc-id --title]`。坏 zip / 非 docx / 无 `word/document.xml` 都拒绝；空文档不写；坏 owner 拒绝。
 - **测试** `test_docx_ingest.py` 5 项：段落/标题/表格/分页抽取、写入 owner JSON 与跨 owner 隔离 + 页级命中、坏输入/空文档/路径穿越、Unicode、端到端 `Research.answer("查文档 发票金额")` 由 Word 页回答且不调 `lookup`。全部通过。**CLI 实测** 合成的 2 页采购合同 → 2 页 JSON（2 页：价款/管辖）。
 - 仍未做：`.doc` 旧格式、扫描版 docx 内图片 OCR、`.xlsx/.pptx`、页眉页脚/批注/脚注。
+
+## 追加：2026-12-26 凌晨 · Excel `.xlsx` 文本抽取（S10 第九步）
+
+- 新增 `phone/xlsx_ingest.py`：**只用标准库**（zipfile + xml.etree，不需要 openpyxl），只读显式 `.xlsx`。每个工作表成一个文档页（长表每 200 行/页分页），每行按列用 ` | ` 连接；支持 inlineStr、sharedStrings、布尔、公式缓存值（无缓存值则显示 `=FORMULA`）；合并单元格读左上值。
+- `load_xlsx(path, owner, doc_id, title, at)` → `Page`（正文前缀 `[表名]\n`）；`convert_xlsx(...)` 写 `Documents/<owner>/<doc_id>.json`（同 `document_source` 格式，`查文档 …` 可按页引用）；CLI `--xlsx --owner --dir [--doc-id --title]`。坏 zip/非 xlsx/空表拒绝或不写；坏 owner 拒绝。
+- **测试** `test_xlsx_ingest.py` 6 项：多工作表行列、写入+owner 隔离+页级命中、坏输入/空表、长表分页、sharedStrings+公式、端到端「查文档 设计费」由 Excel 页回答且不调 `lookup`。全部通过。**CLI 实测**：openpyxl 生成的 2 工作表预算表 → 2 页 JSON（预算表 3 行 + 备注）。
+- 仍未做：旧 `.xls`、图表/图片、公式求值（只显示缓存值）、日期格式转为可读日期、`.pptx`、页眉页脚。
