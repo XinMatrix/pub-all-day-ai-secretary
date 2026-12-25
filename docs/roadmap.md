@@ -4,6 +4,8 @@
 
 每次推进一段，记录设备、版本、输入、预期、实测和未解决的问题。代码通过、模拟通过和真机通过分开记录。
 
+**2026-12-26 凌晨 · 0.37 / 0.38 / 0.39 已上线**：0.39 手机「今天与提醒」新增统一清单只读视图（手机提醒 + 电脑待办，经 `agent/1 op=unified` 合并去重）；S8 真实联网冒烟（生产 `web_answer.lookup`，5 题 4 answered、1 unknown）；S11 官方 MCP SDK 2.4.1 宿主验证；S15 维护页索引重建/一致性/审计计数；S9 DPAPI 加密快照（真实归档备份）；S10 PDF 文本页。
+
 **2026-12-26 凌晨 · 0.37 / 0.38 已上线**：0.37 手机齿轮新增「本机日问法」四按钮（今天有什么安排/日记简介/我今天说了什么/有哪些待办），语音与文字共用本地 `ArchiveBridge` 证据问答；`archive_bridge` 路由扩到过去吃饭（只答过去，建议类不拦截）、答应过什么、今天干了什么；S9 新增 DPAPI 本机加密快照（真实归档 187 文件已备份验证，非异机恢复）；S13 工具审计已在后台启用；0.38 新增「电脑记忆」页与签名协议 `memory-list/1`、`memory-correct/1`、`memory-forget/1`（S6 手机端）。全量回归见 接续。
 
 **2026-12-25 深夜 · 手机 0.36 与后台 0.36 已上线**：手机新增「记忆管理」页（`phone/MemoriesPage.java`：列出本机加密记录，可更正、删除并取消对应提醒、存到电脑；齿轮 → 记忆管理）。后台以 `--archive-rag --archive-index-dir E:\Secretary80-Private\Index` 运行：真实日记/语音、归属记忆、归属提醒走证据优先的 `ArchiveBridge`（授权先于检索、二次回读指纹、最小证据），支持「今天有什么安排/日记简介/我今天说了什么/有哪些待办」等自然日问法，不调用云端搜索；`/state` 暴露 `archive_rag`/`archive_index`/`maintenance`（只读计数）。新增 0.36 测试与基础件见下：S5 持久索引与解除绑定清理（`archive_index.py`）、S10 文档按页目录（`document_catalog.py`/`document_ingest.py`）、S8 联网+记忆冻结题库（`web_memory_bench.py`）、S4 晚到整理一致性检查（`daybook_consistency.py`）、S13 工具审计（`action_audit.py` 默认未启用）、S15 维护摘要（`maintenance.py`）。全量回归 388 项通过、1 项跳过。手机 0.36 包 `2FC22EE3…`，后台 PID 9072，固件 0.5.1 未动。
