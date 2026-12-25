@@ -16,6 +16,7 @@ import org.json.*;
 public final class Today extends LocalPage {
     private static final ExecutorService IO=Executors.newSingleThreadExecutor();
     private static final int JOB=8023;
+    private static final int UPDATE_JOB=8024;
     private static final String CHANNEL="daily23";
     private static long last;
     private LinearLayout body,phone;
@@ -43,6 +44,18 @@ public final class Today extends LocalPage {
             "done".equals(transfer)?transfer:"")+(msg.optBoolean("reminders")?"":"check");
     }
 
+    private static String updateOffer(Context c) {
+        try (SSLSocket socket=Peer.connect(c,unused -> {})) {
+            socket.setSoTimeout(8000);
+            BufferedReader in=new BufferedReader(new InputStreamReader(socket.getInputStream(),StandardCharsets.UTF_8));
+            OutputStream out=socket.getOutputStream();
+            String ack=Peer.authenticate(in,out,"status/1");
+            if(ack==null || !ack.startsWith("{")) return "";
+            JSONObject offer=new JSONObject(ack).optJSONObject("update");
+            return Updater.newer(c,offer)?offer.optString("name"):"";
+        } catch(Exception ignored) { return ""; }
+    }
+
     private static void notifyIfNeeded(Context c) {
         try {
             NotificationManager nm=c.getSystemService(NotificationManager.class);
@@ -50,16 +63,29 @@ public final class Today extends LocalPage {
             JSONObject result=call(c,new JSONObject().put("op","poll"));
             String rev=revision(result);
             SharedPreferences prefs=c.getSharedPreferences("daily",0);
-            if (rev.isEmpty() || rev.equals(prefs.getString("seen",""))) return;
             nm.createNotificationChannel(new NotificationChannel(CHANNEL,"今日提醒",NotificationManager.IMPORTANCE_DEFAULT));
             if(nm.getNotificationChannel(CHANNEL).getImportance()==NotificationManager.IMPORTANCE_NONE) return;
-            PendingIntent open=PendingIntent.getActivity(c,JOB,new Intent(c,Today.class),
-                PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
-            nm.notify(JOB,new Notification.Builder(c,CHANNEL).setSmallIcon(android.R.drawable.ic_popup_reminder)
-                .setContentTitle("今日有更新").setContentText("解锁后查看提醒和处理进度")
-                .setVisibility(Notification.VISIBILITY_PRIVATE).setLocalOnly(true)
-                .setAutoCancel(true).setContentIntent(open).build());
-            prefs.edit().putString("seen",rev).apply();
+            if(!rev.isEmpty() && !rev.equals(prefs.getString("seen",""))) {
+                PendingIntent open=PendingIntent.getActivity(c,JOB,new Intent(c,Today.class),
+                    PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+                nm.notify(JOB,new Notification.Builder(c,CHANNEL).setSmallIcon(android.R.drawable.ic_popup_reminder)
+                    .setContentTitle("今日有更新").setContentText("解锁后查看提醒和处理进度")
+                    .setVisibility(Notification.VISIBILITY_PRIVATE).setLocalOnly(true)
+                    .setAutoCancel(true).setContentIntent(open).build());
+                prefs.edit().putString("seen",rev).apply();
+            }
+            // Remote new-version hint: the periodic job checks status/1 and
+            // notifies once per new version even when the app is in background.
+            String name=updateOffer(c);
+            if(!name.isEmpty() && !name.equals(prefs.getString("updateSeen",""))) {
+                PendingIntent openUpdate=PendingIntent.getActivity(c,UPDATE_JOB,new Intent(c,Main.class),
+                    PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+                nm.notify(UPDATE_JOB,new Notification.Builder(c,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_download)
+                    .setContentTitle("可更新至 "+name).setContentText("打开秘书 → 设置 → 检查更新")
+                    .setVisibility(Notification.VISIBILITY_PRIVATE).setLocalOnly(true)
+                    .setAutoCancel(true).setContentIntent(openUpdate).build());
+                prefs.edit().putString("updateSeen",name).apply();
+            }
         } catch(Exception ignored) { /* Try again on the next connection. */ }
     }
 
