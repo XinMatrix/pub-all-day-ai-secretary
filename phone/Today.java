@@ -285,9 +285,18 @@ public final class Today extends LocalPage {
                     button(body,"完成",v->unifiedChange(id,"close"));
                     button(body,"15 分钟后提醒",v->unifiedChange(id,"later"));
                 }
+            } else if("phone".equals(r.optString("source")) && !"done".equals(state) && !"cancelled".equals(state)){
+                String raw=r.optString("id");
+                final String noteId=raw.startsWith("phone-")?raw.substring("phone-".length()):raw;
+                button(body,"改期",v->Reminder.choose(this,noteId,()->unifiedView()));
+                button(body,"完成（取消提醒）",v->new AlertDialog.Builder(this)
+                    .setMessage("取消这条手机提醒？原记录仍保留在手机。")
+                    .setNegativeButton("返回",null).setPositiveButton("确认",(d,w)->{
+                        Reminder.cancel(this,noteId); unifiedView();
+                    }).show());
             }
         }
-        label(body,"同一内容同一时间已合并为一条。电脑待办可在此完成/延后；手机提醒请在原入口处理。",13);
+        label(body,"同一内容同一时间已合并为一条。电脑待办可完成/延后；手机提醒可改期或完成（取消提醒）。",13);
     }
 
     private void unifiedChange(String id,String action) {
