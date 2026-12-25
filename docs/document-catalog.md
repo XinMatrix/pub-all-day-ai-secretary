@@ -16,6 +16,14 @@
   - **不做 PDF 解析/OCR**：产品 Python 没有 pypdf/fitz 等库；需由上游把 PDF/图片文字抽取成文本或 JSON 后再进入本目录。文件路径不进入 `locator`（仅 `doc/<id>/p<N>`）。
 - **测试**：`test_document_catalog.py` 6 项（页级命中与引用、跨 owner/文档授权过滤、时间窗、reader 篡改/缺页失败关闭、非法参数与重复页、空目录/无命中）；`test_document_ingest.py` 3 项（换页符/标记切页、文本文件入目录检索、JSON 校验与缺文件）。全部通过。
 
+## 追加：2026-12-26 凌晨 · PDF 文本页抽取（S10 第二步）
+
+- 新增 `phone/pdf_ingest.py`：`extract_pages(path, password=None)` 用可选的 `pypdf` 读取显式给出的本地 PDF，逐页 `extract_text()`；`load_pdf(path, owner=..., doc_id=..., title=..., at=..., password=...)` 把有可抽取文字的页转成 `document_catalog.Page`（页码即 PDF 页号、`locator=doc/<id>/p<N>`，跳过无文本页并返回 `empty=True`，不崩溃）。
+- 加密 PDF 需显式传 `password`；错误密码/损坏文件抛 `ValueError`；缺文件 `FileNotFoundError`。不做 OCR（扫描件无文本页会为空）、不渲染、不联网、不扫描目录、不调用模型。
+- `pypdf` **没有 vendored 进仓库**：已装在私有目录 `F:\Android\Secretary80-Lab\pdfdeps`（pypdf 7.4.2），运行时需把该目录加入 `PYTHONPATH`（测试会自动加）；产品默认路径未依赖它。
+- **测试** `test_pdf_ingest.py` 3 项：两页 PDF → Page 列表 → `DocumentCatalog` 按页命中并引用第 2 页；空白页为空列表、坏 PDF 抛 ValueError、缺文件；owner 隔离与自定义标题。全部通过（本机带 pypdf 环境）。
+- 仍未接：真实微信导出/附件目录、图片 OCR、扫描件、PDF 目录持久化、以及把 PDF 页接入 `Research`/`ArchiveBridge` 默认路径。PDF 文件本身的读取仍由调用方显式传入。
+
 ## 边界
 
 - 没有真实 PDF/OCR/微信导出接入；没有附件二进制、图片、音视频时间片段。
