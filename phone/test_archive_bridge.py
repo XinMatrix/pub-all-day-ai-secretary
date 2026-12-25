@@ -207,10 +207,30 @@ class BridgeTest(unittest.TestCase):
     def test_day_question_detection(self):
         from archive_bridge import is_day_question
 
-        for q in ("今天有什么安排", "今天日记简介", "我今天说了什么", "今天有哪些待办", "昨天有什么安排"):
+        for q in (
+            "今天有什么安排", "今天日记简介", "我今天说了什么", "今天有哪些待办", "昨天有什么安排",
+            "昨天我说了什么", "我昨天说了什么", "今天的事", "今天的计划是什么", "查一下今天的安排",
+            "帮我看看今天有什么安排", "今天一天有什么安排", "今天的语音日记是什么",
+        ):
             self.assertTrue(is_day_question(q), q)
         for q in ("今天天气怎么样", "我的手机号是多少", "备用钥匙在哪里", "你好"):
             self.assertFalse(is_day_question(q), q)
+
+    def test_day_alias_questions_are_routed(self):
+        self.voice("晚上吃火锅，去南街那家。", "晚上吃火锅，去南街那家。")
+        bridge = ArchiveBridge(self.lab, self.owner)
+        for q in ("今天的事", "今天的计划是什么", "查一下今天的安排", "帮我看看今天有什么安排"):
+            res = bridge.ask(q, NOW)
+            self.assertIn(res.status, ("answered", "insufficient"), q)
+            self.assertNotEqual(res.reason, "no_evidence", q)
+        self.assertIn("火锅", bridge.ask("今天的事", NOW).text)
+        # Yesterday's said-view works with and without the leading 我.
+        yesterday = NOW - dt.timedelta(days=1)
+        self.voice("昨天我去了图书馆。", "昨天我去了图书馆。", yesterday)
+        for q in ("昨天我说了什么", "我昨天说了什么"):
+            res = bridge.ask(q, NOW)
+            self.assertEqual(res.reason, "day_said", q)
+            self.assertIn("图书馆", res.text, q)
 
     def test_voice_record_original_time(self):
         row = self.voice("晚上吃火锅，去南街那家。", "晚上吃火锅，去南街那家。")

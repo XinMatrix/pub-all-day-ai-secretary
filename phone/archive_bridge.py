@@ -36,7 +36,7 @@ _STATE = {"安排": "confirmed", "待定": "tentative", "取消": "cancelled", "
 _DAY_OFFSETS = {"今天": 0, "今日": 0, "昨天": -1, "昨日": -1, "前天": -2}
 _DAY_PREFIX = r"(?:今天|今日|昨天|昨日|前天)"
 _PLAN = re.compile(
-    r"^(?:我|我们)?" + _DAY_PREFIX + r"?\s*(?:我|我们)?\s*(?:都|还)?(?:有|安排了|安排)?(?:哪些|什么|啥)?\s*"
+    r"^(?:我|我们)?" + _DAY_PREFIX + r"?\s*(?:一天|整天)?\s*(?:我|我们)?\s*(?:都|还)?(?:有|安排了|安排)?(?:哪些|什么|啥)?\s*"
     r"(?:安排|计划|日程|行程|事要做|要做的事|要做的事情)(?:来着|啊|呀|呢|吗)?$"
 )
 _AGENDA = re.compile(
@@ -47,14 +47,31 @@ _DIARY = re.compile(
     r"^(?:我)?" + _DAY_PREFIX + r"?\s*(?:我|我们)?\s*(?:的)?\s*(?:语音)?(?:日记|日记简介|日记概览|今日简介|日记总结)(?:是什么|来着|呢|吗)?$"
 )
 _SAID = re.compile(
-    r"^(?:我)?(?:今天|今日|刚才|刚刚|最近|今天都)?\s*(?:都)?(?:说|讲|提到|记下)了?(?:些)?(?:什么|啥|哪些)(?:来着|啊|呀|呢|吗)?$"
+    r"^(?:我)?(?:今天|今日|昨天|昨日|前天|刚才|刚刚|最近)?\s*(?:我)?\s*(?:都)?(?:说|讲|提到|记下)了?(?:些)?(?:什么|啥|哪些)(?:来着|啊|呀|呢|吗)?$"
 )
+_POLITE = re.compile(r"^(?:请问|麻烦你|帮我|帮忙|你帮我|给我|查一下|查查|看看|看一下|告诉我)+")
+_PLAN_SUFFIX = re.compile(r"(?:是什么|有什么安排|怎么安排)$")
+
+
+def _clean(question):
+    q = re.sub(r"[\s，,。！？!?、]+", "", question or "").replace("马斯克", "")
+    q = _POLITE.sub("", q)
+    return q
+
+
+def _day_plan_alias(q):
+    """'今天的事' / '今天的计划是什么' etc. are plan questions too."""
+    return bool(re.fullmatch(_DAY_PREFIX + r"(?:的)?(?:事|事情|计划|安排|日程|日记)(?:是什么|有什么安排|怎么安排)?", q))
 
 
 def is_day_question(question):
     """True for the small set of day-plan/diary/said/task questions."""
-    q = re.sub(r"[\s，,。！？!?、]+", "", question or "").replace("马斯克", "")
-    return bool(q) and any(p.match(q) for p in (_PLAN, _AGENDA, _DIARY, _SAID))
+    q = _clean(question)
+    if not q:
+        return False
+    if any(p.match(q) for p in (_PLAN, _AGENDA, _DIARY, _SAID)):
+        return True
+    return _day_plan_alias(q)
 
 
 class ArchiveBridge:
@@ -300,11 +317,11 @@ class ArchiveBridge:
 
     def _route(self, question, now):
         """Return a Result for a well-known day/local question, else None."""
-        q = re.sub(r"[\s，,。！？!?、]+", "", question).replace("马斯克", "")
+        q = _clean(question)
         if not q:
             return None
         offset = 0
-        m = re.match(_DAY_PREFIX, q)
+        m = re.search(_DAY_PREFIX, q)
         if m:
             offset = _DAY_OFFSETS[m[0]]
         day = now.date() + dt.timedelta(days=offset)
@@ -312,7 +329,7 @@ class ArchiveBridge:
         if _DIARY.match(q):
             items = self._verify(self._day_records(day, now, {"diary"}))
             return self._result(items, f"{label}的日记简介：{items[0].excerpt}" if items else "", "diary_overview")
-        if _PLAN.match(q):
+        if _PLAN.match(q) or _day_plan_alias(q):
             records = [
                 r
                 for r in self._day_records(day, now, {"voice", "task"})
