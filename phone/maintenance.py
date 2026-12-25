@@ -58,6 +58,42 @@ def audit_summary(path):
     return {"enabled": True, "exists": True, "lines": lines, "outcomes": outcomes}
 
 
+_AUDIT_FIELDS = ("ts", "action", "outcome", "ticket", "reason", "chars", "body_chars")
+
+
+def recent_audit(path, limit=10):
+    """Last ``limit`` tool-audit records, whitelisted metadata only (no text).
+
+    Used by the maintenance page so the ticket hash shown on the phone can be
+    compared with the computer's ``tools.jsonl``.  Unknown keys are dropped.
+    """
+    if not path:
+        return []
+    path = Path(path)
+    if not path.is_file():
+        return []
+    rows = []
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                item = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(item, dict):
+                continue
+            row = {}
+            for key in _AUDIT_FIELDS:
+                if key in item and isinstance(item[key], (str, int)):
+                    row[key] = item[key]
+            if row:
+                rows.append(row)
+    except OSError:
+        return []
+    return rows[-max(0, min(50, int(limit))):]
+
+
 def index_summary(index_dir):
     """Per-file owner prefix / size / counts, no text."""
     if not index_dir:
@@ -126,6 +162,7 @@ def summary(lab, *, index_dir=None, audit=None, memory_audit=None, document_dir=
         "memory_db": _single_file(memory.db if memory else None),
         "index": index_summary(index_dir),
         "audit": audit_summary(audit),
+        "audit_recent": recent_audit(audit),
         "memory_audit": audit_summary(memory_audit),
         "documents": document_summary(document_dir, owner),
         "snapshots": snapshot_summary(snapshot_dir),

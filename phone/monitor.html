@@ -13,6 +13,7 @@ p,small{color:#48655c;margin:4px 0 14px}small{display:block;font-size:14px}code{
 .stats>div{background:#edf6f1;padding:15px;border-radius:12px;flex:1}b{font-size:23px;display:block}
 meter{width:100%;height:24px;margin:12px 0 18px;accent-color:#147457}
 #events{white-space:pre-wrap;font:15px/2.1 monospace;overflow:auto;max-height:315px}
+#policy{white-space:pre-wrap}
 button{border:1px solid #c2d1ca;color:#853326;background:white;border-radius:10px;padding:10px 16px;cursor:pointer}
 a{overflow-wrap:anywhere;color:#12614e;font-size:13px}footer{flex-wrap:wrap}
 @media(max-width:760px){section{grid-template-columns:1fr}.stats{flex-wrap:wrap}article{padding:15px}}
@@ -118,7 +119,9 @@ async function poll(){
    const oc=mnt.audit?.outcomes||{};
    const tag={saved:'已保存',proposed:'待确认',expired:'已过期',rejected:'已拒绝',uncertain:'结果不确定',result:'已返回'};
    const outcomeText=Object.keys(oc).filter(k=>oc[k]).map(k=>(tag[k]||k)+' '+(oc[k]||0)).join(' · ');
-   el('policy').textContent+=' · 归档 '+daily+' 天 · 索引 '+idx+' 条'+(docPages?' · 文档 '+docPages+' 页':'')+(snapCount?' · 快照 '+snapCount+' 个':'')+(auditLines?' · 审计 '+auditLines+' 条'+(outcomeText?'（'+outcomeText+'）':''):'');
+   const recent=(mnt.audit_recent||[]).slice(-5).reverse();
+   const recentText=recent.length?'\n最近工具回执：\n'+recent.map(r=>'  '+(r.ts||'').slice(11,19)+'  '+(r.action||'')+'/'+(r.outcome||'')+(r.ticket?'  回执 '+r.ticket:'')+(r.reason?'  ('+r.reason+')':'')).join('\n'):'';
+   el('policy').textContent+=' · 归档 '+daily+' 天 · 索引 '+idx+' 条'+(docPages?' · 文档 '+docPages+' 页':'')+(snapCount?' · 快照 '+snapCount+' 个':'')+(auditLines?' · 审计 '+auditLines+' 条'+(outcomeText?'（'+outcomeText+'）':''):'')+recentText;
  }
  el('events').textContent=s.events.join('\n');
  }catch{el('status').textContent='服务未连接';}
