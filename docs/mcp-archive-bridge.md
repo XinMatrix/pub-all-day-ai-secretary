@@ -1,4 +1,4 @@
-# 把当前配对设备的真实档案导出给只读 MCP（S11 部分）
+﻿# 把当前配对设备的真实档案导出给只读 MCP（S11 部分）
 
 2026-12-25 晚，接 [mcp-archive.md](mcp-archive.md)。`mcp_archive.py` 原本只读一份虚构 JSON 数据集；`archive_mcp_bridge.py` 增加了一步导出：把**当前配对设备**的 DayBook 语音条目/日记简介、有归属的 `MemoryStore` 记忆、有归属的 `Planner` 提醒，写成 `secretary-mcp-archive/1` 格式的数据集，再交给同一个只读 MCP 服务。
 
@@ -53,3 +53,10 @@ python -B -X utf8 phone/archive_mcp_bridge.py `
 - **真实数据**：对 `E:\Secretary80-Private\McpExport\dataset.json`（当前配对 owner 的 7 天真实档案导出，5 条记录 diary/voice，3,139 字节）运行 SDK 宿主检查：`initialize=true`、tools 三个、`search_archive("火锅") count=2`、`read_source` id 匹配（recordText 6 字符、source 6 字符）、越权 id `isError=true`、`describe_scope` 正常，`ok=true`。
 - 说明：SDK 客户端与仓库手写客户端/服务器同为本地 stdio，无网络；这验证了**官方 SDK 的协议互操作**，不是第三方桌面 MCP 宿主应用。数据集为明文快照，仍放私有目录；`--owner` 仍是启动参数（不是认证）；只读、无写/发/删。
 - 审计：`mcp_host_check.py --audit <私有路径>` 可让服务端记录每次工具调用；真实运行 4 次调用（search/read/越权 read/describe_scope）写入 `E:\Secretary80-Private\Audit\mcp.jsonl` 4 行，`params` 只含 `argumentCount`、长度与 SHA-256（无查询词/正文；确认不含「火锅」），越权读取记为 `ok=false reason=not_found`。审计写失败时服务端不返回档案内容。
+
+## 追加：2026-12-26 凌晨 · 维护页一键导出只读 MCP 数据集
+
+- `bridge.py` 新增 `POST /mcp-export`（需 `X-Mcp-Export: yes`、仅 loopback、未启用/忙 409）：把当前配对 owner 的 7 天归档导出到 `--mcp-export-dir` 下的 `dataset.json`（明文、私有目录；**只**当前 owner），成功返回 `{records, sources, truncated}`（只计数）并记事件「MCP 只读数据集已导出」。
+- `--mcp-export-dir <私有目录>` 显式开启；`maintenance.mcp_export`（enabled/exists/records/sources/bytes）进 `/state`；`monitor.html` 新增「**导出只读 MCP 数据集**」按钮（确认后调用，显示条数）。
+- 真实后台实测：06:28:33 重启为 PID **47108**；`/state maintenance.mcp_export={enabled:true,exists:true,records:5,sources:5,bytes:3139}`；`POST /mcp-export` 返回 `{"records":5,"sources":5,"truncated":0}`，事件「MCP 只读数据集已导出」；数据集与之前 CLI 导出一致（5 条、3,139 字节）。
+- 测试 `test_mcp_export_endpoint.py` 3 项（loopback/header、未启用/忙 409、写入含「火锅」的数据集且 `/state` 只报计数）；`test_mcp_export_endpoint` 3 项通过。仍是**明文**数据集、`--owner` 为启动参数不是认证、无自动轮换/加密；接入真实桌面 MCP 宿主仍未做。
