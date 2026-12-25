@@ -9,6 +9,7 @@
 - [独立只读档案 MCP](../docs/mcp-archive.md)：`mcp_archive.py`（stdio JSON-RPC：`search_archive`、`read_source`、`describe_scope`）、`mcp_archive_demo.json`、`test_mcp_archive.py`（37 项）。
 - [软件基础补强](../docs/software-foundations.md)：`archive_index.py`（S3 每设备 SQLite 增量索引，6 项）、`memory_governance.py`（S6 记忆更正/遗忘/保留期/审计，7 项）、`knowledge_relations.py`（S7 人物别名与物品位置，9 项）。均未接手机 UI 或线上默认行为。
 - [软件基础补强（二）](../docs/software-foundations2.md)：`task_unify.py`（S12 手机提醒与电脑待办统一视图，8 项）、`archive_recovery.py`（S9 合成资料快照/校验/恢复演练，6 项）。均未接手机 UI 或线上默认行为。
+- [MCP 真实档案导出](../docs/mcp-archive-bridge.md)：`archive_mcp_bridge.py` 把当前配对设备的真实档案导出为 `secretary-mcp-archive/1` 数据集，交给只读 `mcp_archive.py`（`test_archive_mcp_bridge.py` 2 项）；只含当前 owner、明文快照放私有目录、未接线上或真实 MCP 宿主。
 - 以上均只用虚构数据，不读真实档案、不联网、不调用付费模型，也不改既有语音/手机/后台行为。耳机线控键核验见 [docs/turns.md](../docs/turns.md#耳机键的接入边界)。
 
 ## 0.35 耳麦唤醒与提示
