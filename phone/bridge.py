@@ -1067,6 +1067,16 @@ class Lab:
             "Content-Type": "application/vnd.android.package-archive",
             "Cache-Control": "no-store", "Content-Disposition": 'attachment; filename="Secretary.apk"'})
 
+    def maintenance_summary(self):
+        """Read-only counts for the maintenance page; no record text is returned."""
+        try:
+            from maintenance import summary
+            audit_path = getattr(getattr(self, "desk", None), "audit", None)
+            audit_path = getattr(audit_path, "path", None)
+            return summary(self, index_dir=getattr(self, "archive_index_dir", None), audit=audit_path)
+        except Exception:
+            return {"error": "unavailable"}
+
     async def monitor(self, request):
         if request.host != "127.0.0.1:18445":
             raise web.HTTPForbidden()
@@ -1083,6 +1093,7 @@ class Lab:
                                       "semantic_ready": bool(self.research and self.research.encoder),
                                       "archive_rag": bool(self.research and self.research.archive_rag),
                                       "archive_index": bool(self.research and getattr(self.research, "archive_index_dir", None)),
+                                      "maintenance": self.maintenance_summary(),
                                       "busy": self.busy, "events": list(self.events), "wake_word": ADDRESS,
                                       "audio_ready": bool(self.model), "audio_enabled": self.use_audio,
                                       "phonetic": bool(SYLLABLES),

@@ -84,15 +84,20 @@ def index_summary(index_dir):
     return {"enabled": True, "files": files}
 
 
-def summary(lab, *, index_dir=None, audit=None, now=None):
+def summary(lab, *, index_dir=None, audit=None, now=None, deep=False):
     archive = getattr(lab, "archive", None)
     memory = getattr(lab, "memory", None)
     day_dir = Path(archive.path) / "Daily" if archive else None
-    return {
+    report = {
         "at": (now or dt.datetime.now()).isoformat(timespec="seconds"),
         "archive_daily": _dir_stats(day_dir, ".txt"),
-        "archive_files": _dir_stats(Path(archive.path) if archive else None, None),
         "memory_db": _single_file(memory.db if memory else None),
         "index": index_summary(index_dir),
         "audit": audit_summary(audit),
     }
+    # A full recursive scan of the archive root is opt-in: /state is polled
+    # every few seconds and the root may hold many recordings.
+    report["archive_files"] = (
+        _dir_stats(Path(archive.path) if archive else None, None) if deep else {"skipped": True}
+    )
+    return report
