@@ -1,0 +1,24 @@
+# S10 · 附件/文档按页检索目录（本地实验）
+
+2026-12-25 深夜。对应 23 号清单 S10「微信/附件/PDF/多媒体的目录接入」。本轮只做**本地、离线、确定性**的页面目录与引用，不接微信导出、不读真实文件、不调用模型、不联网。
+
+## 做了什么
+
+- `phone/document_catalog.py`
+  - `Page(owner, doc_id, title, page, at, text, locator)`：一页已抽取的文档文本，归属一个 owner；时间无时区本地时间；`cite()` 输出 `[doc/<id> · <标题> · 第N页 · 日期]`。
+  - `DocumentCatalog(owner, pages, reader=None)`：只保留该 owner 的页；重复页指纹冲突拒绝；`reader(owner, doc_id, page)` 二次回读，指纹不符/缺页/异常即丢弃，不引用旧内容。
+  - `search(question, grant, limit=3)`：中文双字词 + 字母数字编号；至少覆盖 25% 查询词或命中 2 个以上词才算候选（单个偶然双字词不回答页面题）；按覆盖率排序；最多 5 条。
+  - `DocGrant(owner, doc_ids=None, start=None, end=None)`：按 owner、可选文档 id 集合、时间窗 `[start, end)` 过滤；跨 owner 授权直接 `denied`。
+  - `answer(...)`：`answered`（每条带标题、页码、日期、摘录与引用）、`insufficient`（无页/无命中）、`denied`；最多 3 条默认、硬上限 5。
+- `phone/document_ingest.py`
+  - `parse_text(text, owner, doc_id, title, at)`：按换页符 `\f` 或 `--- page N ---` / `=== 第N页 ===` 标记切页；空页跳过。
+  - `load_text_file(path, ...)`、`load_json(path, ...)`：显式指定文件，不扫描目录；JSON 形如 `{"title","at","pages":[{"page","text"}]}`。
+  - **不做 PDF 解析/OCR**：产品 Python 没有 pypdf/fitz 等库；需由上游把 PDF/图片文字抽取成文本或 JSON 后再进入本目录。文件路径不进入 `locator`（仅 `doc/<id>/p<N>`）。
+- **测试**：`test_document_catalog.py` 6 项（页级命中与引用、跨 owner/文档授权过滤、时间窗、reader 篡改/缺页失败关闭、非法参数与重复页、空目录/无命中）；`test_document_ingest.py` 3 项（换页符/标记切页、文本文件入目录检索、JSON 校验与缺文件）。全部通过。
+
+## 边界
+
+- 没有真实 PDF/OCR/微信导出接入；没有附件二进制、图片、音视频时间片段。
+- 没有把文档目录接入 `Research` / `ArchiveBridge` 的默认路径（它是独立模块，后续可在 `ArchiveBridge` 增加文档来源后统一路由）。
+- 词项是双字词规则，非语义/事实蕴含；页码来自调用方抽取结果，抽取质量由上游决定。
+- 仅内存目录；没有持久化索引（可复用 S3 的 `IncrementalIndex` 思路，但页级文档尚未接）。
