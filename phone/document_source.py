@@ -1,0 +1,87 @@
+"""S10 wiring: load explicitly extracted document pages for the current owner.
+
+A private directory (``--document-dir``) may contain documents already extracted
+to the page format this project understands:
+
+* ``*.json``  -- ``{"title","at","doc_id","pages":[{"page","text"}]}`` (document_ingest.load_json)
+* ``*.txt``   -- pages separated by form feed or ``--- page N ---`` (load_text_file)
+
+Only files directly in that directory are read (no subdirectories, no other
+folders).  Every page is assigned the currently paired owner, so the existing
+``DocumentCatalog`` owner/grant/fingerprint rules apply.  Nothing here extracts
+PDFs itself (see ``pdf_ingest.py``), calls a model or uses the network.
+
+``answer_documents`` returns ``(text, citations)`` or ``None`` when there is no
+usable evidence, so callers can fall back to other local sources.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from document_catalog import DocGrant, DocumentCatalog
+from document_ingest import load_json, load_text_file
+
+_SAFE = re.compile(r"[^A-Za-z0-9_-]+")
+
+
+def load_documents(directory, owner, *, reader=None):
+    """Load extracted documents for ``owner`` from ``directory/<owner>/``.
+
+    The per-owner subdirectory is the isolation boundary: a newly paired phone
+    with a different owner cannot read another owner's extracted documents
+    even if the same root directory is configured.  Returns ``(catalog, stats)``.
+    A missing directory is an empty catalog.  Unreadable individual files are
+    skipped and counted in ``stats["errors"]``.
+    """
+    directory = Path(directory) / owner if directory else None
+    stats = {"files": 0, "pages": 0, "errors": 0}
+    pages = []
+    if directory is not None and directory.is_dir():
+        for path in sorted(directory.iterdir()):
+            if not path.is_file() or path.name.startswith("."):
+                continue
+            suffix = path.suffix.lower()
+            if suffix not in (".json", ".txt"):
+                continue
+            try:
+                if suffix == ".json":
+                    found = load_json(path, owner=owner)
+                else:
+                    doc_id = _SAFE.sub("-", path.stem)[:80] or "doc"
+                    found = load_text_file(path, owner=owner, doc_id=doc_id, title=path.stem)
+            except Exception:  # noqa: BLE001 - one bad document must not hide others
+                stats["errors"] += 1
+                continue
+            if found:
+                stats["files"] += 1
+                stats["pages"] += len(found)
+                pages.extend(found)
+    try:
+        catalog = DocumentCatalog(owner, pages, reader=reader)
+    except ValueError:
+        # Conflicting duplicate pages in different files: keep the first file's
+        # pages only and report the conflict rather than guessing.
+        stats["errors"] += 1
+        seen = {}
+        unique = []
+        for p in pages:
+            key = (p.doc_id, p.page)
+            if key not in seen:
+                seen[key] = p
+                unique.append(p)
+        catalog = DocumentCatalog(owner, unique, reader=reader)
+    stats["pages"] = len(catalog._pages) if hasattr(catalog, "_pages") else stats["pages"]
+    return catalog, stats
+
+
+def answer_documents(catalog, question, *, limit=3):
+    """Answer a question from document pages; returns ``(text, citations)`` or None."""
+    if catalog is None:
+        return None
+    res = catalog.answer(question, DocGrant(catalog.owner), limit=limit)
+    if res.status != "answered" or not res.evidence:
+        return None
+    citations = "\n".join(hit.page.cite() for hit in res.evidence)
+    return res.text, citations

@@ -1407,6 +1407,8 @@ def main(meter=None):
                         help="Opt in to a JSONL audit log for restricted tool proposals and confirmations")
     parser.add_argument("--memory-audit", type=Path,
                         help="Opt in to a JSONL audit log for PC-side memory correction/forget (no text)")
+    parser.add_argument("--document-dir", type=Path,
+                        help="Opt in to explicitly extracted document pages (json/txt) for local page-level answers")
     parser.add_argument("--archive-dir", type=Path)
     parser.add_argument("--memory-dir", type=Path)
     parser.add_argument("--background", action="store_true", help="Run phone jobs for the selected profile")
@@ -1428,6 +1430,8 @@ def main(meter=None):
         from action_audit import AuditLog
         lab.desk.audit = AuditLog(args.action_audit)
     lab.memory_audit_path = args.memory_audit
+    if lab.research:
+        lab.research.document_dir = args.document_dir
     lab.archive_index_dir = args.archive_index_dir
     if lab.research:
         lab.research.archive_rag = bool(args.archive_rag or args.archive_index_dir)

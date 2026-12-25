@@ -178,6 +178,7 @@ class Research:
         self.archive_rag = bool(archive_rag)
         self.archive_days = archive_days
         self.archive_index_dir = None
+        self.document_dir = None
         self._archive_index = None
         self._archive_index_owner = None
         self._archive_lock = threading.Lock()
@@ -238,6 +239,21 @@ class Research:
                 encoder=self.encoder,
             )
             return bridge.ask(prompt, now)
+
+    def document_answer(self, prompt):
+        """Answer from explicitly extracted document pages for the paired owner.
+
+        Returns ``(text, citations)`` or None.  Only files directly in
+        ``document_dir`` are read; every page is attributed to the current
+        owner, and the catalog's second-read/grant rules still apply.
+        """
+        if not self.document_dir:
+            return None
+        from document_source import answer_documents, load_documents
+
+        owner = owner_id(self.lab.phone)
+        catalog, _stats = load_documents(self.document_dir, owner)
+        return answer_documents(catalog, prompt)
 
     def _close_index_locked(self):
         index, self._archive_index = self._archive_index, None
@@ -479,8 +495,24 @@ class Research:
                 except Exception:
                     found = None
                 if found is not None:
+                    if found.status != "answered" and self.document_dir:
+                        # No archive evidence: try explicitly extracted document
+                        # pages (page-level citations) before abstaining.
+                        try:
+                            doc = await asyncio.wait_for(asyncio.to_thread(self.document_answer, intent.query), 8)
+                        except Exception:
+                            doc = None
+                        if doc:
+                            return result(doc[0], doc[1]), None
                     reply = result(found.text, "\n".join(e.cite() for e in found.evidence))
                     return reply, None
+                if self.document_dir:
+                    try:
+                        doc = await asyncio.wait_for(asyncio.to_thread(self.document_answer, intent.query), 8)
+                    except Exception:
+                        doc = None
+                    if doc:
+                        return result(doc[0], doc[1]), None
             try:
                 hits, ref = await asyncio.wait_for(asyncio.to_thread(self.retrieve, intent, now), 8)
             except Exception:
