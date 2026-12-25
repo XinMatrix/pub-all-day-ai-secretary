@@ -1450,6 +1450,7 @@ def main(meter=None):
             lab.research=Research(lab,args.hybrid_model, archive_rag=bool(args.archive_rag or args.archive_index_dir),
                                   archive_days=max(1, min(180, args.archive_days)))
             lab.research.archive_index_dir = args.archive_index_dir
+            lab.research.document_dir = args.document_dir
         except Exception:
             lab.note("本地向量模型未就绪，使用关键词检索")
     if args.background and not (args.library_dir and args.personal):
