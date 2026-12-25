@@ -211,10 +211,22 @@ class BridgeTest(unittest.TestCase):
             "今天有什么安排", "今天日记简介", "我今天说了什么", "今天有哪些待办", "昨天有什么安排",
             "昨天我说了什么", "我昨天说了什么", "今天的事", "今天的计划是什么", "查一下今天的安排",
             "帮我看看今天有什么安排", "今天一天有什么安排", "今天的语音日记是什么",
+            "昨天晚餐吃什么", "昨晚吃了什么", "我昨天答应过什么", "今天都干了什么",
         ):
             self.assertTrue(is_day_question(q), q)
-        for q in ("今天天气怎么样", "我的手机号是多少", "备用钥匙在哪里", "你好"):
+        for q in ("今天天气怎么样", "我的手机号是多少", "备用钥匙在哪里", "你好",
+                  "今天吃什么", "今天中午吃什么", "晚上吃什么好", "推荐吃什么"):
             self.assertFalse(is_day_question(q), q)
+
+    def test_meal_suggestion_questions_stay_online(self):
+        from archive_bridge import is_day_question
+
+        # Future/advice meal questions are not archive lookups.
+        for q in ("今天吃什么", "今天中午吃什么", "晚上吃什么好", "推荐吃什么"):
+            self.assertFalse(is_day_question(q), q)
+            res = ArchiveBridge(self.lab, self.owner).ask(q, NOW)
+            if res is not None:
+                self.assertNotIn(res.reason, ("day_meal", "day_said"), q)
 
     def test_day_alias_questions_are_routed(self):
         self.voice("晚上吃火锅，去南街那家。", "晚上吃火锅，去南街那家。")
@@ -231,6 +243,35 @@ class BridgeTest(unittest.TestCase):
             res = bridge.ask(q, NOW)
             self.assertEqual(res.reason, "day_said", q)
             self.assertIn("图书馆", res.text, q)
+
+    def test_day_meal_promise_and_did_routes(self):
+        yesterday = NOW - dt.timedelta(days=1)
+        self.voice("晚上吃火锅，去南街那家。", "晚上吃火锅，去南街那家。", yesterday)
+        self.voice("算了，改吃麻食，去北门的陕西面馆。", "算了，改吃麻食，去北门的陕西面馆。", yesterday + dt.timedelta(seconds=5))
+        self.voice("我答应周末去帮小禾搬家。", "我答应周末去帮小禾搬家。", yesterday + dt.timedelta(seconds=10))
+        bridge = ArchiveBridge(self.lab, self.owner)
+        # Meal question for yesterday: current corrected arrangement only.
+        meal = bridge.ask("昨天晚餐吃什么", NOW)
+        self.assertEqual(meal.status, "answered")
+        self.assertEqual(meal.reason, "day_meal")
+        self.assertIn("麻食", meal.text)
+        self.assertNotIn("火锅", meal.text)
+        # "昨晚吃了什么" implies dinner.
+        meal2 = bridge.ask("昨晚吃了什么", NOW)
+        self.assertEqual(meal2.reason, "day_meal")
+        self.assertIn("麻食", meal2.text)
+        # No lunch record: abstain rather than invent.
+        self.assertEqual(bridge.ask("昨天午餐吃的什么", NOW).reason, "day_meal")
+        self.assertEqual(bridge.ask("昨天午餐吃的什么", NOW).status, "insufficient")
+        # Promises: only the promise entry, not the meal plan.
+        promise = bridge.ask("我昨天答应过什么", NOW)
+        self.assertEqual(promise.status, "answered")
+        self.assertEqual(promise.reason, "day_promise")
+        self.assertIn("搬家", promise.text)
+        self.assertNotIn("麻食", promise.text)
+        # "今天都干了什么" lists today's speech (none today -> insufficient).
+        self.assertEqual(bridge.ask("今天都干了什么", NOW).reason, "day_did")
+        self.assertEqual(bridge.ask("今天都干了什么", NOW).status, "insufficient")
 
     def test_voice_record_original_time(self):
         row = self.voice("晚上吃火锅，去南街那家。", "晚上吃火锅，去南街那家。")

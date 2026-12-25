@@ -33,8 +33,8 @@ _STATE = {"安排": "confirmed", "待定": "tentative", "取消": "cancelled", "
 
 # Query router.  Only these well-known local phrasings are handled directly;
 # everything else keeps the archive_rag rules.  None of these add model calls.
-_DAY_OFFSETS = {"今天": 0, "今日": 0, "昨天": -1, "昨日": -1, "前天": -2}
-_DAY_PREFIX = r"(?:今天|今日|昨天|昨日|前天)"
+_DAY_OFFSETS = {"今天": 0, "今日": 0, "今晚": 0, "今早": 0, "昨天": -1, "昨日": -1, "昨晚": -1, "前天": -2}
+_DAY_PREFIX = r"(?:今天|今日|今晚|今早|昨天|昨日|昨晚|前天)"
 _PLAN = re.compile(
     r"^(?:我|我们)?" + _DAY_PREFIX + r"?\s*(?:一天|整天)?\s*(?:我|我们)?\s*(?:都|还)?(?:有|安排了|安排)?(?:哪些|什么|啥)?\s*"
     r"(?:安排|计划|日程|行程|事要做|要做的事|要做的事情)(?:来着|啊|呀|呢|吗)?$"
@@ -51,6 +51,21 @@ _SAID = re.compile(
 )
 _POLITE = re.compile(r"^(?:请问|麻烦你|帮我|帮忙|你帮我|给我|查一下|查查|看看|看一下|告诉我)+")
 _PLAN_SUFFIX = re.compile(r"(?:是什么|有什么安排|怎么安排)$")
+_MEAL = re.compile(
+    r"^(?:我|我们)?(?P<day>今天|今日|今晚|今早|昨天|昨日|昨晚|前天)?\s*(?:我们|我)?\s*"
+    r"(?P<slot>早上|早饭|早餐|中午|午饭|午餐|晚上|晚饭|晚餐)?\s*(?:我们|我)?\s*"
+    r"(?:说好|定好|要|准备|打算|想|决定|是|到底){0,3}吃(?:了|点|的|的是|了点|的到底是)?"
+    r"(?:什么|啥)(?:来着|啊|呀|呢|好)?$"
+)
+_PROMISE = re.compile(
+    r"^(?:我)?(?:今天|今日|昨天|昨日|前天)?\s*(?:我)?\s*(?:答应|承诺|保证|说好)(?:过|了)?"
+    r"(?:什么|啥|哪些|的事)?(?:来着|啊|呀|呢)?$"
+)
+_DID = re.compile(
+    r"^(?:我)?(?:今天|今日|昨天|昨日|前天)?\s*(?:都)?(?:干|做|忙)了?(?:些)?(?:什么|啥|哪些)(?:来着|啊|呀|呢)?$"
+)
+_MEAL_SLOTS = {"早上": "早餐", "早饭": "早餐", "早餐": "早餐", "中午": "午餐", "午饭": "午餐",
+               "午餐": "午餐", "晚上": "晚餐", "晚饭": "晚餐", "晚餐": "晚餐", "今晚": "晚餐", "今早": "早餐"}
 
 
 def _clean(question):
@@ -64,13 +79,30 @@ def _day_plan_alias(q):
     return bool(re.fullmatch(_DAY_PREFIX + r"(?:的)?(?:事|事情|计划|安排|日程|日记)(?:是什么|有什么安排|怎么安排)?", q))
 
 
+def _meal_is_past(q):
+    """Only past-tense meal questions ("吃了什么"/"昨晚吃什么") are local lookups.
+
+    "今天中午吃什么" without a past marker is a request for a suggestion and
+    must keep going to the normal assistant, not to the archive lookup.
+    """
+    m = _MEAL.match(q)
+    if not m:
+        return False
+    dayword = m.group("day") or ""
+    if dayword in ("昨天", "昨日", "昨晚", "前天"):
+        return True
+    return bool(re.search(r"吃了|吃的|吃过|来着|的什么|了什么", q))
+
+
 def is_day_question(question):
     """True for the small set of day-plan/diary/said/task questions."""
     q = _clean(question)
     if not q:
         return False
-    if any(p.match(q) for p in (_PLAN, _AGENDA, _DIARY, _SAID)):
+    if any(p.match(q) for p in (_PLAN, _AGENDA, _DIARY, _SAID, _PROMISE, _DID)):
         return True
+    if _MEAL.match(q):
+        return _meal_is_past(q)
     return _day_plan_alias(q)
 
 
@@ -326,6 +358,11 @@ class ArchiveBridge:
             offset = _DAY_OFFSETS[m[0]]
         day = now.date() + dt.timedelta(days=offset)
         label = {0: "今天", -1: "昨天", -2: "前天"}.get(offset, "")
+        meal_dayword = _MEAL.match(q).group("day") if _MEAL.match(q) else None
+        if meal_dayword in ("昨晚", "今晚"):
+            label = "昨晚" if meal_dayword == "昨晚" else "今晚"
+        elif meal_dayword == "今早":
+            label = "今早"
         if _DIARY.match(q):
             items = self._verify(self._day_records(day, now, {"diary"}))
             return self._result(items, f"{label}的日记简介：{items[0].excerpt}" if items else "", "diary_overview")
@@ -389,6 +426,58 @@ class ArchiveBridge:
             else:
                 text = ""
             return self._result(items, text, "day_said")
+        if _MEAL.match(q) and _meal_is_past(q):
+            m = _MEAL.match(q)
+            dayword = m.group("day") or ""
+            slot = _MEAL_SLOTS.get(m.group("slot") or "", "")
+            if not slot and dayword in ("昨晚", "今晚"):
+                slot = "晚餐"
+            if not slot and dayword == "今早":
+                slot = "早餐"
+            records = [r for r in self._day_records(day, now, {"voice"}) if r.state != "cancelled"]
+            if slot:
+                records = [r for r in records if slot in (r.tags or "") or slot in (r.text or "")]
+            # Prefer the latest revision of a corrected meal series.
+            heads = {}
+            for r in records:
+                if not r.series:
+                    heads[r.id] = r
+                    continue
+                key = (r.at, r.revision, r.id)
+                if r.series not in heads or key > (heads[r.series].at, heads[r.series].revision, heads[r.series].id):
+                    heads[r.series] = r
+            records = sorted(heads.values(), key=lambda r: (r.at, r.id))
+            items = self._verify(records)
+            if items:
+                parts = [f"{e.when():%H:%M} {e.excerpt.rstrip('。；; ')}" for e in items]
+                prefix = f"{label}{slot}吃过的：" if slot else f"{label}吃过的："
+                text = prefix + "；".join(parts) + "。"
+            else:
+                text = ""
+            return self._result(items, text, "day_meal")
+        if _PROMISE.match(q):
+            records = [r for r in self._day_records(day, now, {"voice"}) if r.state != "cancelled"]
+            # Only records the diary classified as a promise (topic 承诺);
+            # ordinary plans, tentative meals and other speech are not promises.
+            records = [r for r in records if "承诺" in (r.tags or "")]
+            records.sort(key=lambda r: (r.at, r.id))
+            items = self._verify(records)
+            if items:
+                parts = [f"{e.when():%H:%M} {e.excerpt.rstrip('。；; ')}" for e in items]
+                text = f"{label}答应过的：" + "；".join(parts) + "。"
+            else:
+                text = ""
+            return self._result(items, text, "day_promise")
+        if _DID.match(q):
+            records = [r for r in self._day_records(day, now, {"voice"}) if r.state != "cancelled"]
+            records.sort(key=lambda r: (r.at, r.id))
+            items = self._verify(records)
+            if items:
+                parts = [f"{e.when():%H:%M} {e.excerpt.rstrip('。；; ')}" for e in items]
+                text = f"{label}做过的：" + "；".join(parts) + "。"
+            else:
+                text = ""
+            return self._result(items, text, "day_did")
         return None
 
     def ask(self, question, now):
