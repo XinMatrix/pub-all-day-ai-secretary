@@ -2,6 +2,10 @@
 
 先看[研发清单](../docs/roadmap.md)。日常语音保留 Android 麦克风。0.26 中转版在家和外出都默认使用加密 TCP 中转。0.23 增加可选的 Windows 登录后台模式。
 
+## 0.45 媒体播放时避免误唤醒
+
+- 手机播放媒体（`isMusicActive()`）时只抑制本地关键词唤醒位，按键/插话/当前对话/TTS 不受影响；停止后保留 1.5 秒尾窗。`MediaGuard.java`/`MediaGuardTest.java` JVM 通过。版本 0.45。
+
 ## 0.44 屏幕详答、短答播报
 
 - 语音长回答：屏幕保留完整 `answer`，手机 TTS 念后台附带的 `brief`（去 URL/Markdown/引用行、最多两句+「其余内容在窗口里」）。
