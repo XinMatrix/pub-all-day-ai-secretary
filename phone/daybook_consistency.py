@@ -81,6 +81,38 @@ def overview_consistent(rows):
     return not bad, bad
 
 
+def audit_daybook(day, now=None):
+    """Run the checks on one day's DayBook rows and return counts only.
+
+    Never returns titles or raw text.  A missing day file is a clean empty
+    report (not an error).  ``day`` is a ``day_book.DayBook`` instance.
+    """
+    now = now or dt.datetime.now()
+    with day.lock:
+        path = day.path(now.date())
+        if not path.exists():
+            return {"available": False, "rows": 0, "stale": 0, "late_plan": 0, "overview_ok": True}
+        try:
+            rows, start = day.directory(path)
+        except (OSError, ValueError):
+            return {"available": False, "rows": 0, "stale": 0, "late_plan": 0, "overview_ok": True}
+        raw = {}
+        for row in rows:
+            try:
+                raw[row.uid] = day.original(path, start, row)
+            except Exception:
+                continue
+    report = check(rows, raw, now)
+    return {
+        "available": True,
+        "rows": len(rows),
+        "stale": len(report["stale"]),
+        "late_plan": len(report["late_plan"]),
+        "overview_ok": bool(report["overview_ok"]),
+        "ok": bool(report["ok"]),
+    }
+
+
 def check(rows, raw_by_uid=None, now=None):
     stale = stale_annotations(rows, raw_by_uid)
     late = late_plan_overwrite(rows)

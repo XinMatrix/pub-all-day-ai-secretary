@@ -1241,6 +1241,16 @@ class Lab:
             self.desk.pending.clear()
             self.note("已解除手机关联")
             return web.Response(text="OK")
+        if request.path == "/consistency":
+            if not self.day:
+                return web.json_response({"available": False, "rows": 0, "stale": 0, "late_plan": 0,
+                                          "overview_ok": True}, headers=headers)
+            try:
+                from daybook_consistency import audit_daybook
+                report = await asyncio.to_thread(audit_daybook, self.day, datetime.datetime.now())
+            except Exception:
+                raise web.HTTPInternalServerError()
+            return web.json_response(report, headers=headers)
         if (request.path == "/rebuild-index" and request.method == "POST"
                 and request.headers.get("X-Rebuild") == "yes"):
             if (not self.research or not getattr(self.research, "archive_index_dir", None)

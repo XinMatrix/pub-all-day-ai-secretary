@@ -148,4 +148,11 @@ el('rebuild').onclick=async()=>{
  finally{el('rebuild').disabled=false;}
 };
 poll();setInterval(poll,1000);
+async function consistency(){
+ try{const c=await (await fetch('/consistency',{cache:'no-store'})).json();
+  if(c&&c.available){const base=el('policy').textContent.split(' · 今日目录')[0];
+   el('policy').textContent=base+' · 今日目录 '+(c.ok?'一致':('待核对 '+((c.stale||0)+(c.late_plan||0))+' 项'));}
+ }catch{}
+}
+consistency();setInterval(consistency,5000);
 </script></html>
