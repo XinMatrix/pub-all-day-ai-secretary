@@ -44,3 +44,11 @@
 - 仅读显式 PDF、不扫描目录、不联网、不 OCR；无文本页（扫描件）返回 `written=False` 且不写文件；坏 owner（含路径分隔/..）拒绝。`pypdf` 从私有 `F:\Android\Secretary80-Lab\pdfdeps` 自动加入 `sys.path`（未 vendored）。
 - 测试 `test_pdf_to_documents.py` 4 项：两页 PDF → owner JSON → `DocumentCatalog` 第 2 页命中、另一 owner 看不到；空白 PDF 不写；坏 owner/缺文件；端到端 `Research.answer("查记忆 invoice total")` 由 PDF 页回答且不调 `lookup`。全部通过；CLI 实测把 2 页合成发票转为 247 字节 JSON。
 - 仍未做：自动监视 PDF 目录/定时转换；真实 PDF/扫描件 OCR；手机端上传 PDF 入口；文档页进持久索引或 MCP。
+
+## 追加：2026-12-26 凌晨 · 扫描件/图片 OCR（S10 第五步，Windows 内置 OCR）
+
+- 新增 `phone/win_ocr.ps1` + `win_ocr.py`：调用 **Windows 自带** `Windows.Media.Ocr`（中文需系统装了 zh-Hans-CN OCR 语言包）与 `Windows.Data.Pdf` 渲染页面；不下载/安装第三方包、不联网。`ocr_pdf(pdf)` 每页渲染 1600px 宽→OCR→`[{"page","text"}]`；`ocr_image(image)` 单图一页；自动去掉中文 OCR 字间空格/标点旁空格、丢空行。
+- `pdf_to_documents.convert(..., ocr=True)`：先走 pypdf 文本抽取，**只有文本抽不出的页**才用 OCR 补；新增 `convert_image(image, owner, documents_dir, ...)`；CLI 增加 `--ocr`、`--image <图片>`（与 `--pdf` 二选一，`--language` 可选）。仍是显式单文件、写入 `Documents/<owner>/<id>.json`，之后 `Research` 本地问答按页引用。
+- **测试** `test_win_ocr.py` 2 项（Pillow 画中文图→OCR 读「三百元/财务部」且字间空格已归一；一张图片型 PDF 无文本→`ocr=False` 不写、`ocr=True` 写入且含「三百元」）；本机 Windows OCR 已有 zh-Hans-CN，2 项通过，耗时约 3 秒。
+- **实测**：`pdf_to_documents.py --image ... --owner ...` 写中文便签；`--ocr` 把图片型 PDF 的 1 页写成 `{"text":"备用钥匙放在玄关抽屉里。"}`（175 字节 JSON）。
+- 仍是 Windows 专属、依赖系统语言包；无 OCR 时 `ocr=True` 只记录 `ocr_error` 且不写空页；不是第三方 OCR，不处理手写/复杂版式；未接手机端上传。
