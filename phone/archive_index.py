@@ -56,6 +56,7 @@ class ArchiveIndex:
         self.path = Path(path)
         self.days = days
         self.encoder = encoder
+        self.max_evidence = 3
         self.scope = Scope(owner, KINDS)
         self.bridge = ArchiveBridge(lab, owner, days=days, encoder=encoder)
         self.index = IncrementalIndex(self.path, owner, self._read, encoder)
@@ -110,6 +111,58 @@ class ArchiveIndex:
         self.bridge._now = now
         return self.index.search(self.scope, question, mode=mode, limit=limit, start=start, end=end, due=due, status=status)
 
+    def ask(self, question, now):
+        """Answer like ``ArchiveBridge.ask`` but keep the persistent index in sync.
+
+        Day-plan/diary/tasks phrasings use the bridge's deterministic router
+        (real records, same owner and second-read checks); everything else is
+        answered from the incremental file index after syncing the latest
+        authorised source records.
+        """
+        self.bridge._now = now
+        self.bridge._records = self.bridge._load(now)
+        routed = self.bridge._route(question, now)
+        if routed is not None:
+            return routed
+        self.sync(now)
+        from archive_rag import EvidenceItem, Result
+
+        hits = self.index.search(self.scope, question, mode="hybrid", limit=self.max_evidence)
+        if not hits:
+            return Result("insufficient", "在获准的本地资料里没有查到可核对的记录，不能据此推测。", reason="no_evidence")
+        items = tuple(
+            EvidenceItem(
+                ref=e.record.key,
+                kind=e.record.kind,
+                at=e.record.at,
+                said_at=e.record.at if e.record.kind == "voice" else None,
+                due=e.record.due,
+                state=e.record.state,
+                excerpt=" ".join(e.record.text.split())[:120],
+                role="support",
+                revision=e.record.revision,
+            )
+            for e in hits[: self.max_evidence]
+        )
+        text = "；".join(e.excerpt.rstrip("。；; ") for e in items) + "。\n" + "\n".join(e.cite() for e in items)
+        return Result("answered", text, citations=items, evidence=items, reason="indexed")
+
+    def purge(self):
+        """Remove this owner's index files (used when a device is unpaired).
+
+        The authoritative archive is untouched; a later pairing rebuilds from
+        source.  Missing files are fine (idempotent).
+        """
+        try:
+            self.index.close()
+        except Exception:
+            pass
+        for path in (self.path, Path(str(self.path) + "-wal"), Path(str(self.path) + "-shm"), Path(str(self.path) + "-journal")):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
     def __enter__(self):
         return self
 
@@ -118,7 +171,21 @@ class ArchiveIndex:
         return False
 
 
+def owner_index_path(private_dir, owner):
+    return Path(private_dir) / f"archive-{owner[:16]}.sqlite3"
+
+
 def archive_index(lab, owner, private_dir, *, days=7, encoder=None):
     """Convenience constructor with a per-owner file under ``private_dir``."""
-    path = Path(private_dir) / f"archive-{owner[:16]}.sqlite3"
-    return ArchiveIndex(lab, owner, path, days=days, encoder=encoder)
+    return ArchiveIndex(lab, owner, owner_index_path(private_dir, owner), days=days, encoder=encoder)
+
+
+def purge_owner_index(private_dir, owner):
+    """Delete one owner's persisted index files after unpairing (idempotent)."""
+    path = owner_index_path(private_dir, owner)
+    removed = []
+    for candidate in (path, Path(str(path) + "-wal"), Path(str(path) + "-shm"), Path(str(path) + "-journal")):
+        if candidate.exists():
+            candidate.unlink()
+            removed.append(str(candidate))
+    return removed

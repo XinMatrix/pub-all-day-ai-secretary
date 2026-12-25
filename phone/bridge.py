@@ -205,6 +205,7 @@ class Lab:
         self.model = None
         self.use_audio = True
         self.archive = archive
+        self.archive_index_dir = None
         self.day = DayBook(archive.path, self.phone.file) if self.phone and archive else None
         self.research = Research(self) if self.phone else None
         self.connection = None
@@ -1113,6 +1114,15 @@ class Lab:
                 and request.headers.get("X-Forget") == "yes"):
             if self.index_jobs or self.headset_link or self.busy or self.text_busy or self.sync_busy or self.recovering or self.updating or (self.agent and self.agent.busy):
                 raise web.HTTPConflict()
+            # Capture the old owner before forgetting the key, then drop any
+            # per-owner archive index files so a revoked device cannot read them.
+            try:
+                old_owner = owner_id(self.phone)
+                if getattr(self, "archive_index_dir", None):
+                    from archive_index import purge_owner_index
+                    purge_owner_index(self.archive_index_dir, old_owner)
+            except Exception:
+                self.note("旧设备索引清理未完成，请检查")
             self.phone.forget()
             self.desk.pending.clear()
             self.note("已解除手机关联")
@@ -1254,6 +1264,8 @@ def main(meter=None):
                         help="Opt in to evidence-first local RAG over this phone's archive")
     parser.add_argument("--archive-days", type=int, default=7,
                         help="Lookback days for --archive-rag (1..180, default 7)")
+    parser.add_argument("--archive-index-dir", type=Path,
+                        help="Opt in to a persistent per-owner SQLite index under this private directory")
     parser.add_argument("--archive-dir", type=Path)
     parser.add_argument("--memory-dir", type=Path)
     parser.add_argument("--background", action="store_true", help="Run phone jobs for the selected profile")
@@ -1271,13 +1283,16 @@ def main(meter=None):
     from memory_store import MemoryStore
     memory = MemoryStore(args.memory_dir) if args.memory_dir else None
     lab = Lab(args.work, key, archive, meter, memory, personal=args.personal)
+    lab.archive_index_dir = args.archive_index_dir
     if lab.research:
-        lab.research.archive_rag = bool(args.archive_rag)
+        lab.research.archive_rag = bool(args.archive_rag or args.archive_index_dir)
         lab.research.archive_days = max(1, min(180, args.archive_days))
+        lab.research.archive_index_dir = args.archive_index_dir
     if args.hybrid_model and lab.research:
         try:
-            lab.research=Research(lab,args.hybrid_model, archive_rag=args.archive_rag,
+            lab.research=Research(lab,args.hybrid_model, archive_rag=bool(args.archive_rag or args.archive_index_dir),
                                   archive_days=max(1, min(180, args.archive_days)))
+            lab.research.archive_index_dir = args.archive_index_dir
         except Exception:
             lab.note("本地向量模型未就绪，使用关键词检索")
     if args.background and not (args.library_dir and args.personal):

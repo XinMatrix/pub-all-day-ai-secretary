@@ -177,22 +177,56 @@ class Research:
         # the real DayBook/MemoryStore/Planner.  Default behaviour stays 0.32.
         self.archive_rag = bool(archive_rag)
         self.archive_days = archive_days
+        self.archive_index_dir = None
+        self._archive_index = None
+        self._archive_index_owner = None
+        self._archive_lock = threading.Lock()
 
     def archive_answer(self, prompt, now):
         """Answer a local question from the paired owner's archive, or None.
 
         The caller has already validated the question is a local intent and
-        contains no secret pattern.  Nothing here leaves the PC.
+        contains no secret pattern.  Nothing here leaves the PC.  When
+        ``archive_index_dir`` is set, a persistent per-owner SQLite index is
+        kept open and incrementally synced; otherwise the per-question
+        in-memory bridge is used (default).
         """
-        from archive_bridge import ArchiveBridge
+        owner = owner_id(self.lab.phone)
+        with self._archive_lock:
+            if self.archive_index_dir:
+                from archive_index import ArchiveIndex, owner_index_path
 
-        bridge = ArchiveBridge(
-            self.lab,
-            owner_id(self.lab.phone),
-            days=self.archive_days,
-            encoder=self.encoder,
-        )
-        return bridge.ask(prompt, now)
+                path = owner_index_path(self.archive_index_dir, owner)
+                if self._archive_index is None or self._archive_index_owner != owner:
+                    self.close_archive_index()
+                    try:
+                        self._archive_index = ArchiveIndex(
+                            self.lab, owner, path, days=self.archive_days, encoder=self.encoder
+                        )
+                    except Exception:
+                        # A corrupt/foreign index must not break local answers: fall
+                        # back to the in-memory bridge for this question.
+                        self._archive_index = None
+                    self._archive_index_owner = owner
+                if self._archive_index is not None:
+                    return self._archive_index.ask(prompt, now)
+            from archive_bridge import ArchiveBridge
+
+            bridge = ArchiveBridge(
+                self.lab,
+                owner,
+                days=self.archive_days,
+                encoder=self.encoder,
+            )
+            return bridge.ask(prompt, now)
+
+    def close_archive_index(self):
+        index, self._archive_index = getattr(self, "_archive_index", None), None
+        if index is not None:
+            try:
+                index.close()
+            except Exception:
+                pass
 
     def catalog(self, scope, now, days):
         """Read bounded directory entries, never scan historic raw transcripts for a question."""
