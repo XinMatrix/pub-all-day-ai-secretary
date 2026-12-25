@@ -239,6 +239,7 @@ public class Main extends LocalPage {
         }
         menu.section("常用");
         menu.row("note","搜索与记忆","联网搜索、查记录、读公开链接",this::ask);
+        menu.row("note","记忆管理","更正、删除或存到电脑",()->open(MemoriesPage.class));
         if(!live)menu.row("wave","耳麦中继",headsetSelected?"已选耳麦板 · 切换声源":"切换到蓝牙耳麦板",
             ()->startActivityForResult(new Intent(this,Headset.class),81));
         menu.row("calendar","今天与提醒","",()->open(Today.class));
