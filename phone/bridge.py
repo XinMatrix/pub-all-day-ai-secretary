@@ -199,6 +199,7 @@ class Lab:
         self.sync_busy = False
         self.recovering = False
         self.sync_counts = collections.Counter()
+        self.memory_audit_path = None
         self.root = root
         self.voice_usage = VoiceUsage(root)
         self.meter = meter
@@ -404,6 +405,79 @@ class Lab:
         finally:
             self.sync_busy = False
 
+    async def memory_admin_session(self, reader, writer, mode):
+        """Signed phone-side management of the PC's copies of memory (S6).
+
+        list returns the current owner's items; correct creates a new revision
+        and forget tombstones the item.  Owner is always the currently paired
+        phone; an id belonging to another owner is refused by memory_governance.
+        """
+        from memory_governance import MemoryGovernanceError, audit, correct, forget
+        from contextlib import closing
+
+        owner = owner_id(self.phone) if self.phone else None
+        if not owner:
+            writer.write(b"NO_OWNER\n")
+            return
+        if self.sync_busy:
+            writer.write(b"BUSY\n")
+            return
+        self.sync_busy = True
+        try:
+            writer.write(b"READY " + mode + b"\n")
+            await writer.drain()
+            line = await asyncio.wait_for(reader.readline(), 8)
+            if not line.endswith(b"\n") or len(line) > 8192:
+                raise ValueError()
+            data = json.loads(line.decode("utf8"), object_pairs_hook=skills80.unique)
+            if type(data) is not dict:
+                raise ValueError()
+            if mode == b"memory-list/1":
+                limit = data.get("limit", 50)
+                if set(data) - {"limit"} or type(limit) is not int or not 1 <= limit <= 200:
+                    raise ValueError()
+                items = await asyncio.to_thread(self.memory.scoped, owner, limit)
+                out = [dict(id=i["id"], text=i["text"], source=i["source"], revision=i["revision"],
+                            confirmed=i["confirmed"]) for i in items]
+                writer.write((json.dumps({"ok": True, "items": out}, ensure_ascii=False) + "\n").encode())
+                return
+            item_id = data.get("id")
+            if type(item_id) is not str or not re.fullmatch(r"[a-f0-9]{32}", item_id):
+                raise ValueError()
+            audit_path = getattr(self, "memory_audit_path", None)
+            if mode == b"memory-correct/1":
+                if set(data) != {"id", "text"} or type(data["text"]) is not str:
+                    raise ValueError()
+                text = data["text"].strip()
+                if not text or len(text.encode("utf-16-le")) > 1000:
+                    raise ValueError()
+                new_item = await asyncio.to_thread(correct, self.memory, item_id, text, owner=owner)
+                if audit_path:
+                    await asyncio.to_thread(audit, self.memory, audit_path, "correct", item_id, owner=owner)
+                self.note("记忆管理 · 已更正")
+                writer.write((json.dumps({"ok": True, "item": new_item}, ensure_ascii=False) + "\n").encode())
+                return
+            if mode == b"memory-forget/1":
+                if set(data) != {"id"}:
+                    raise ValueError()
+                await asyncio.to_thread(forget, self.memory, item_id, owner=owner)
+                if audit_path:
+                    await asyncio.to_thread(audit, self.memory, audit_path, "forget", item_id, owner=owner)
+                self.note("记忆管理 · 已遗忘")
+                writer.write((json.dumps({"ok": True}, ensure_ascii=False) + "\n").encode())
+                return
+            raise ValueError()
+        except MemoryGovernanceError:
+            writer.write(b"NOT_FOUND\n")
+        except (ValueError, RecursionError, asyncio.TimeoutError):
+            writer.write(b"INVALID\n")
+        except PermissionError:
+            writer.write(b"DENIED\n")
+        except Exception:
+            writer.write(b"STORAGE\n")
+        finally:
+            self.sync_busy = False
+
     async def recover_audio(self, reader, writer):
         if not self.archive or not self.opus or self.recovering:
             writer.write(b"DISABLED\n")
@@ -504,6 +578,13 @@ class Lab:
                     info["update"] = self.release
                 writer.write((json.dumps(info) + "\n").encode())
                 await writer.drain()
+                return
+            if mode in (b"memory-list/1", b"memory-correct/1", b"memory-forget/1"):
+                if not self.memory:
+                    writer.write(b"DISABLED\n")
+                    await writer.drain()
+                    return
+                await self.memory_admin_session(reader, writer, mode)
                 return
             if mode in (b"memory/1", b"check/1", b"text/1", b"confirm/1", b"ask/1"):
                 if mode==b"ask/1" and not self.phone:
@@ -1301,6 +1382,8 @@ def main(meter=None):
                         help="Opt in to a persistent per-owner SQLite index under this private directory")
     parser.add_argument("--action-audit", type=Path,
                         help="Opt in to a JSONL audit log for restricted tool proposals and confirmations")
+    parser.add_argument("--memory-audit", type=Path,
+                        help="Opt in to a JSONL audit log for PC-side memory correction/forget (no text)")
     parser.add_argument("--archive-dir", type=Path)
     parser.add_argument("--memory-dir", type=Path)
     parser.add_argument("--background", action="store_true", help="Run phone jobs for the selected profile")
@@ -1321,6 +1404,7 @@ def main(meter=None):
     if args.action_audit:
         from action_audit import AuditLog
         lab.desk.audit = AuditLog(args.action_audit)
+    lab.memory_audit_path = args.memory_audit
     lab.archive_index_dir = args.archive_index_dir
     if lab.research:
         lab.research.archive_rag = bool(args.archive_rag or args.archive_index_dir)
