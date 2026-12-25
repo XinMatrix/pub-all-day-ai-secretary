@@ -225,6 +225,19 @@ class Runtime(unittest.IsolatedAsyncioTestCase):
         store.change(item, "close", NOW)
         self.assertFalse((await self.ask("今天有什么待办"))[0]["sources"])
 
+    def test_pages_strip_search_citation_fragments(self):
+        # Search API returns "url...#1"; deep mode must fetch the real URL.
+        data = dict(results=[
+            dict(title="甲", url="https://example.org/a#1", summary="第一页正文内容足够长。", date="2026-12-25"),
+            dict(title="乙", url="https://example.org/a#2", summary="同一文章的另一个片段。", date="2026-12-25"),
+            dict(title="丙", url="https://example.org/b", summary="另一篇正文内容足够长。", date="2026-12-25"),
+        ])
+        got = web.pages(data)
+        self.assertEqual([p.url for p in got], ["https://example.org/a", "https://example.org/b"])
+        self.assertTrue(all("#" not in p.url for p in got))
+        # The cleaned URL is accepted by the direct-fetch URL rules.
+        self.assertTrue(web.safe_url(got[0].url, True))
+
     async def test_deep_read_and_no_history(self):
         requests = []
 

@@ -169,6 +169,10 @@ def pages(data):
         if not isinstance(obj, dict):
             continue
         url = tidy(obj.get("url"), 1001)
+        # Search results carry a citation-index fragment ("...#1", "...#2").
+        # It is not part of the article; keeping it breaks safe direct fetches
+        # (deep mode) and defeats URL dedupe across results.
+        url = re.sub(r"#\d+$", "", url)
         body = tidy(obj.get("summary") or obj.get("snippet") or obj.get("content"), 1000)
         title = tidy(obj.get("title"), 90)
         date = tidy(obj.get("date"), 10)

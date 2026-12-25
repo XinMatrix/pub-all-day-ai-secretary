@@ -51,22 +51,29 @@ def classify(text):
     return "answered"
 
 
-async def run(key, queries):
+async def run(key, queries, *, deep=False, link=None):
     import aiohttp
     import web_answer as web
 
     rows = []
+    targets = []
+    for query in queries:
+        targets.append(("web", web.Plan("web", query, deep=deep), query))
+    if link:
+        targets.append(("link", web.Plan("link", link), link))
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=80, connect=8)) as client:
-        for query in queries:
+        for mode, intent, query in targets:
             started = time.time()
             totals = collections.Counter()
             try:
                 reply = await asyncio.wait_for(
-                    web.lookup(client, key, web.Plan("web", query), lambda *a: None, counts, totals), 70
+                    web.lookup(client, key, intent, lambda *a: None, counts, totals), 70
                 )
                 text = reply.get("text", "")
                 rows.append({
                     "query": query,
+                    "mode": mode,
+                    "deep": deep if mode == "web" else False,
                     "kind": classify(text),
                     "ms": int((time.time() - started) * 1000),
                     "text_len": len(text),
@@ -75,7 +82,7 @@ async def run(key, queries):
                     "web_fetch": totals.get("web_fetch", 0),
                 })
             except Exception as exc:  # noqa: BLE001
-                rows.append({"query": query, "kind": "exception:" + type(exc).__name__,
+                rows.append({"query": query, "mode": mode, "kind": "exception:" + type(exc).__name__,
                              "ms": int((time.time() - started) * 1000)})
     return rows
 
@@ -84,12 +91,14 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--key-file", type=Path, required=True)
     parser.add_argument("--queries", nargs="*", default=list(QUERIES))
+    parser.add_argument("--deep", action="store_true", help="deep search mode (expands up to two pages)")
+    parser.add_argument("--link", help="also read one public https link (link mode)")
     args = parser.parse_args(argv)
     key = args.key_file.read_text(encoding="utf-8-sig").strip()
     if not key:
         print("empty key file")
         return 2
-    rows = asyncio.run(run(key, args.queries))
+    rows = asyncio.run(run(key, args.queries, deep=args.deep, link=args.link))
     for row in rows:
         print(json.dumps(row, ensure_ascii=False))
     kinds = collections.Counter(r["kind"] for r in rows)
