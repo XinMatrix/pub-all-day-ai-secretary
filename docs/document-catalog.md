@@ -82,3 +82,10 @@
 - `load_xlsx(path, owner, doc_id, title, at)` → `Page`（正文前缀 `[表名]\n`）；`convert_xlsx(...)` 写 `Documents/<owner>/<doc_id>.json`（同 `document_source` 格式，`查文档 …` 可按页引用）；CLI `--xlsx --owner --dir [--doc-id --title]`。坏 zip/非 xlsx/空表拒绝或不写；坏 owner 拒绝。
 - **测试** `test_xlsx_ingest.py` 6 项：多工作表行列、写入+owner 隔离+页级命中、坏输入/空表、长表分页、sharedStrings+公式、端到端「查文档 设计费」由 Excel 页回答且不调 `lookup`。全部通过。**CLI 实测**：openpyxl 生成的 2 工作表预算表 → 2 页 JSON（预算表 3 行 + 备注）。
 - 仍未做：旧 `.xls`、图表/图片、公式求值（只显示缓存值）、日期格式转为可读日期、`.pptx`、页眉页脚。
+
+## 追加：2026-12-26 凌晨 · PowerPoint `.pptx` 文本抽取（S10 第十步）
+
+- 新增 `phone/pptx_ingest.py`：**只用标准库**（zipfile + xml.etree，不需要 python-pptx），只读显式 `.pptx`。**每张幻灯片一页**，按 `ppt/presentation.xml` 的 `sldIdLst` 关系顺序（不是文件名顺序）取页；收集所有形状/表格/组合内的 `a:t` 段落（一段一行），有演讲者备注时在页末追加「备注：」段（去掉纯数字页码占位）。不读图表/图片，不 OCR。
+- `load_pptx`/`convert_pptx` 写 `Documents/<owner>/<doc_id>.json`（同 `document_source` 格式，`查文档 …` 可按页引用）；CLI `--pptx --owner --dir [--doc-id --title]`。坏 zip/非 pptx/空演示拒绝或不写；坏 owner 拒绝。
+- **测试** `test_pptx_ingest.py` 4 项：按演示顺序抽取并含备注、写入+owner 隔离+第1页命中、坏输入/空演示、端到端「查文档 预算」由幻灯片页回答且不调 `lookup`。全部通过。**CLI 实测** python-pptx 生成的 2 页评审稿 → 2 页 JSON（含标题/两条要点）。
+- 仍未做：旧 `.ppt`、图表数据、图片/SmartArt 文字、备注以外的批注、`.doc`/`.xls`；生成的 JSON 仍为私有目录明文。
