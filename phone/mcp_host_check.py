@@ -27,7 +27,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 
-async def run(dataset, owner, query):
+async def run(dataset, owner, query, audit=None):
     try:
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
@@ -37,11 +37,10 @@ async def run(dataset, owner, query):
 
     env = dict(os.environ)
     env["PYTHONPATH"] = str(HERE) + os.pathsep + env.get("PYTHONPATH", "")
-    params = StdioServerParameters(
-        command=sys.executable,
-        args=["-B", "-X", "utf8", str(HERE / "mcp_archive.py"), "--dataset", str(dataset), "--owner", owner],
-        env=env,
-    )
+    args = ["-B", "-X", "utf8", str(HERE / "mcp_archive.py"), "--dataset", str(dataset), "--owner", owner]
+    if audit:
+        args += ["--audit", str(audit)]
+    params = StdioServerParameters(command=sys.executable, args=args, env=env)
     report = {"initialize": False, "tools": [], "search_count": None, "read_ok": False, "foreign_refused": False}
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as session:
@@ -78,8 +77,9 @@ def main():
     parser.add_argument("--dataset", type=Path, required=True)
     parser.add_argument("--owner", required=True)
     parser.add_argument("--query", default="火锅")
+    parser.add_argument("--audit", type=Path, help="可选：服务端工具调用审计 JSONL 路径")
     args = parser.parse_args()
-    raise SystemExit(asyncio.run(run(args.dataset, args.owner, args.query)))
+    raise SystemExit(asyncio.run(run(args.dataset, args.owner, args.query, args.audit)))
 
 
 if __name__ == "__main__":
