@@ -233,6 +233,27 @@ public class Main extends LocalPage {
         Tasks.ask(getApplicationContext(),"查记忆 "+question);
     }
 
+    /** S10: ask explicitly against the extracted document pages on the PC. */
+    private void askDocuments() {
+        if(!ready() || !Assistant.unlocked(this)) return;
+        if(Assistant.sending || Assistant.draft!=null){toast("请先处理当前任务");return;}
+        EditText input=new EditText(this);
+        input.setHint("例如：发票金额是多少");
+        input.setMaxLines(4);
+        input.setSaveEnabled(false);
+        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(300)});
+        privateDialog=new AlertDialog.Builder(this).setTitle("查文档")
+            .setMessage("只查电脑上已抽取的文档页（PDF/文本/聊天导出），不联网。")
+            .setView(input).setNegativeButton("取消",null)
+            .setPositiveButton("查文档",(d,w)->{
+                String value=input.getText().toString().trim();
+                if(value.isEmpty()){toast("请先输入要查的内容");return;}
+                Tasks.ask(getApplicationContext(),"查文档 "+value);
+            }).create();
+        privateDialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        privateDialog.show();
+    }
+
     private boolean options() {
         boolean live=Mic.active;
         String network=route.isEmpty()?"":route+" · ";
@@ -247,6 +268,7 @@ public class Main extends LocalPage {
         menu.row("note","搜索与记忆","联网搜索、查记录、读公开链接",this::ask);
         menu.row("note","记忆管理","更正、删除或存到电脑",()->open(MemoriesPage.class));
         menu.row("note","电脑记忆","更正或遗忘电脑上的副本",()->open(PcMemoriesPage.class));
+        if(!live) menu.row("note","查文档","在电脑已抽取的文档页里查",this::askDocuments);
         if(!live) {
             menu.section("本机日问法");
             menu.row("note","今天有什么安排","本机证据问答 · 不联网",()->askLocal("今天有什么安排"));
