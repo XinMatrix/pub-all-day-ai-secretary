@@ -5,47 +5,6 @@ import secrets
 import struct
 import time
 
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-
-
-class Channel:
-    """The phone forwards opaque frames. No key, nonce prefix or USB command on the wire."""
-    def __init__(self, key, nonce):
-        self.box = AESGCM(key)
-        self.prefix = nonce
-        self.last = -1
-
-    def send(self, kind, seq, body=bytes(60)):
-        if ((self.last < 0 and (kind, seq) != (4, 0)) or
-                (self.last >= 0 and kind not in (2, 6, 7)) or
-                not self.last < seq < 60000 or len(body) != 60):
-            raise ValueError("invalid downlink")
-        self.last = seq
-        header = struct.pack("<BBHI", 3, kind, seq, time.monotonic_ns() // 1000000 & 0xffffffff)
-        return header + self.box.encrypt(self.prefix + header[:4], body, header)
-
-    def capture(self):
-        return self.send(4, 0) + b''.join(self.send(6, i) for i in range(1, 14)) + self.send(7, 14)
-
-    def playback(self, frames):
-        if not 1 <= len(frames) <= 302:
-            raise ValueError("invalid duration")
-        return (self.send(4, 0) + self.send(6, 1) +
-                b''.join(self.send(2, i+2, body) for i, body in enumerate(frames)) +
-                self.send(7, len(frames)+6))
-
-    def decode(self, data):
-        if len(data) != 310 * 84:
-            raise ValueError("capture length")
-        frames = []
-        for seq in range(310):
-            p = data[seq*84:(seq+1)*84]
-            if p[:4] != struct.pack("<BBH", 3, 1, seq):
-                raise ValueError("uplink order")
-            frames.append(self.box.decrypt(self.prefix + p[:4], p[8:], p[:8]))
-        return frames
-
-
 class Board:
     def __init__(self, port):
         self.port = port
@@ -107,13 +66,21 @@ class Board:
         if self.status() != (name, "2", "1"):
             raise ValueError("not connected")
 
-    def authorize(self, name):
+    def audio_device(self, name):
         self.connected(name)
         self.idle()
         self.command("probe", r"ACK 0x1a; .*")
         key = secrets.token_bytes(32)
         nonce = self.command("voice live " + key.hex(), r"VOICE nonce=([a-f0-9]{16})")
-        return Channel(key, bytes.fromhex(nonce[1]))
+        return key + bytes.fromhex(nonce[1])
+
+    def renew(self):
+        stats = self.result(None)
+        if not 1200 <= stats.get('sent', 0) <= 1500:
+            raise ValueError("unexpected live duration")
+        time.sleep(.08)
+        self.idle()
+        self.command("ble on")
 
     def result(self, count):
         stats = {}
@@ -121,9 +88,9 @@ class Board:
             if line.startswith("VOICE sent="):
                 stats = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", line)}
             if line.startswith("END voice "):
-                if (line != "END voice ESP_OK shutdown=ESP_OK" or stats.get('rx') != count or
+                if (line != "END voice ESP_OK shutdown=ESP_OK" or (count is not None and stats.get('rx') != count) or
                         any(stats.get(k) != 0 for k in 'overflow bad reject gap tx_fail full'.split()) or
-                        (not count and stats.get("sent", 0) < 310) or
+                        (count == 0 and stats.get("sent", 0) < 310) or
                         (count and (stats.get("starts") != 1 or stats.get("decoded", 0) < count))):
                     raise ValueError("board counters")
                 return stats

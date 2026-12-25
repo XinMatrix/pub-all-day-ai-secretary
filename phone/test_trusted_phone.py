@@ -87,7 +87,7 @@ class AutoConnect(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.request(self.first, b"headset/1"), b"FAIL\n")
             self.assertFalse(self.lab.phone.file.exists())
             await self.request(self.first)
-            for mode in (b"headset/1", b"headset-check/1"):
+            for mode in (b"headset/1", b"headset-check/1", b"headset-link/1"):
                 self.assertEqual(await self.request(self.other, mode), b"FAIL\n")
                 self.assertEqual(await self.request(self.first, mode), b"OFF\n")
 

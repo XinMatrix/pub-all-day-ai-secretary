@@ -12,8 +12,8 @@ import java.util.UUID;
 import java.util.concurrent.*;
 import java.util.function.Consumer;
 
-/** One foreground turn. Only the worker touches the GATT operation queue. */
-final class BoardGatt extends BluetoothGattCallback implements BoardWire.Link, AutoCloseable {
+/** One explicitly started device connection. Only the worker touches the GATT operation queue. */
+final class BoardGatt extends BluetoothGattCallback implements AutoCloseable {
     static final UUID SERVICE=UUID.fromString("80800000-1f3b-489a-99a4-80c612ad73b1");
     static final UUID VOICE=UUID.fromString("80800004-1f3b-489a-99a4-80c612ad73b1");
     static final UUID CCC=UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
@@ -110,7 +110,7 @@ final class BoardGatt extends BluetoothGattCallback implements BoardWire.Link, A
         status("正在连接耳麦板…");
         gatt=found.connectGatt(context,false,this,BluetoothDevice.TRANSPORT_LE);
         await(gatt!=null,"connected",9);
-        await(gatt.requestMtu(185),"mtu",5);
+        await(mtu>=87 || gatt.requestMtu(185),"mtu",5);
         if(mtu<87) throw new IOException("蓝牙数据包长度不足。");
         await(gatt.discoverServices(),"services",6);
         BluetoothGattService service=gatt.getService(SERVICE);

@@ -13,7 +13,8 @@ import android.widget.*;
 public class Main extends LocalPage {
     private final PhoneActions phoneActions=new PhoneActions(this);
     private VoiceLight light;
-    private TextView status,response,listen;
+    private TextView status,response,listen,wakeButton;
+    private boolean headsetSelected,pendingHeadset;
     private WakeEdge edge;
     private ListView history;
     private final Lines lines=new Lines();
@@ -168,6 +169,11 @@ public class Main extends LocalPage {
         button(actions,"确认存到电脑",v -> {
             if (shown!=null) Tasks.submit(getApplicationContext(),"",shown);
         }).setLayoutParams(approve);
+        wakeButton=center("按键唤醒",16);
+        wakeButton.setMinHeight(dp(48));
+        wakeButton.setTextColor(Color.parseColor(ACCENT));
+        wakeButton.setVisibility(View.GONE);
+        wakeButton.setOnClickListener(v->Mic.wakeFromKey());
         listen=center("",16);
         listen.setMinHeight(dp(58));
         listen.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
@@ -233,7 +239,8 @@ public class Main extends LocalPage {
         }
         menu.section("常用");
         menu.row("note","搜索与记忆","联网搜索、查记录、读公开链接",this::ask);
-        menu.row("wave","耳麦中继","蓝牙连接主板，单次语音问答",()->open(Headset.class));
+        if(!live)menu.row("wave","耳麦中继",headsetSelected?"已选耳麦板 · 切换声源":"切换到蓝牙耳麦板",
+            ()->startActivityForResult(new Intent(this,Headset.class),81));
         menu.row("calendar","今天与提醒","",()->open(Today.class));
         menu.row("shield","管理权限","",()->open(Info.class));
         if(!live) {
@@ -293,10 +300,27 @@ public class Main extends LocalPage {
         return "请先征得在场的人同意。开启后，即使没叫我，含背景声的有声片段也会交给 DeepSeek 处理，按用量计费。询问实时信息或要求联网时，公开搜索词或链接会交给 DeepSeek 搜索，另行计费。可在齿轮里选择仅查记忆。追问会带上最近 6 轮对话。手机解锁时可能读出私密内容。安静时只发状态，开口时会带上前一小段声音。";
     }
 
+    @Override protected void onActivityResult(int request,int result,Intent data){
+        super.onActivityResult(request,result,data);
+        if(request==81 && result==RESULT_OK && data!=null && !Mic.active){
+            headsetSelected=data.getBooleanExtra("headset",false);
+            toast(headsetSelected?"已选择耳麦板，点击开始聆听后才会开麦":"已切换回手机");
+        }
+    }
+    @Override public boolean onKeyDown(int code,KeyEvent event){
+        if(Mic.usingHeadset && Mic.capturing && (code==KeyEvent.KEYCODE_HEADSETHOOK ||
+                code==KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)){
+            if(event.getRepeatCount()==0)Mic.wakeFromKey();
+            return true;
+        }
+        return super.onKeyDown(code,event);
+    }
+
     private void toggle() {
         if (Mic.active) { stopService(new Intent(this,Mic.class)); return; }
         if (!ready()) return;
         Assistant.clear();
+        if(headsetSelected){consent(true);return;}
         if (choices.getBoolean("voice32",false)) { permit(defaultMode()); return; }
         consent(true);
     }
@@ -315,7 +339,7 @@ public class Main extends LocalPage {
         ai.setText("常驻 AI 整理日记（额外计费）");
         ai.setChecked(dailyEnabled());
         new AlertDialog.Builder(this).setTitle(start?"开始聆听？":"后台 AI 整理")
-            .setMessage(audioNotice()+"电脑开启归档时，加密保存录音、文字和按天索引，未唤醒的话也能跨轮查询，可能包含旁人的话。手机加密保留最近 200 条转写和普通回答。离线只补存录音。\n\n默认开启并记住选择。未唤醒的转写会另发给 DeepSeek 提取主题和待确认事项。退出对话后继续整理，停止聆听后只处理已排队的片段。关闭后使用本地索引。")
+            .setMessage((start && headsetSelected?"将持续使用耳麦板收音和播报，退出此页后仍会聆听，点停止聆听才会结束。":"")+audioNotice()+"电脑开启归档时，加密保存录音、文字和按天索引，未唤醒的话也能跨轮查询，可能包含旁人的话。手机加密保留最近 200 条转写和普通回答。离线只补存录音。\n\n默认开启并记住选择。未唤醒的转写会另发给 DeepSeek 提取主题和待确认事项。退出对话后继续整理，停止聆听后只处理已排队的片段。关闭后使用本地索引。")
             .setView(ai).setNeutralButton("权限",(d,w) -> open(Info.class)).setNegativeButton("取消",null)
             .setPositiveButton(start?"同意并开始":"保存",(d,w) -> {
                 choices.edit().putBoolean("dailyAI30",ai.isChecked()).putBoolean("voice32",start || choices.getBoolean("voice32",false)).apply();
@@ -382,7 +406,11 @@ public class Main extends LocalPage {
             update(response,answer);
             response.setVisibility(answer.isEmpty()?View.GONE:View.VISIBLE);
             actions.setVisibility(unlocked && shown!=null?View.VISIBLE:View.GONE);
-            update(status,active?"":!updateVersion.isEmpty()?"更新至 "+updateVersion:
+            boolean external=active?Mic.usingHeadset:headsetSelected;
+            wakeButton.setVisibility(active && external && Mic.capturing && !Mic.reconnecting?View.VISIBLE:View.GONE);
+            update(wakeButton,Mic.speaking?"打断播报":Mic.inChat?"已唤醒 · 直接说话":"按键唤醒");
+            wakeButton.setEnabled(!Mic.inChat || Mic.speaking);
+            update(status,external?(active && !Mic.capturing?"正在连接耳麦板…":"蓝牙耳麦板"):active?"":!updateVersion.isEmpty()?"更新至 "+updateVersion:
                 online || checking?"":"未连接");
             status.setVisibility(status.length()>0?View.VISIBLE:View.GONE);
             status.setTextColor(Color.parseColor(!active && !updateVersion.isEmpty()?ACCENT:MUTED));
@@ -430,6 +458,14 @@ public class Main extends LocalPage {
     private void permit(String mode) {
         if (Mic.active) return;
         pendingMode=mode;
+        pendingHeadset=headsetSelected;
+        if(pendingHeadset){
+            if(!Headset.granted(this)){toast("请在耳麦中继中允许蓝牙连接");return;}
+            if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},80);
+            }else begin();
+            return;
+        }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED ||
             (Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)) {
             requestPermissions(Build.VERSION.SDK_INT>=33 ?
@@ -457,7 +493,7 @@ public class Main extends LocalPage {
         }
         if (pendingMode==null || Mic.active) return;
         Intent i=new Intent(this,Mic.class)
-            .putExtra("mode",pendingMode);
+            .putExtra("mode",pendingMode).putExtra("headset",pendingHeadset);
         pendingMode=null;
         try { startForegroundService(i); }
         catch (IllegalStateException | SecurityException e) {

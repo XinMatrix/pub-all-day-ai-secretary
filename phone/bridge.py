@@ -216,6 +216,7 @@ class Lab:
         self.started = time.monotonic()
         self.failures = collections.deque()
         self.busy = False
+        self.headset_link = None
         self.events = collections.deque(maxlen=60)
         self.metrics = {}
         self.stop = asyncio.Event()
@@ -475,9 +476,13 @@ class Lab:
                 writer.write(b"LINKED\n")
                 await writer.drain()
                 return
-            if self.phone and mode in (b"headset/1", b"headset-check/1"):
-                import board_relay
-                await board_relay.serve(self, reader, writer, mode == b"headset/1", deepseek, dialogue)
+            if self.phone and mode == b"headset/1":
+                writer.write(b"OFF\n")  # Legacy single-question client must update.
+                await writer.drain()
+                return
+            if self.phone and mode in (b"headset-link/1", b"headset-check/1"):
+                import headset_link
+                await headset_link.serve(self, reader, writer, mode == b"headset-check/1")
                 return
             if self.phone and mode == b"update/1":
                 if self.release and not self.updating and not self.stop.is_set():
@@ -1091,7 +1096,7 @@ class Lab:
             return web.Response(body=data.getvalue(), content_type="image/png", headers=headers)
         if (self.phone and request.path == "/forget-phone" and request.method == "POST"
                 and request.headers.get("X-Forget") == "yes"):
-            if self.index_jobs or self.busy or self.text_busy or self.sync_busy or self.recovering or self.updating or (self.agent and self.agent.busy):
+            if self.index_jobs or self.headset_link or self.busy or self.text_busy or self.sync_busy or self.recovering or self.updating or (self.agent and self.agent.busy):
                 raise web.HTTPConflict()
             self.phone.forget()
             self.desk.pending.clear()
@@ -1202,6 +1207,10 @@ class Lab:
             if remote:
                 remote.close()
                 await remote.wait_closed()
+            if self.headset_link:
+                self.headset_link.close()
+                while self.headset_link:
+                    await asyncio.sleep(.05)
             if self.connection:
                 self.connection.close()
                 while self.busy:

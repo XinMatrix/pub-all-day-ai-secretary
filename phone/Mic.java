@@ -50,6 +50,19 @@ public class Mic extends Service {
         lines.addFirst(new SimpleDateFormat("HH:mm:ss",Locale.US).format(new Date())+"   "+s);
         while(lines.size()>35) lines.removeLast();
     }
+    static volatile boolean usingHeadset;
+    private volatile LiveHeadset device;
+    private final java.util.concurrent.atomic.AtomicBoolean keyWake=new java.util.concurrent.atomic.AtomicBoolean();
+    static void wakeFromKey(){
+        Mic service=running;
+        if(service==null || !capturing || !usingHeadset || reconnecting || leaving)return;
+        if(speaking){requestCut();return;}
+        if(!inChat)service.keyWake.set(true);
+    }
+    private void stopPlayback(){
+        if(device!=null)device.cut();
+        if(engine!=null)engine.stop();
+    }
     private volatile boolean finished, ready;
     private volatile boolean privatePlayback;
     private boolean assistantMode;
@@ -83,6 +96,7 @@ public class Mic extends Service {
     @Override public int onStartCommand(Intent i,int flags,int startId) {
         if(i==null || "stop".equals(i.getAction())) {stopSelf();return START_NOT_STICKY;}
         if(active) return START_NOT_STICKY;
+        usingHeadset=i.getBooleanExtra("headset",false);
         String mode=i.getStringExtra("mode");
         if(mode==null){stopSelf();return START_NOT_STICKY;}
         assistantMode="assist-both/3".equals(mode) || "assist/3".equals(mode) || "assist-ai/3".equals(mode) || "assist-auto/3".equals(mode);
@@ -102,13 +116,15 @@ public class Mic extends Service {
         PendingIntent stop=PendingIntent.getService(this,2,new Intent(this,Mic.class).setAction("stop"),PendingIntent.FLAG_IMMUTABLE);
         notice=new Notification.Builder(this,"mic").setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setCategory(Notification.CATEGORY_SERVICE).setOnlyAlertOnce(true).setLocalOnly(true)
-            .setContentTitle("80 号 · 正在连接电脑").setContentText("连接后才会使用麦克风")
+            .setContentTitle("80 号 · 正在连接电脑").setContentText(usingHeadset?"连接后使用耳麦板，不开手机麦克风":"连接后才会使用麦克风")
             .setContentIntent(back).setOngoing(true).addAction(new Notification.Action.Builder(
                 (android.graphics.drawable.Icon)null,"停止收音",stop).build());
         if(Build.VERSION.SDK_INT>=31)
             notice.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
         try {
-            if(Build.VERSION.SDK_INT>=30)
+            if(usingHeadset && Build.VERSION.SDK_INT>=29)
+                startForeground(80,notice.build(),ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+            else if(Build.VERSION.SDK_INT>=30)
                 startForeground(80,notice.build(),ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
             else startForeground(80,notice.build());
         } catch (SecurityException | IllegalStateException e) {
@@ -118,6 +134,7 @@ public class Mic extends Service {
         }
         lock=getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Secretary:Mic");
         lock.acquire(86410000L);
+        if(usingHeadset)device=new LiveHeadset(this);
         if(cloud) setupVoice();
         new Thread(()->capture(mode,cloud),"capture").start();
         return START_NOT_STICKY;
@@ -126,6 +143,7 @@ public class Mic extends Service {
     private void setupVoice() {
         engine=new TextToSpeech(this,status->ui.post(()->{
             if(finished || engine==null || status!=TextToSpeech.SUCCESS) return;
+            if(device!=null)engine.setOnUtteranceProgressListener(device);
             Set<Voice> voices=engine.getVoices();
             if(voices!=null) for(Voice v:voices){
                 if(!v.isNetworkConnectionRequired() && "zh".equals(v.getLocale().getLanguage())
@@ -137,7 +155,8 @@ public class Mic extends Service {
     private void speak(String text) {
         if(finished || leaving || !ready || engine==null) return;
         muteUntil=SystemClock.elapsedRealtime()+1100;
-        if(engine.speak(text,TextToSpeech.QUEUE_FLUSH,null,"answer")==TextToSpeech.ERROR)
+        if(device!=null ? !device.speak(engine,text) :
+                engine.speak(text,TextToSpeech.QUEUE_FLUSH,null,"answer")==TextToSpeech.ERROR)
             log("本地播报不可用，请看文字");
     }
     private void confirmWake(int id) {
@@ -154,6 +173,11 @@ public class Mic extends Service {
             boolean ok=false;
             AudioTrack track=null;
             try {
+                if(device!=null){
+                    cueUntil=SystemClock.elapsedRealtime()+610;
+                    ok=device.chime(cue);
+                    return;
+                }
                 AudioManager audio=getSystemService(AudioManager.class);
                 if (finished || leaving || audio==null || audio.isStreamMute(AudioManager.STREAM_MUSIC)
                         || audio.getStreamVolume(AudioManager.STREAM_MUSIC)==0) return;
@@ -173,6 +197,8 @@ public class Mic extends Service {
                     if(track.getPlaybackHeadPosition()>=cue.length) { ok=true;break; }
                     SystemClock.sleep(10);
                 }
+            } catch(InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
             } catch(RuntimeException ignored) {
                 // Capture and the active conversation are independent of playback.
             } finally {
@@ -199,30 +225,36 @@ public class Mic extends Service {
              LocalVoice voice=new LocalVoice(this)) {
             link=transport;
             if (finished) return;
+            if(device!=null)device.connect();
+            if(finished)return;
             recordMode=transport.prepare();
             if(finished) return;
             ui.postDelayed(()->{if(!finished){log("本轮已到时限");stopSelf();}},
                 recordMode ? 86400000L : 600000L);
             conversation=waiting;
-            int min=AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
-            if(min<=0)throw new IOException("Audio unavailable");
-            mic=new AudioRecord(bargeMode ? MediaRecorder.AudioSource.VOICE_COMMUNICATION :
-                MediaRecorder.AudioSource.MIC,16000,AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,Math.max(min*2,16000));
-            if(mic.getState()!=AudioRecord.STATE_INITIALIZED) throw new IOException("Mic init");
-            if(bargeMode) {
-                boolean enabled=false;
-                try {
-                    if(AcousticEchoCanceler.isAvailable())
-                        echo=AcousticEchoCanceler.create(mic.getAudioSessionId());
-                    if(echo!=null){ echo.setEnabled(true); enabled=echo.getEnabled(); }
-                } catch(RuntimeException ignored) { }
-                log(enabled?"系统回声消除已启用":"未确认回声消除，请用耳机测试插话");
+            if(device!=null){
+                device.start();
+            }else{
+                int min=AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
+                if(min<=0)throw new IOException("Audio unavailable");
+                mic=new AudioRecord(bargeMode ? MediaRecorder.AudioSource.VOICE_COMMUNICATION :
+                    MediaRecorder.AudioSource.MIC,16000,AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,Math.max(min*2,16000));
+                if(mic.getState()!=AudioRecord.STATE_INITIALIZED) throw new IOException("Mic init");
+                if(bargeMode) {
+                    boolean enabled=false;
+                    try {
+                        if(AcousticEchoCanceler.isAvailable())
+                            echo=AcousticEchoCanceler.create(mic.getAudioSessionId());
+                        if(echo!=null){ echo.setEnabled(true); enabled=echo.getEnabled(); }
+                    } catch(RuntimeException ignored) { }
+                    log(enabled?"系统回声消除已启用":"未确认回声消除，请用耳机测试插话");
+                }
+                mic.startRecording();
+                if(mic.getRecordingState()!=AudioRecord.RECORDSTATE_RECORDING) throw new IOException("Mic denied");
             }
-            mic.startRecording();
-            if(mic.getRecordingState()!=AudioRecord.RECORDSTATE_RECORDING) throw new IOException("Mic denied");
             if(finished) return;
-            capturing=true;
+            capturing=device==null;
             running=this;
             if (assistantMode) log("assist-both/3".equals(mode) ?
                 "后台 AI 整理和本轮长期记忆筛选已开启" : "assist-auto/3".equals(mode) ?
@@ -250,6 +282,7 @@ public class Mic extends Service {
                 // Bits 0..19 cover 24 hours at 10 Hz. Only reply to a numbered wake.
                 flags |= cueReceipt.getAndSet(0);
                 int detection=voice.analyze(pcm);
+                if(device!=null && keyWake.getAndSet(false) && !inChat && !speaking && !leaving)detection|=2;
                 if (!cloud || speaking || leaving || inChat) detection &= 1;
                 filter.feed(pcm,flags,detection);
             };
@@ -257,22 +290,27 @@ public class Mic extends Service {
             long playbackTail=0;
             byte[] frame=new byte[3200];
             while(!finished){
-                int offset=0;
-                while(offset<frame.length && !finished){
-                    int n=mic.read(frame,offset,frame.length-offset,AudioRecord.READ_BLOCKING);
-                    if(n<=0) throw new IOException("Capture interrupted");
-                    offset+=n;
+                if(device!=null){
+                    device.read(frame);
+                    capturing=true;
+                }else{
+                    int offset=0;
+                    while(offset<frame.length && !finished){
+                        int n=mic.read(frame,offset,frame.length-offset,AudioRecord.READ_BLOCKING);
+                        if(n<=0) throw new IOException("Capture interrupted");
+                        offset+=n;
+                    }
                 }
                 if(finished) break;
                 long now=SystemClock.elapsedRealtime();
                 if(now<cueUntil) WakeTone.reduceEcho(frame);
-                boolean playing=ready && engine!=null && engine.isSpeaking();
+                boolean playing=device!=null ? device.playing() : ready && engine!=null && engine.isSpeaking();
                 if(privatePlayback && !playing && now>=muteUntil) privatePlayback=false;
                 if(privatePlayback && playing) muteUntil=now+700;
                 if(privatePlayback) Arrays.fill(frame,(byte)0);
                 if(leaving && playing && !stopping){
                     stopping=true;
-                    engine.stop();
+                    stopPlayback();
                     muteUntil=now+300;
                 }
                 if(!playing) stopping=false;
@@ -286,7 +324,7 @@ public class Mic extends Service {
                         speaking=false;
                         playbackTail=0;
                         muteUntil=0;
-                        if(!finished) engine.stop();
+                        if(!finished) stopPlayback();
                         log(manual?"已按键打断，请继续说":"检测到插话，已停止播报");
                     } else muteUntil=0;
                 } else {
@@ -302,8 +340,10 @@ public class Mic extends Service {
         }catch(AudioLink.Refused ex){
             if (!finished) problem(ex.getMessage());
         }catch(Exception | LinkageError ex){
-            if(!finished) problem("聆听中断了，请检查网络和麦克风。");
+            if(!finished) problem(device==null?"聆听中断了，请检查网络和麦克风。":
+                "耳麦未连通或连接中断，已停止。请检查蓝牙和主板 USB。");
         }finally{
+            if(device!=null)device.close();
             if(echo!=null)echo.release();
             if(mic!=null)mic.release();
             if(!finished)ui.post(()->{if(!finished)stopSelf();});
@@ -326,7 +366,7 @@ public class Mic extends Service {
         cueReceipt.set(0);
         ui.post(()->{
             if (finished || !reconnecting) return;
-            if (engine!=null) engine.stop();
+            stopPlayback();
             notice.setContentTitle("正在重新连接电脑").setContentText(recordMode?"断网期间在手机加密暂存语音":"断网期间不保存声音");
             try {getSystemService(NotificationManager.class).notify(80,notice.build());}
             catch (SecurityException e) { stopSelf(); }
@@ -399,7 +439,7 @@ public class Mic extends Service {
                         leaving=inChat=thinking=speaking=false;
                         conversation=waiting;
                         ui.post(()->{
-                            if(!finished && token==generation && engine!=null) engine.stop();
+                            if(!finished && token==generation) stopPlayback();
                         });
                     }
                     if(event.has("spoken") || event.has("revise")) {
@@ -447,6 +487,9 @@ public class Mic extends Service {
         ui.removeCallbacksAndMessages(null);
         Socket s=socket;
         if(s!=null)new Thread(()->{try{s.close();}catch(IOException ignored){}}).start();
+        LiveHeadset live=device;
+        if(live!=null)new Thread(live::close,"headset-stop").start();
+        usingHeadset=false;
         if(engine!=null){engine.stop();engine.shutdown();}
         if(lock!=null && lock.isHeld()) lock.release();
         stopForeground(STOP_FOREGROUND_REMOVE);
