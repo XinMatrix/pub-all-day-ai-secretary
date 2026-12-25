@@ -101,6 +101,10 @@ def convert_file(source, owner, documents_dir, *, doc_id=None, title=None, now=N
         from wechat_export import convert_export
         kind = "chat"
         return dict(convert_export(source, owner, documents_dir, doc_id=safe, title=title, now=now), kind=kind)
+    if suffix in (".srt", ".vtt"):
+        from subtitle_ingest import convert_subtitles
+        kind = "subtitle"
+        return dict(convert_subtitles(source, owner, documents_dir, doc_id=safe, title=title, now=now), kind=kind)
     if suffix in IMAGE_SUFFIXES:
         from pdf_to_documents import convert_image
         kind = "image"

@@ -97,3 +97,10 @@
 - CLI：`python -B -X utf8 phone/documents_cli.py --file <文件> --owner <owner> --dir <私有目录> [--doc-id --title --ocr]`；输出 `[kind] 已写入 N 页 → 路径`，空文件/无文字返回 2；坏 owner 拒绝。
 - **测试** `test_documents_cli.py` 4 项（txt 两页与第2页引用、xlsx/docx 分派与 owner 隔离、聊天 JSON 按形状识别、坏输入/未知类型/坏 owner）。全部通过。**实测**三个真实样本（docx/xlsx/pptx）统一入口分别写 2 页。
 - 仍未做：没有 `--recursive` 批量目录（保持显式单文件）、没有转换后的自动文档索引/手机上传；`.doc/.xls/.ppt` 旧格式、图表/图片型演示文稿文字未支持。
+
+## 追加：2026-12-26 凌晨 · 字幕 `.srt` / `.vtt` 文本抽取（S10 第十一步）
+
+- 新增 `phone/subtitle_ingest.py`（纯标准库）：只读显式字幕文件。支持 `.srt`（序号 + `00:00:01,000 --> …` + 文本行）、`.vtt`（`WEBVTT` 头、可选 cue id/设置，忽略 `NOTE`/`STYLE` 块）、以及纯文本 `[HH:MM:SS] 说话人: 内容` 兜底；去掉 `<i>`/`<font>`/`<v>` 等标签，保留原文标点；每条字幕前加 `[HH:MM:SS]`，按约 60 行 / 1800 字分页且不拆断一条字幕。
+- `load_subtitles`/`convert_subtitles` 写 `Documents/<owner>/<doc_id>.json`；`documents_cli.py` 的扩展名分派新增 `.srt`/`.vtt`（`kind=subtitle`）；独立 CLI `--subtitle --owner --dir [--doc-id --title]`。空字幕不写、坏 owner 拒绝、缺失文件报错。
+- **测试** `test_subtitle_ingest.py` 7 项：SRT 时间/多行/标签、VTT 头/注释/设置、纯文本兜底、长字幕分页+写入+第129条命中+owner 隔离、空/坏 owner/缺失、`documents_cli` 分派 srt、端到端「查文档 预算」由字幕页回答。全部通过。**CLI 实测** 2 条字幕 → 1 页 JSON（`[00:00:01] 会议改到周四下午…`）。
+- 仍未做：`.ass/.ssa`、音视频时间片/媒体本体、自动转写字幕；字幕时间戳只是文字里的定位标记（不进 `locator` 结构）。
