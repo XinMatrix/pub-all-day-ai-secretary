@@ -52,3 +52,13 @@
 - **测试** `test_win_ocr.py` 2 项（Pillow 画中文图→OCR 读「三百元/财务部」且字间空格已归一；一张图片型 PDF 无文本→`ocr=False` 不写、`ocr=True` 写入且含「三百元」）；本机 Windows OCR 已有 zh-Hans-CN，2 项通过，耗时约 3 秒。
 - **实测**：`pdf_to_documents.py --image ... --owner ...` 写中文便签；`--ocr` 把图片型 PDF 的 1 页写成 `{"text":"备用钥匙放在玄关抽屉里。"}`（175 字节 JSON）。
 - 仍是 Windows 专属、依赖系统语言包；无 OCR 时 `ocr=True` 只记录 `ocr_error` 且不写空页；不是第三方 OCR，不处理手写/复杂版式；未接手机端上传。
+
+## 追加：2026-12-26 凌晨 · 显式微信聊天导出 → 文档页（S10 第六步）
+
+- 新增 `phone/wechat_export.py`：只读**用户自己显式导出的单个文件**（不登录微信、不读数据库、不扫盘、不联网、不调模型），支持三类来源：
+  1. `{"title", "messages":[{"at","sender":"me"|"them"|名称,"text"}]}`；
+  2. 旧版演示格式 `{"people":[...], "records":[{"kind":"wechat","person","day","time","sender","text"}]}`（`day` 相对 `base_date`，默认今天，按人物名标注）；
+  3. 纯文本转录，一行一条 `[2026-12-25 14:30] 小明: 内容` / `2026-12-25 14:30 小明：内容`，续行并入上一条。
+- `parse_messages` / `parse_text` / `build_pages` / `convert_export`；按最多 `--max-chars`（默认 1800）分页、**不拆断单条消息**；写 `<documents_dir>/<owner>/<doc_id>.json`，`document_source`/`Research` 即可按页引用；空导出不写文件；坏 owner 拒绝；跳过空消息并计数。CLI：`--input <导出文件> --owner --dir [--doc-id --title --max-chars]`。
+- **测试** `test_wechat_export.py` 5 项：JSON 消息解析/文本续行、旧演示格式按天与人物、长消息不拆断与写入/另一 owner 隔离/第 1 页引用、空/坏导出不写，以及端到端 `Research.answer("查记忆 林知夏说周末去哪儿看展")` 由聊天页回答（含标题+第1页、不调 `lookup`）。**CLI 实测**：演示 JSON → 4 条消息/1 页（499 字节）；文本 → 2 条/1 页（262 字节）。
+- 仍未做：真实微信数据库/PC 客户端导出格式适配；附件/图片/音视频时间片段；加密存储（`Documents/` 当前为普通私有文件）；手机端上传入口；不自动提取聊天中的待办/承诺。
