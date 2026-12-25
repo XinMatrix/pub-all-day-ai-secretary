@@ -726,6 +726,15 @@ class Lab:
             msg = {"text": text}
             if answer:
                 msg["answer"] = answer
+                # S14: the screen keeps the full answer; the earphone reads a
+                # short, clean copy (no URLs/Markdown/citation blocks).
+                try:
+                    from quiet_reply import brief
+                    spoken = brief(answer)
+                    if spoken and spoken != answer:
+                        msg["brief"] = spoken
+                except Exception:
+                    pass
             await send(msg)
             if answer:
                 self.metrics["replies"] += 1

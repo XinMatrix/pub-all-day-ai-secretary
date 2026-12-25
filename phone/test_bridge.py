@@ -346,6 +346,33 @@ class PhoneTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("测试短答", log)
 
 
+    async def test_long_answer_keeps_full_text_and_adds_short_brief(self):
+        long = ("第一句说明来龙去脉，内容比较长一些，这里还有更多补充说明。"
+                "第二句给出明确结论，并且把理由说得更清楚一些。"
+                "第三句补充后，屏幕上的完整回答会继续展示，不受短答影响。"
+                "第四句继续展开，确保整段回答超过短答阈值。")
+
+        async def fake(client, key, clip, emit, prior, usage):
+            await emit("回答 · " + long, long)
+
+        with patch("bridge.deepseek", fake):
+            r, w, ack = await self.connect("cloud")
+            self.assertEqual(ack, b"OK\n")
+            for i in range(1, 15):
+                body = struct.pack("<h", 4000)*1600 if i < 5 else bytes(FRAME)
+                w.write(struct.pack(">I", i)+body)
+            await w.drain()
+            while True:
+                item = json.loads(await asyncio.wait_for(r.readline(), 3))
+                if "answer" in item:
+                    break
+            self.assertEqual(item["answer"], long)
+            self.assertIn("brief", item)
+            self.assertLess(len(item["brief"]), len(long))
+            self.assertIn("其余内容在窗口里", item["brief"])
+            w.close()
+            await w.wait_closed()
+
     async def test_chime_before_transcription_and_immediate_question(self):
         # The question starts after two 100ms frames while the first ASR is held.
         from unittest.mock import Mock

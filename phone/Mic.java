@@ -469,11 +469,12 @@ public class Mic extends Service {
                     if(event.has("wake_id")) confirmWake(event.optInt("wake_id"),event.optString("wake_source"));
                     if(event.has("answer") && !leaving){
                         String reply=event.getString("answer");
+                        String spoken=event.optString("brief",reply);
                         SpeechLog.append(this,true,reply,recordMode);
                         ui.post(()->{
                             if (finished || leaving || token!=generation) return;
                             if(Assistant.draft==null && !Assistant.sending) Assistant.clear();
-                            speak(reply);
+                            speak(spoken);
                         });
                     }
                 }
