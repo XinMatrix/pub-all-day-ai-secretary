@@ -37,3 +37,10 @@
 - `Research` 新增 `document_dir` 与 `document_answer(prompt)`；在 `archive_rag` 路径下：当 `ArchiveBridge` 返回 `answered` 时**仍以档案为准**；当档案 `insufficient`/无数据（None）且 `--document-dir` 已配置时，尝试文档页；有命中则以页级引用回答（`《标题》第N页 … [doc/…]`），否则沿用原弃答。`bridge.py` 新增 `--document-dir <私有目录>`（未传则行为不变）。
 - **测试** `test_document_source.py` 6 项：只读当前 owner 子目录、坏文件/缺目录安全、跨 owner 隔离、文字 `ask/1`「查记忆 发票金额是多少」由文档页回答且不调 `lookup`、未配置时保持旧行为、档案有答案时不被文档覆盖。`test_research`+`test_archive_bridge`+`test_s5_revocation`+`test_document_source` 48 项通过。
 - 仍未做：真实 PDF 自动抽取入目录（`pdf_ingest.py` 需调用方显式转换后放 `documents/<owner>/`）、微信导出/附件、图片 OCR、文档页进 MCP/RAG 索引、维护页显示文档计数；**尚未在正式后台配置 `--document-dir`**（当前无真实文档）。
+
+## 追加：2026-12-26 凌晨 · PDF → 文档页一键转换（S10 第四步）
+
+- 新增 `phone/pdf_to_documents.py`：`convert(pdf, owner, documents_dir, doc_id=..., title=..., password=..., now=...)` 用 `pdf_ingest.load_pdf` 抽取显式 PDF 的文本页，写成 `<documents_dir>/<owner>/<doc_id>.json`（`document_ingest.load_json` / `document_source.load_documents` 直接可读），之后本地 `Research` 文字问答即可按页引用。CLI：`--pdf --owner --dir [--doc-id --title --password]`。
+- 仅读显式 PDF、不扫描目录、不联网、不 OCR；无文本页（扫描件）返回 `written=False` 且不写文件；坏 owner（含路径分隔/..）拒绝。`pypdf` 从私有 `F:\Android\Secretary80-Lab\pdfdeps` 自动加入 `sys.path`（未 vendored）。
+- 测试 `test_pdf_to_documents.py` 4 项：两页 PDF → owner JSON → `DocumentCatalog` 第 2 页命中、另一 owner 看不到；空白 PDF 不写；坏 owner/缺文件；端到端 `Research.answer("查记忆 invoice total")` 由 PDF 页回答且不调 `lookup`。全部通过；CLI 实测把 2 页合成发票转为 247 字节 JSON。
+- 仍未做：自动监视 PDF 目录/定时转换；真实 PDF/扫描件 OCR；手机端上传 PDF 入口；文档页进持久索引或 MCP。
