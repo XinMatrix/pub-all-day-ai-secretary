@@ -181,6 +181,27 @@ class RelationsStore:
         return text, f"[relation/{item.name}]"
 
 
+def purge_owner_relations(relations_dir, owner):
+    """Delete one owner's encrypted relation file after unpairing (idempotent)."""
+    if not relations_dir or not owner or "/" in owner or "\\" in owner or owner in (".", ".."):
+        return []
+    root = Path(relations_dir) / owner[:24]
+    path = root / "relations.json.enc"
+    removed = []
+    for candidate in (path, Path(str(path) + ".tmp")):
+        if candidate.is_file():
+            try:
+                candidate.unlink()
+                removed.append(str(candidate))
+            except OSError:
+                pass
+    try:
+        root.rmdir()
+    except OSError:
+        pass
+    return removed
+
+
 def seed_from_dict(store, data):
     """Load explicit confirmed relations from a plain dict (caller-supplied)."""
     for p in data.get("people", []):

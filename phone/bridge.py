@@ -208,6 +208,7 @@ class Lab:
         self.archive = archive
         self.archive_index_dir = None
         self.snapshot_dir = None
+        self.relations_dir = None
         self.day = DayBook(archive.path, self.phone.file) if self.phone and archive else None
         self.research = Research(self) if self.phone else None
         self.connection = None
@@ -1245,6 +1246,22 @@ class Lab:
                 if getattr(self, "archive_index_dir", None):
                     from archive_index import purge_owner_index
                     purge_owner_index(self.archive_index_dir, old_owner)
+                # Per-owner derived stores must not survive a revocation:
+                # documents (pages), relations (encrypted file), and the
+                # in-memory relation handle / open index in Research.
+                if self.research is not None:
+                    try:
+                        self.research.close_archive_index()
+                    except Exception:
+                        pass
+                    self.research.relations = None
+                docs_dir = getattr(getattr(self, "research", None), "document_dir", None)
+                if docs_dir:
+                    from document_source import purge_owner_documents
+                    purge_owner_documents(docs_dir, old_owner)
+                if getattr(self, "relations_dir", None):
+                    from relations_source import purge_owner_relations
+                    purge_owner_relations(self.relations_dir, old_owner)
             except Exception:
                 self.note("旧设备索引清理未完成，请检查")
             self.phone.forget()
@@ -1457,6 +1474,7 @@ def main(meter=None):
         lab.desk.audit = AuditLog(args.action_audit)
     lab.memory_audit_path = args.memory_audit
     lab.snapshot_dir = args.snapshot_dir
+    lab.relations_dir = args.relations_dir
     if lab.research:
         lab.research.document_dir = args.document_dir
         if args.relations_dir:

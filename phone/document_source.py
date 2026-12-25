@@ -85,3 +85,35 @@ def answer_documents(catalog, question, *, limit=3):
         return None
     citations = "\n".join(hit.page.cite() for hit in res.evidence)
     return res.text, citations
+
+
+def purge_owner_documents(documents_dir, owner):
+    """Remove one owner's extracted document pages after unpairing.
+
+    Only ``<documents_dir>/<owner>/`` is touched (never the root or another
+    owner).  Returns the list of removed file paths; missing directories are
+    fine (idempotent).
+    """
+    if not documents_dir or not owner or "/" in owner or "\\" in owner or owner in (".", ".."):
+        return []
+    root = Path(documents_dir) / owner
+    if not root.is_dir():
+        return []
+    removed = []
+    for path in sorted(root.rglob("*")):
+        if path.is_file():
+            try:
+                path.unlink()
+                removed.append(str(path))
+            except OSError:
+                pass
+    for folder in sorted((p for p in root.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
+        try:
+            folder.rmdir()
+        except OSError:
+            pass
+    try:
+        root.rmdir()
+    except OSError:
+        pass
+    return removed
