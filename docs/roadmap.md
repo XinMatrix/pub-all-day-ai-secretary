@@ -4,7 +4,9 @@
 
 每次推进一段，记录设备、版本、输入、预期、实测和未解决的问题。代码通过、模拟通过和真机通过分开记录。
 
-**2026-12-25 离线进展（未接入线上 0.35）**：原 04、05、10–13、33、38–39 的耳机实体线控键按 Mind 官方原理图 V1.1 核验后，确认现有 WM8960 接线只有插头插入检测 `HP_DETECT`（接 RINPUT3/JD3，未到 ESP32），读不到线控按键，详见 [线控边界](turns.md#耳机键的接入边界)。原 42、43 的混合记忆已补 [增量索引与冻结盲测](hybrid-blind2.md)（SQLite 文件型索引、3 设备/86 题、与内存版三模式一致）；原 28–31、40–43 的跨库检索已补 [本地可追溯 RAG](archive-rag.md)（授权先于检索、回读指纹、最小证据、冲突澄清/拒猜），并新增**默认关闭**的只读真实档案适配层 `phone/archive_bridge.py`（`--archive-rag` 显式开启，先接 DayBook 语音/日记、归属记忆和提醒；未切换线上，口语问法覆盖仍待补）；原 07、08、30 相关的独立 MCP 已补 [只读档案 MCP](mcp-archive.md)（`search_archive`、`read_source`、`describe_scope`、跨设备拒绝与审计）。三者均只用虚构数据、未接真实档案或 OSS，线上仍为 0.35。
+**2026-12-25 深夜 · 手机 0.36 与后台 0.36 已上线**：手机新增「记忆管理」页（`phone/MemoriesPage.java`：列出本机加密记录，可更正、删除并取消对应提醒、存到电脑；齿轮 → 记忆管理）。后台以 `--archive-rag --archive-index-dir E:\Secretary80-Private\Index` 运行：真实日记/语音、归属记忆、归属提醒走证据优先的 `ArchiveBridge`（授权先于检索、二次回读指纹、最小证据），支持「今天有什么安排/日记简介/我今天说了什么/有哪些待办」等自然日问法，不调用云端搜索；`/state` 暴露 `archive_rag`/`archive_index`/`maintenance`（只读计数）。新增 0.36 测试与基础件见下：S5 持久索引与解除绑定清理（`archive_index.py`）、S10 文档按页目录（`document_catalog.py`/`document_ingest.py`）、S8 联网+记忆冻结题库（`web_memory_bench.py`）、S4 晚到整理一致性检查（`daybook_consistency.py`）、S13 工具审计（`action_audit.py` 默认未启用）、S15 维护摘要（`maintenance.py`）。全量回归 388 项通过、1 项跳过。手机 0.36 包 `2FC22EE3…`，后台 PID 9072，固件 0.5.1 未动。
+
+**2026-12-25 离线进展（未接入线上 0.35）**：原 04、05、10–13、33、38–39 的耳机实体线控键按 Mind 官方原理图 V1.1 核验后，确认现有 WM8960 接线只有插头插入检测 `HP_DETECT`（接 RINPUT3/JD3，未到 ESP32），读不到线控按键，详见 [线控边界](turns.md#耳机键的接入边界)。用户随后决定不增加独立按键、先不考虑耳机线触点。原 42、43 的混合记忆已补 [增量索引与冻结盲测](hybrid-blind2.md)（SQLite 文件型索引、3 设备/86 题、与内存版三模式一致）；原 28–31、40–43 的跨库检索已补 [本地可追溯 RAG](archive-rag.md)（授权先于检索、回读指纹、最小证据、冲突澄清/拒猜），并新增只读真实档案适配层 `phone/archive_bridge.py`（后台 0.36 已默认启用，先接 DayBook 语音/日记、归属记忆和提醒）；原 07、08、30 相关的独立 MCP 已补 [只读档案 MCP](mcp-archive.md)（`search_archive`、`read_source`、`describe_scope`、跨设备拒绝与审计），并有真实档案导出 `archive_mcp_bridge.py`。均只用虚构数据或本机只读，未接 OSS。
 
 | 顺序 | 工作 | 验收条件 | 当前状态 |
 |---|---|---|---|
