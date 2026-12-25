@@ -1,4 +1,4 @@
-# S10 · 附件/文档按页检索目录（本地实验）
+﻿# S10 · 附件/文档按页检索目录（本地实验）
 
 2026-12-25 深夜。对应 23 号清单 S10「微信/附件/PDF/多媒体的目录接入」。本轮只做**本地、离线、确定性**的页面目录与引用，不接微信导出、不读真实文件、不调用模型、不联网。
 
@@ -30,3 +30,10 @@
 - 没有把文档目录接入 `Research` / `ArchiveBridge` 的默认路径（它是独立模块，后续可在 `ArchiveBridge` 增加文档来源后统一路由）。
 - 词项是双字词规则，非语义/事实蕴含；页码来自调用方抽取结果，抽取质量由上游决定。
 - 仅内存目录；没有持久化索引（可复用 S3 的 `IncrementalIndex` 思路，但页级文档尚未接）。
+
+## 追加：2026-12-26 凌晨 · 文档页接入本地 Research（S10 第三步）
+
+- 新增 `phone/document_source.py`：`load_documents(directory, owner)` 只读 `directory/<owner>/` 下**直接子级**的 `*.json`（`document_ingest.load_json`）与 `*.txt`（`load_text_file`，按换页/`--- page N ---` 切页）→ `DocumentCatalog`；所有页归属当前配对 owner（每 owner 一个子目录，另一 owner 看不到）；坏文件跳过并计入 `errors`；`answer_documents(catalog, question)` 返回 `(text, citations)` 或 None。
+- `Research` 新增 `document_dir` 与 `document_answer(prompt)`；在 `archive_rag` 路径下：当 `ArchiveBridge` 返回 `answered` 时**仍以档案为准**；当档案 `insufficient`/无数据（None）且 `--document-dir` 已配置时，尝试文档页；有命中则以页级引用回答（`《标题》第N页 … [doc/…]`），否则沿用原弃答。`bridge.py` 新增 `--document-dir <私有目录>`（未传则行为不变）。
+- **测试** `test_document_source.py` 6 项：只读当前 owner 子目录、坏文件/缺目录安全、跨 owner 隔离、文字 `ask/1`「查记忆 发票金额是多少」由文档页回答且不调 `lookup`、未配置时保持旧行为、档案有答案时不被文档覆盖。`test_research`+`test_archive_bridge`+`test_s5_revocation`+`test_document_source` 48 项通过。
+- 仍未做：真实 PDF 自动抽取入目录（`pdf_ingest.py` 需调用方显式转换后放 `documents/<owner>/`）、微信导出/附件、图片 OCR、文档页进 MCP/RAG 索引、维护页显示文档计数；**尚未在正式后台配置 `--document-dir`**（当前无真实文档）。
