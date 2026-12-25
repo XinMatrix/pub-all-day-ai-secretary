@@ -85,6 +85,9 @@ def direct_reply(prompt, now=None):
     s = re.sub(r"\s+", "", prompt).strip("，,。.!！、")
     if re.fullmatch(r"(?:请)?(?:你)?(?:退下|结束(?:这次|本次|当前|这轮)?(?:对话|聊天|交流)?|退出(?:对话|聊天)|先到这[里儿]|就到这[里儿]|不用再回答)(?:吧|了|啦)?", s):
         return Decision("end", "", prompt)
+    if re.fullmatch(r"(?:(?:请问|请告诉我|告诉我|我想问一下|帮我看一下)[，,]?)?(?:今天|今日)(?:是)?(?:星期几|周几|礼拜几)(?:啊|呀|呢)?[?？]?", s):
+        t = now if now is not None else dt.datetime.now().astimezone()
+        return Decision("reply", "今天是星期" + "一二三四五六日"[t.weekday()] + "。", prompt)
     if not re.fullmatch(r"(?:(?:请问|请告诉我|告诉我|我想问一下|帮我看一下)[，,]?)?(?:现在|这会儿)?(?:是)?(?:几点(?:钟|几分)?|什么时间|什么时刻)(?:了|啦)?(?:啊|呀|呢)?[?？]?", s):
         return None
     t = now if now is not None else dt.datetime.now().astimezone()

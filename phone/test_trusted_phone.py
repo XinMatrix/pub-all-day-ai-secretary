@@ -82,6 +82,15 @@ class AutoConnect(unittest.IsolatedAsyncioTestCase):
             w.close()
             await w.wait_closed()
 
+    async def test_headset_needs_existing_binding_and_opt_in(self):
+        with patch.dict("os.environ", XM80_PORT=""):
+            self.assertEqual(await self.request(self.first, b"headset/1"), b"FAIL\n")
+            self.assertFalse(self.lab.phone.file.exists())
+            await self.request(self.first)
+            for mode in (b"headset/1", b"headset-check/1"):
+                self.assertEqual(await self.request(self.other, mode), b"FAIL\n")
+                self.assertEqual(await self.request(self.first, mode), b"OFF\n")
+
     async def test_daily_transcript_without_action(self):
         from test_skills80 import Response
         self.lab.key = "fixture"

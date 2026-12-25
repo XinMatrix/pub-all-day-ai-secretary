@@ -475,6 +475,10 @@ class Lab:
                 writer.write(b"LINKED\n")
                 await writer.drain()
                 return
+            if self.phone and mode in (b"headset/1", b"headset-check/1"):
+                import board_relay
+                await board_relay.serve(self, reader, writer, mode == b"headset/1", deepseek, dialogue)
+                return
             if self.phone and mode == b"update/1":
                 if self.release and not self.updating and not self.stop.is_set():
                     self.updating = True

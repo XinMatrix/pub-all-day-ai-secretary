@@ -233,6 +233,7 @@ public class Main extends LocalPage {
         }
         menu.section("常用");
         menu.row("note","搜索与记忆","联网搜索、查记录、读公开链接",this::ask);
+        menu.row("wave","耳麦中继","蓝牙连接主板，单次语音问答",()->open(Headset.class));
         menu.row("calendar","今天与提醒","",()->open(Today.class));
         menu.row("shield","管理权限","",()->open(Info.class));
         if(!live) {
