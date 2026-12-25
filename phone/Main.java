@@ -275,6 +275,9 @@ public class Main extends LocalPage {
             menu.row("note","今天日记简介","来自电脑里的语音日记",()->askLocal("今天日记简介"));
             menu.row("note","我今天说了什么","仅查今天的语音记录",()->askLocal("我今天说了什么"));
             menu.row("note","今天有哪些待办","待办与提醒",()->askLocal("今天有哪些待办"));
+            menu.row("note","明天有什么安排","明天的计划与到期提醒",()->askLocal("明天有什么安排"));
+            menu.row("note","这周有什么安排","本周计划、任务与提醒",()->askLocal("这周有什么安排"));
+            menu.row("note","这周说了什么","本周语音记录",()->askLocal("这周说了什么"));
         }
         if(!live)menu.row("wave","耳麦中继",headsetSelected?"已选耳麦板 · 切换声源":"切换到蓝牙耳麦板",
             ()->startActivityForResult(new Intent(this,Headset.class),81));
