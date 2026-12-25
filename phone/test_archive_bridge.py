@@ -292,8 +292,11 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(after.reason, "day_plan")
         self.assertIn("快递", after.text)
         # Future-day diary/said/meal questions are NOT local lookups.
-        for q in ("明天日记简介", "明天我说了什么", "明天吃什么", "这周有什么安排", "下周有什么安排"):
+        for q in ("明天日记简介", "明天我说了什么", "明天吃什么", "下周日记简介", "下周吃什么"):
             self.assertFalse(is_day_question(q), q)
+        # Week questions are now local (this week / next week).
+        for q in ("这周有什么安排", "下周有什么安排"):
+            self.assertTrue(is_day_question(q), q)
         # A future day with nothing scheduled abstains rather than inventing.
         empty = bridge.ask("后天有哪些待办", NOW)
         self.assertIn(empty.status, ("answered", "insufficient"))
@@ -301,6 +304,42 @@ class BridgeTest(unittest.TestCase):
         bare = ArchiveBridge(self.lab, self.owner).ask("明天有什么安排", NOW + dt.timedelta(days=10))
         self.assertEqual(bare.status, "insufficient")
         self.assertEqual(bare.reason, "day_plan")
+
+    def test_week_questions_span_the_week(self):
+        from archive_bridge import is_day_question
+
+        now = dt.datetime(2026, 12, 26, 18, 0)       # Saturday
+        self.lab.day.record("上周一上午十点开会。", "上周一上午十点开会。", True, dt.datetime(2026, 12, 14, 10, 0))
+        self.lab.day.record("上午十点开会。", "上午十点开会。", True, dt.datetime(2026, 12, 21, 10, 0))
+        self.lab.day.record("下午三点开会。", "下午三点开会。", True, dt.datetime(2026, 12, 25, 15, 0))
+        store = Planner(self.lab.memory.db.parent)
+        store.add("下周一交报告。", dt.datetime(2026, 12, 28, 10, 0), self.owner)
+        store.add("周三取快递。", dt.datetime(2026, 12, 23, 9, 0), self.owner)
+        self.lab.agent = SimpleNamespace(plan=store, lock=threading.Lock())
+        bridge = ArchiveBridge(self.lab, self.owner, days=7)
+        for q in ("这周有什么安排", "下周有哪些待办", "上周做了什么", "这周说了什么"):
+            self.assertTrue(is_day_question(q), q)
+            res = bridge.ask(q, now)
+            self.assertIsNotNone(res, q)
+            self.assertEqual(res.status, "answered", q)
+        week = bridge.ask("这周有什么安排", now)
+        self.assertIn("上午十点开会", week.text)
+        self.assertIn("下午三点开会", week.text)
+        self.assertIn("12月21日", week.text)
+        self.assertIn("取快递", week.text)
+        self.assertNotIn("上周一", week.text)   # last week excluded
+        self.assertNotIn("交报告", week.text)   # next week excluded
+        nxt = bridge.ask("下周有哪些待办", now)
+        self.assertIn("交报告", nxt.text)
+        last = bridge.ask("上周做了什么", now)
+        self.assertIn("12月14日", last.text)
+        self.assertNotIn("12月21日", last.text)
+        # Week + non-day rest is not hijacked; week + diary stays normal.
+        for q in ("这周天气怎么样", "下周吃什么", "这周日记简介"):
+            self.assertFalse(is_day_question(q), q)
+        # With no records in a week, abstain rather than borrow another week.
+        empty = bridge.ask("下周有什么安排", now + dt.timedelta(days=21))
+        self.assertIn(empty.status, ("insufficient", "answered"))
 
     def test_explicit_date_questions_route_to_that_date(self):
         from archive_bridge import is_day_question

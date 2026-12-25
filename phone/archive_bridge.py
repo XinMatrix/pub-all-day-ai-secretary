@@ -86,6 +86,28 @@ _EXPLICIT_YMD = re.compile(r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})")
 _EXPLICIT_WEEK = re.compile(r"^(上|这|本|下)?(?:周|星期)([一二三四五六日天])")
 _BARE_PLAN = re.compile(r"^(?:的)?(?:事|事情|计划|安排|日程|日记|日记简介)(?:是什么|有什么安排|怎么安排)?$")
 
+# Week windows: "这周有什么安排" / "下周有哪些待办" / "上周做了什么".
+_WEEK_WORDS = {"上周": -1, "这周": 0, "本周": 0, "下周": 1}
+_WEEK_PREFIX = re.compile(r"^(上周|这周|本周|下周)")
+_WEEK_BARE = re.compile(r"^(?:的)?(?:事|事情|计划|安排|日程|事要做|要做的事|要做的事情)(?:是什么|有什么安排|怎么安排)?$")
+
+
+def _week_range(q, now):
+    """Return ``(start_date, end_date, label, rest)`` for a week question, else None."""
+    m = _WEEK_PREFIX.match(q)
+    if not m:
+        return None
+    rest = q[m.end():].lstrip("的")
+    if not rest:
+        return None
+    if any(p.match(rest) for p in (_PLAN, _AGENDA, _PLAN_FUTURE, _AGENDA_FUTURE, _DID, _SAID)) or _WEEK_BARE.match(rest):
+        today = now.date()
+        monday = today - dt.timedelta(days=today.weekday())
+        start = monday + dt.timedelta(days=7 * _WEEK_WORDS[m.group(1)])
+        label = m.group(1)
+        return start, start + dt.timedelta(days=7), label, rest
+    return None
+
 # Time-of-day narrowing: "今天上午有什么安排" / "昨天下午做了什么" / "明天晚上有什么安排".
 _PERIOD_WINDOWS = {"上午": (5, 12), "早上": (5, 10), "早晨": (5, 10), "中午": (11, 14), "下午": (12, 18),
                    "傍晚": (17, 20), "晚上": (18, 24), "夜里": (20, 24), "凌晨": (0, 6)}
@@ -218,6 +240,8 @@ def is_day_question(question):
         return _meal_is_past(q)
     if _explicit_day_rest(q, dt.datetime.combine(dt.date.today(), dt.time.min)) is not None:
         return True
+    if _week_range(q, dt.datetime.combine(dt.date.today(), dt.time.min)) is not None:
+        return True
     return _day_plan_alias(q)
 
 
@@ -238,6 +262,7 @@ class ArchiveBridge:
         self._now = None
         self._records = {}
         self._period_window = None
+        self._week_window = None
 
     # -- record builders (also used by the authoritative reader) -----------
     def _voice(self, day, entry, raw):
@@ -311,11 +336,21 @@ class ArchiveBridge:
     # -- snapshot and authoritative re-read --------------------------------
     @staticmethod
     def _extra_dates(question, now):
-        """Dates named explicitly outside the normal lookback window (max one)."""
+        """Dates named explicitly outside the normal lookback window.
+
+        A single explicit date (e.g. "12月18日") or every day of a named week
+        ("上周…"/"这周…"/"下周…") may fall outside the default 7-day lookback;
+        each is still bounded to the last 180 days.
+        """
         try:
-            found = _explicit_date(_clean(question), now)
+            q = _clean(question)
+            found = _explicit_date(q, now)
             if found is not None:
                 return [found[0]]
+            week = _week_range(q, now)
+            if week is not None:
+                start, end, _label, _rest = week
+                return [start + dt.timedelta(days=i) for i in range((end - start).days)]
         except Exception:
             pass
         return []
@@ -480,6 +515,63 @@ class ArchiveBridge:
             )
         return tuple(evidence[: self.max_evidence])
 
+    def _week_result(self, week, now):
+        """Answer a week-range question ("这周有什么安排" / "下周有哪些待办")."""
+        start, end, label, rest = week
+        records = [
+            r for r in self._records.values()
+            if r.owner == self.owner and r.state != "deleted" and r.kind in ("voice", "task")
+        ]
+        def when(r):
+            return r.due if r.kind == "task" else r.at
+        in_range = [r for r in records if when(r) is not None and start <= when(r).date() < end]
+        if _AGENDA.match(rest) or _AGENDA_FUTURE.match(rest):
+            tasks = [r for r in in_range if r.kind == "task" and r.state in ("open", "tentative", "done")]
+            tasks.sort(key=lambda r: (when(r), r.id))
+            items = self._verify(tasks)
+            if items:
+                parts = []
+                for e in items:
+                    due = e.due.strftime("%m月%d日 %H:%M") if e.due else ""
+                    parts.append(f"{due + '，' if due else ''}{e.excerpt.rstrip('。；; ')}")
+                return self._result(items, f"{label}的待办和提醒：" + "；".join(parts) + "。", "week_tasks")
+            return self._result((), "", "week_tasks")
+        if _DID.match(rest) or _SAID.match(rest):
+            # "上周做了什么" / "这周说了什么": all speech in the week, time ordered.
+            speech = sorted([r for r in in_range if r.kind == "voice" and r.state != "cancelled"],
+                            key=lambda r: (r.at, r.id))
+            items = self._verify(speech)
+            if items:
+                parts = [f"{e.when():%m月%d日 %H:%M} {e.excerpt.rstrip('。；; ')}" for e in items]
+                what = "做过的" if _DID.match(rest) else "说过的"
+                return self._result(items, f"{label}{what}：" + "；".join(parts) + "。", "week_speech")
+            return self._result((), "", "week_speech")
+        # Plan questions: explicit plans/tasks, one current head per corrected series.
+        plans = [
+            r for r in in_range
+            if r.kind == "task" or r.state in ("confirmed", "tentative", "open")
+        ]
+        heads = {}
+        for r in plans:
+            if not r.series:
+                heads[r.id] = r
+                continue
+            key = (r.at, r.revision, r.id)
+            if r.series not in heads or key > (heads[r.series].at, heads[r.series].revision, heads[r.series].id):
+                heads[r.series] = r
+        planned = sorted(heads.values(), key=lambda r: (when(r), r.id))
+        items = self._verify(planned)
+        if items:
+            parts = []
+            for e in items:
+                tag = {"tentative": "还没定，", "cancelled": "已取消，", "open": "待办，", "done": "已完成，"}.get(
+                    e.state, "")
+                when_text = e.when().strftime("%m月%d日 %H:%M") if e.kind == "voice" else (
+                    e.due.strftime("%m月%d日 %H:%M") if e.due else "")
+                parts.append((tag + (when_text + " " if when_text else "") + e.excerpt.rstrip("。；; ")))
+            return self._result(items, f"{label}的安排：" + "；".join(parts) + "。", "week_plan")
+        return self._result((), "", "week_plan")
+
     def _result(self, items, text, reason):
         if not items:
             return Result("insufficient", "这一天没有查到可核对的记录。", reason=reason)
@@ -491,6 +583,10 @@ class ArchiveBridge:
         q = _clean(question)
         if not q:
             return None
+        self._week_window = None
+        week = _week_range(q, now)
+        if week is not None:
+            return self._week_result(week, now)
         offset = 0
         future = False
         explicit = _explicit_date(q, now)
