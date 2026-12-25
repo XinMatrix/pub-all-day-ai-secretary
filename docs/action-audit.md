@@ -20,3 +20,11 @@
 
 - 没有接手机端确认界面与回执的审计展示；没有把审计接到维护页/远程汇聚；没有签名链或防篡改；没有对 `phone`/`remember`/`recall`/`remind` 的审计（只在 Desk 的 `calculate/storage/draft/confirm` 上挂钩）。
 - 审计路径由调用方给；本机后台已在 `电脑联调\demo23\background.py` 传 `--action-audit E:\Secretary80-Private\Audit\tools.jsonl`（2026-12-26 00:42 起），`/state maintenance.audit.enabled=true`，尚无工具调用故日志文件未生成；未做轮转、大小上限或保留期。
+
+## 追加：2026-12-26 凌晨 · 0.43 手机回执 + 维护页审计结果（S13）
+
+- 手机 `Tasks.java`：工具确认成功后显示「已存到电脑，未发送。回执 <前16位 hex>」，其中 `<前16位 hex>` 是 `SHA-256(票据)` 的前 16 位，与电脑 `action_audit.AuditLog.ticket_hash` **同一算法**，可在 `tools.jsonl` 里对照（日志仍不含正文/原始票据）。区分 `EXPIRED`（确认已过期，未保存）、`UNCERTAIN`（结果不确定，请到电脑核对草稿+回执）与其他失败。
+- `phone/TaskReceiptTest.java`：独立用 Python hashlib 预算的 `sha256("a"*48)[:16]=97daac0ee9998dfc` 校验 Java 端回执算法一致；在 JVM 直接运行通过（不打包进 APK）。
+- 维护页（`monitor.html`）：`/state maintenance.audit.outcomes` 的计数直接显示在页脚，如「审计 N 条（已保存 x · 待确认 y · 已过期 z…）」；只显示已有结果的非零项。
+- 版本 **0.43**（versionCode 43），原签名，APK SHA-256 `CBE432DD555FA3DB927E327598373019F65B35511AE23834E64A950387E9F4FA`；模拟器确认菜单「当前版本 0.43」、Today 页可打开、无崩溃；**真机/联网未实际触发草稿确认流**。
+- 未做：审计签名链/防篡改；不记录 phone/remember/recall/remind；手机仅显示摘要回执（不展示审计列表）。
