@@ -35,6 +35,10 @@ _STATE = {"安排": "confirmed", "待定": "tentative", "取消": "cancelled", "
 # everything else keeps the archive_rag rules.  None of these add model calls.
 _DAY_OFFSETS = {"今天": 0, "今日": 0, "今晚": 0, "今早": 0, "昨天": -1, "昨日": -1, "昨晚": -1, "前天": -2}
 _DAY_PREFIX = r"(?:今天|今日|今晚|今早|昨天|昨日|昨晚|前天)"
+# Future days are only meaningful for plans/tasks (you can ask what is
+# scheduled tomorrow); diary/said/meal/promise questions stay past/today only.
+_FUTURE_OFFSETS = {"明天": 1, "明日": 1, "后天": 2}
+_FUTURE_PREFIX = r"(?:明天|明日|后天)"
 _PLAN = re.compile(
     r"^(?:我|我们)?" + _DAY_PREFIX + r"?\s*(?:一天|整天)?\s*(?:我|我们)?\s*(?:都|还)?(?:有|安排了|安排)?(?:哪些|什么|啥)?\s*"
     r"(?:安排|计划|日程|行程|事要做|要做的事|要做的事情)(?:来着|啊|呀|呢|吗)?$"
@@ -63,6 +67,14 @@ _PROMISE = re.compile(
 )
 _DID = re.compile(
     r"^(?:我)?(?:今天|今日|昨天|昨日|前天)?\s*(?:都)?(?:干|做|忙)了?(?:些)?(?:什么|啥|哪些)(?:来着|啊|呀|呢)?$"
+)
+_PLAN_FUTURE = re.compile(
+    r"^(?:我|我们)?" + _FUTURE_PREFIX + r"\s*(?:一天|整天)?\s*(?:我|我们)?\s*(?:都|还)?(?:有|安排了|安排)?(?:哪些|什么|啥)?\s*"
+    r"(?:安排|计划|日程|行程|事要做|要做的事|要做的事情|事|事情|做什么|干什么|要做什么|要干什么)(?:是什么|来着|啊|呀|呢|吗)?$"
+)
+_AGENDA_FUTURE = re.compile(
+    r"^(?:我|我们)?" + _FUTURE_PREFIX + r"\s*(?:我|我们)?\s*(?:都|还)?(?:有|安排了|安排)?(?:哪些|什么|啥)?\s*"
+    r"(?:待办|任务|提醒|待办事项|提醒事项|承诺|答应的事|要做的事)(?:来着|啊|呀|呢|吗)?$"
 )
 _MEAL_SLOTS = {"早上": "早餐", "早饭": "早餐", "早餐": "早餐", "中午": "午餐", "午饭": "午餐",
                "午餐": "午餐", "晚上": "晚餐", "晚饭": "晚餐", "晚餐": "晚餐", "今晚": "晚餐", "今早": "早餐"}
@@ -99,7 +111,7 @@ def is_day_question(question):
     q = _clean(question)
     if not q:
         return False
-    if any(p.match(q) for p in (_PLAN, _AGENDA, _DIARY, _SAID, _PROMISE, _DID)):
+    if any(p.match(q) for p in (_PLAN, _AGENDA, _DIARY, _SAID, _PROMISE, _DID, _PLAN_FUTURE, _AGENDA_FUTURE)):
         return True
     if _MEAL.match(q):
         return _meal_is_past(q)
@@ -353,11 +365,17 @@ class ArchiveBridge:
         if not q:
             return None
         offset = 0
+        future = False
         m = re.search(_DAY_PREFIX, q)
         if m:
             offset = _DAY_OFFSETS[m[0]]
+        else:
+            mf = re.search(_FUTURE_PREFIX, q)
+            if mf:
+                offset = _FUTURE_OFFSETS[mf[0]]
+                future = True
         day = now.date() + dt.timedelta(days=offset)
-        label = {0: "今天", -1: "昨天", -2: "前天"}.get(offset, "")
+        label = {0: "今天", -1: "昨天", -2: "前天", 1: "明天", 2: "后天"}.get(offset, "")
         meal_dayword = _MEAL.match(q).group("day") if _MEAL.match(q) else None
         if meal_dayword in ("昨晚", "今晚"):
             label = "昨晚" if meal_dayword == "昨晚" else "今晚"
@@ -366,7 +384,7 @@ class ArchiveBridge:
         if _DIARY.match(q):
             items = self._verify(self._day_records(day, now, {"diary"}))
             return self._result(items, f"{label}的日记简介：{items[0].excerpt}" if items else "", "diary_overview")
-        if _PLAN.match(q) or _day_plan_alias(q):
+        if _PLAN.match(q) or _PLAN_FUTURE.match(q) or _day_plan_alias(q):
             records = [
                 r
                 for r in self._day_records(day, now, {"voice", "task"})
@@ -396,12 +414,14 @@ class ArchiveBridge:
                 return self._result(items, text, "day_plan")
             # No explicit confirmed/tentative plan: show the day's diary overview
             # (clearly labelled) rather than claiming there is nothing at all.
-            diary = self._verify(self._day_records(day, now, {"diary"}))
-            if diary:
-                text = f"{label}没有明确的安排记录；日记简介：{diary[0].excerpt}"
-                return self._result(diary, text, "day_plan_overview")
+            # A future day has no diary yet: report no explicit plan instead.
+            if not future:
+                diary = self._verify(self._day_records(day, now, {"diary"}))
+                if diary:
+                    text = f"{label}没有明确的安排记录；日记简介：{diary[0].excerpt}"
+                    return self._result(diary, text, "day_plan_overview")
             return self._result((), "", "day_plan")
-        if _AGENDA.match(q):
+        if _AGENDA.match(q) or _AGENDA_FUTURE.match(q):
             records = [
                 r for r in self._day_records(day, now, {"task"}) if r.state in ("open", "tentative", "done")
             ]

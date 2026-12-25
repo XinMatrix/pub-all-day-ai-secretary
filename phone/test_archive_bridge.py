@@ -273,6 +273,35 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(bridge.ask("今天都干了什么", NOW).reason, "day_did")
         self.assertEqual(bridge.ask("今天都干了什么", NOW).status, "insufficient")
 
+    def test_future_day_plan_and_tasks_route_locally(self):
+        from archive_bridge import is_day_question
+        from planner import Planner
+
+        tomorrow = NOW + dt.timedelta(days=1)
+        store = Planner(self.lab.memory.db.parent)
+        store.add("明天上午十点开会。", tomorrow.replace(hour=10, minute=0), self.owner)
+        store.add("后天去取快递。", (NOW + dt.timedelta(days=2)).replace(hour=9, minute=0), self.owner)
+        self.lab.agent = SimpleNamespace(plan=store, lock=threading.Lock())
+        bridge = ArchiveBridge(self.lab, self.owner)
+        for q in ("明天有什么安排", "明天我要做什么", "明天有哪些待办", "明天有什么提醒"):
+            res = bridge.ask(q, NOW)
+            self.assertEqual(res.status, "answered", q)
+            self.assertIn(res.reason, ("day_plan", "day_tasks"), q)
+            self.assertIn("开会", res.text, q)
+        after = bridge.ask("后天有什么安排", NOW)
+        self.assertEqual(after.reason, "day_plan")
+        self.assertIn("快递", after.text)
+        # Future-day diary/said/meal questions are NOT local lookups.
+        for q in ("明天日记简介", "明天我说了什么", "明天吃什么", "这周有什么安排", "下周有什么安排"):
+            self.assertFalse(is_day_question(q), q)
+        # A future day with nothing scheduled abstains rather than inventing.
+        empty = bridge.ask("后天有哪些待办", NOW)
+        self.assertIn(empty.status, ("answered", "insufficient"))
+        # Same future-day phrasing without tasks at all -> insufficient, no diary fallback.
+        bare = ArchiveBridge(self.lab, self.owner).ask("明天有什么安排", NOW + dt.timedelta(days=10))
+        self.assertEqual(bare.status, "insufficient")
+        self.assertEqual(bare.reason, "day_plan")
+
     def test_voice_record_original_time(self):
         row = self.voice("晚上吃火锅，去南街那家。", "晚上吃火锅，去南街那家。")
         bridge = ArchiveBridge(self.lab, self.owner)
