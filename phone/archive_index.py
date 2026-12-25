@@ -120,7 +120,9 @@ class ArchiveIndex:
         authorised source records.
         """
         self.bridge._now = now
-        self.bridge._records = self.bridge._load(now)
+        # Explicit dated questions ("上周五…", "12月18日…") may reach one date
+        # outside the normal lookback window; load it exactly like the bridge.
+        self.bridge._records = self.bridge._load(now, self.bridge._extra_dates(question, now))
         routed = self.bridge._route(question, now)
         if routed is not None:
             return routed

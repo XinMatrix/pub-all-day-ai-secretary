@@ -79,6 +79,68 @@ _AGENDA_FUTURE = re.compile(
 _MEAL_SLOTS = {"早上": "早餐", "早饭": "早餐", "早餐": "早餐", "中午": "午餐", "午饭": "午餐",
                "午餐": "午餐", "晚上": "晚餐", "晚饭": "晚餐", "晚餐": "晚餐", "今晚": "晚餐", "今早": "早餐"}
 
+# Explicit dates: "12月24日…" / "2026年12月24日…" / "上周五…" / "星期三…".
+_WEEK = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5, "日": 6, "天": 6}
+_EXPLICIT_MD = re.compile(r"^(?:(\d{4})年)?(\d{1,2})月(\d{1,2})[日号]")
+_EXPLICIT_YMD = re.compile(r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})")
+_EXPLICIT_WEEK = re.compile(r"^(上|这|本|下)?(?:周|星期)([一二三四五六日天])")
+_BARE_PLAN = re.compile(r"^(?:的)?(?:事|事情|计划|安排|日程|日记|日记简介)(?:是什么|有什么安排|怎么安排)?$")
+
+
+def _explicit_date(q, now):
+    """Return ``(date, label, rest)`` when the question names a date, else None."""
+    m = _EXPLICIT_MD.match(q) or _EXPLICIT_YMD.match(q)
+    if m:
+        year = int(m.group(1)) if m.group(1) else now.year
+        try:
+            date = dt.date(year, int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            return None
+        label = f"{date.month}月{date.day}日"
+        return date, label, q[m.end():]
+    m = _EXPLICIT_WEEK.match(q)
+    if m:
+        today = now.date()
+        monday = today - dt.timedelta(days=today.weekday())
+        delta = {"上": -7, "下": 7}.get(m.group(1) or "", 0)
+        date = monday + dt.timedelta(days=delta + _WEEK[m.group(2)])
+        return date, f"{date.month}月{date.day}日", q[m.end():]
+    return None
+
+
+def _day_form(q, *, past=False):
+    """True when ``q`` (date prefix already stripped) is a day-plan/diary/said/task form."""
+    if any(p.match(q) for p in (_PLAN, _AGENDA, _DIARY, _SAID, _PROMISE, _DID, _PLAN_FUTURE, _AGENDA_FUTURE)):
+        return True
+    if _BARE_PLAN.match(q):
+        return True
+    if _MEAL.match(q):
+        return _meal_is_past(q) or past
+    return False
+
+
+def _explicit_day_rest(q, now):
+    """Rest of an explicit-date question, or None if it is not a local day form.
+
+    A future date only accepts plan/task forms ("12月27日有什么安排"); diary,
+    said, meal and promise questions for a future date stay on the normal path.
+    """
+    found = _explicit_date(q, now)
+    if found is None:
+        return None
+    date, _label, rest = found
+    if not rest:
+        return None
+    if date > now.date():
+        if _PLAN.match(rest) or _PLAN_FUTURE.match(rest) or _AGENDA.match(rest) or _AGENDA_FUTURE.match(rest):
+            return rest
+        if _BARE_PLAN.match(rest) and not any(w in rest for w in ("日记",)):
+            return rest
+        return None
+    if _day_form(rest, past=date < now.date()):
+        return rest
+    return None
+
 
 def _clean(question):
     q = re.sub(r"[\s，,。！？!?、]+", "", question or "").replace("马斯克", "")
@@ -88,7 +150,8 @@ def _clean(question):
 
 def _day_plan_alias(q):
     """'今天的事' / '今天的计划是什么' etc. are plan questions too."""
-    return bool(re.fullmatch(_DAY_PREFIX + r"(?:的)?(?:事|事情|计划|安排|日程|日记)(?:是什么|有什么安排|怎么安排)?", q))
+    return bool(re.fullmatch(_DAY_PREFIX + r"(?:的)?(?:事|事情|计划|安排|日程|日记)(?:是什么|有什么安排|怎么安排)?", q)
+                or re.fullmatch(_FUTURE_PREFIX + r"(?:的)?(?:事|事情|计划|安排|日程|事要做|要做的事)(?:是什么|有什么安排|怎么安排)?", q))
 
 
 def _meal_is_past(q):
@@ -107,7 +170,11 @@ def _meal_is_past(q):
 
 
 def is_day_question(question):
-    """True for the small set of day-plan/diary/said/task questions."""
+    """True for the small set of day-plan/diary/said/task questions.
+
+    Also accepts an explicit date prefix ("12月24日有什么安排", "上周五说了什么",
+    "2026-12-24 日记") when the rest is one of the same day forms.
+    """
     q = _clean(question)
     if not q:
         return False
@@ -115,6 +182,8 @@ def is_day_question(question):
         return True
     if _MEAL.match(q):
         return _meal_is_past(q)
+    if _explicit_day_rest(q, dt.datetime.combine(dt.date.today(), dt.time.min)) is not None:
+        return True
     return _day_plan_alias(q)
 
 
@@ -205,15 +274,31 @@ class ArchiveBridge:
         )
 
     # -- snapshot and authoritative re-read --------------------------------
-    def _load(self, now):
+    @staticmethod
+    def _extra_dates(question, now):
+        """Dates named explicitly outside the normal lookback window (max one)."""
+        try:
+            found = _explicit_date(_clean(question), now)
+            if found is not None:
+                return [found[0]]
+        except Exception:
+            pass
+        return []
+
+    def _load(self, now, extra_dates=()):
         records = {}
         day = self.lab.day
         if day:
             remaining = 240
-            for i in range(self.days):
+            dates = [now.date() - dt.timedelta(days=i) for i in range(self.days)]
+            # An explicit dated question ("上周五…", "12月18日…") may reach one
+            # day outside the normal lookback window; load at most that one day.
+            for extra in extra_dates:
+                if extra not in dates and 0 <= (now.date() - extra).days <= 180:
+                    dates.append(extra)
+            for date in dates:
                 if remaining <= 0:
                     break
-                date = now.date() - dt.timedelta(days=i)
                 with day.lock:
                     path = day.path(date)
                     # DayBook is keyed by the paired phone.  A different owner
@@ -366,16 +451,25 @@ class ArchiveBridge:
             return None
         offset = 0
         future = False
-        m = re.search(_DAY_PREFIX, q)
-        if m:
-            offset = _DAY_OFFSETS[m[0]]
+        explicit = _explicit_date(q, now)
+        if explicit is not None:
+            # "12月24日有什么安排" / "上周五说了什么": route the explicit date
+            # and evaluate the rest of the sentence with the same day regexes.
+            day, label, q = explicit
+            future = day > now.date()
+            if not q:
+                return None
         else:
-            mf = re.search(_FUTURE_PREFIX, q)
-            if mf:
-                offset = _FUTURE_OFFSETS[mf[0]]
-                future = True
-        day = now.date() + dt.timedelta(days=offset)
-        label = {0: "今天", -1: "昨天", -2: "前天", 1: "明天", 2: "后天"}.get(offset, "")
+            m = re.search(_DAY_PREFIX, q)
+            if m:
+                offset = _DAY_OFFSETS[m[0]]
+            else:
+                mf = re.search(_FUTURE_PREFIX, q)
+                if mf:
+                    offset = _FUTURE_OFFSETS[mf[0]]
+                    future = True
+            day = now.date() + dt.timedelta(days=offset)
+            label = {0: "今天", -1: "昨天", -2: "前天", 1: "明天", 2: "后天"}.get(offset, "")
         meal_dayword = _MEAL.match(q).group("day") if _MEAL.match(q) else None
         if meal_dayword in ("昨晚", "今晚"):
             label = "昨晚" if meal_dayword == "昨晚" else "今晚"
@@ -507,7 +601,7 @@ class ArchiveBridge:
         if not isinstance(now, dt.datetime) or now.tzinfo is not None:
             raise ValueError("now must be a naive local datetime")
         self._now = now
-        self._records = self._load(now)
+        self._records = self._load(now, self._extra_dates(question, now))
         if not self._records:
             return None
         routed = self._route(question, now)

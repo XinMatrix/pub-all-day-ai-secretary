@@ -302,6 +302,42 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(bare.status, "insufficient")
         self.assertEqual(bare.reason, "day_plan")
 
+    def test_explicit_date_questions_route_to_that_date(self):
+        from archive_bridge import is_day_question
+
+        friday = dt.datetime(2026, 12, 18, 15, 0)
+        wednesday = dt.datetime(2026, 12, 16, 10, 0)
+        this_wednesday = dt.datetime(2026, 12, 23, 9, 0)
+        self.lab.day.record("下午三点开会。", "下午三点开会。", True, friday)
+        self.lab.day.record("去海边捡贝壳。", "去海边捡贝壳。", True, wednesday)
+        self.lab.day.record("上午去医院复查。", "上午去医院复查。", True, this_wednesday)
+        now = dt.datetime(2026, 12, 26, 18, 0)
+        bridge = ArchiveBridge(self.lab, self.owner, days=7)
+        # 8 days back is outside the 7-day window; the explicit date loads it.
+        for q in ("上周五有什么安排", "12月18日有什么安排", "2026年12月18日有什么安排", "上周五说了什么"):
+            self.assertTrue(is_day_question(q), q)
+            res = bridge.ask(q, now)
+            self.assertIsNotNone(res, q)
+            self.assertEqual(res.status, "answered", q)
+            self.assertIn("12月18日", res.text, q)
+        for q in ("上周三说了什么", "12月16日说了什么"):
+            self.assertTrue(is_day_question(q), q)
+            res = bridge.ask(q, now)
+            self.assertTrue(res is not None and res.status == "answered", q)
+            self.assertIn("12月16日", res.text, q)
+        # Bare weekday means this week's Wednesday.
+        self.assertTrue(is_day_question("周三有什么安排"))
+        res = bridge.ask("周三有什么安排", now)
+        self.assertIsNotNone(res)
+        self.assertEqual(res.status, "answered")
+        self.assertIn("12月23日", res.text)
+        # Date question with a non-local rest is not hijacked.
+        for q in ("上周五天气怎么样", "12月24日提醒我开会", "上周五帮我写首诗"):
+            self.assertFalse(is_day_question(q), q)
+        # Future explicit date: plan questions route, diary/said stay normal.
+        self.assertTrue(is_day_question("12月27日有什么安排"))
+        self.assertFalse(is_day_question("12月27日日记简介"))
+
     def test_voice_record_original_time(self):
         row = self.voice("晚上吃火锅，去南街那家。", "晚上吃火锅，去南街那家。")
         bridge = ArchiveBridge(self.lab, self.owner)

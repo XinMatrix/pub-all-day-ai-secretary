@@ -42,6 +42,18 @@ class ArchiveIndexTest(unittest.TestCase):
     def voice(self, raw, when=NOW):
         return self.lab.day.record(raw, raw, False, when)
 
+    def test_explicit_older_date_routes_through_persistent_index(self):
+        # An explicit date 8 days back is outside the default 7-day window.
+        self.lab.day.record("下午三点开会。", "下午三点开会。", True, dt.datetime(2026, 12, 18, 15, 0))
+        index = ArchiveIndex(self.lab, self.owner, self.private / "x.sqlite3", days=7)
+        try:
+            result = index.ask("上周五有什么安排", dt.datetime(2026, 12, 26, 18, 0))
+            self.assertEqual(result.status, "answered")
+            self.assertIn("12月18日", result.text)
+            self.assertIn("下午三点开会", result.text)
+        finally:
+            index.close()
+
     def memory(self, text, owner=None):
         import hashlib
 
