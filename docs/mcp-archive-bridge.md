@@ -26,6 +26,22 @@ info = export_dataset(lab, owner, r"<私有目录>\mcp-dataset.json", days=7)
 - 导出是**快照**：之后真实档案变化需重新导出；`mcp_archive.py` 每次工具调用重读数据集字节并在变化时重建内存索引，但不会自动回源。
 - **未做**：没有在真实 MCP 宿主（DSH/桌面客户端）中做工具调用演练；没有给 MCP 服务加设备认证/鉴权（`--owner` 仍是启动参数）；没有把导出接到线上 0.35 后台或手机入口；没有加密数据集。
 
+## 追加：2026-12-26 凌晨 · 导出操作者 CLI（S11）
+
+- `archive_mcp_bridge.py` 现在可直接作为 **CLI** 运行（无需手写 Python）：
+
+```powershell
+python -B -X utf8 phone/archive_mcp_bridge.py `
+  --archive-dir E:\Secretary80-Private\Audio --phone-file <配对 phone.pub> `
+  --memory-dir E:\Secretary80-Private\Memory [--plan-dir <含 plan.d80 的目录>] `
+  --out <私有目录>\dataset.json [--days 7]
+```
+
+- 仍只读当前 owner 的 DayBook/Memory/Planner（`plan-dir` 可选，提供提醒）；输出到**调用者给的私有路径**且是**明文**；只打印条数/来源数/截断数，不打印正文。不自动接后台或手机，需显式运行。
+- **真实数据实测**：导出得到 5 条记录 / 5 来源（3,139 字节），与已有 `E:\Secretary80-Private\McpExport\dataset.json` 的 id、文本与 source SHA-256 **逐条一致**；再用官方 MCP Python SDK 宿主检查该导出：`initialize=true`、3 个工具、`search_archive("火锅") count=2`、`read_ok=true`、`foreign_refused=true`、`describe_scope_ok=true`、`ok=true`。
+- 测试 `test_archive_mcp_cli.py` 2 项（当前 owner 的 voice/memory/task 都导出、无正文泄漏到输出；坏 phone 文件拒绝且不写）。
+- 仍未做：真实 MCP 宿主应用（只有官方 SDK stdio 客户端）；`--owner` 仍是启动参数不是认证；数据集明文、无自动轮换/加密。
+
 ## 验证
 
 `phone/test_archive_mcp_bridge.py` 2 项：导出只含当前 owner（他人的记忆/提醒不出现）；导出 JSON 符合 `secretary-mcp-archive/1`；真实启动 `mcp_archive.py` 子进程完成 `initialize` → `search_archive("麻食")` → `read_source` 命中原文，并用他人 ID 调用 `read_source` 得到 `isError`；长文本截断到 4000 且重复导出一致。全部使用合成数据、临时目录，不联网。

@@ -111,3 +111,56 @@ def export_dataset(lab, owner, path, *, days=7, now=None, max_records=5000):
         "owner": owner,
         "truncated": truncated,
     }
+
+def _cli(argv=None):
+    """Operator CLI: export the paired owner's archive to a private MCP dataset.
+
+    Explicit opt-in; writes a **plaintext** dataset to a caller-chosen private
+    path (outside the repository).  Prints counts only.
+    """
+    import argparse
+    import datetime as dt
+    from types import SimpleNamespace
+
+    from day_book import DayBook
+    from memory_store import MemoryStore
+    from planner import Planner
+    from archive_bridge import ArchiveBridge  # noqa: F401  (ensures imports work)
+
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--archive-dir", type=Path, required=True, help="private Audio dir (DayBook)")
+    parser.add_argument("--phone-file", type=Path, required=True, help="paired phone.pub (owner hash)")
+    parser.add_argument("--memory-dir", type=Path)
+    parser.add_argument("--plan-dir", type=Path, help="dir holding plan.d80 (optional)")
+    parser.add_argument("--out", type=Path, required=True, help="private output dataset path (plaintext)")
+    parser.add_argument("--days", type=int, default=7)
+    args = parser.parse_args(argv)
+    try:
+        owner = hashlib.sha256(args.phone_file.read_bytes()).hexdigest()[:24]
+    except Exception as exc:  # noqa: BLE001
+        print("失败:", type(exc).__name__, str(exc)[:160])
+        return 2
+    agent = None
+    if args.plan_dir is not None:
+        plan = Planner(args.plan_dir)
+        # ArchiveBridge reads reminders through lab.agent.plan + lab.agent.lock.
+        import threading
+        agent = SimpleNamespace(plan=plan, lock=threading.Lock())
+    lab = SimpleNamespace(
+        day=DayBook(args.archive_dir, args.phone_file),
+        phone=SimpleNamespace(file=args.phone_file),
+        memory=MemoryStore(args.memory_dir) if args.memory_dir else None,
+        agent=agent,
+    )
+    try:
+        info = export_dataset(lab, owner, args.out, days=max(1, min(180, args.days)))
+    except Exception as exc:  # noqa: BLE001
+        print("失败:", type(exc).__name__, str(exc)[:200])
+        return 1
+    print(f"已导出 {info['records']} 条记录 / {info['sources']} 个来源（截断 {info['truncated']} 条）→ {info['path']}")
+    print("提醒：这是明文快照，仅保存在这台电脑的私有目录；--owner 是启动参数而非认证。")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_cli())
