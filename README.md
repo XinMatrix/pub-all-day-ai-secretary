@@ -31,6 +31,11 @@
 
 ## 电脑版本记录
 
+### 0.44 · 屏幕详答、耳机/手机短答（2026-12-26）
+
+- 新增 `phone/quiet_reply.py`：语音回答较长时生成简短口语版（去掉 URL、Markdown、资料引用行，最多两句完整句并提示「其余内容在窗口里」；长到第一句超限时安全截断）。后台 `stream()` 的 `emit()` 在 `answer` 之外附加 `brief`（仅当更短）；手机 `Mic.java` 仍把完整 `answer` 记入屏幕对话记录，TTS 只念 `brief`（旧版/无 `brief` 时念原文）。
+- 测试 `test_quiet_reply.py` 5 项 + `test_bridge` 新增 `test_long_answer_keeps_full_text_and_adds_short_brief`（18 项通过）；版本 0.44，APK SHA-256 `52A8CD5A8F485E844258B57115751D3AF1E359E68F3974EE031CDDEE9BA74576`；后台 0.44 PID 14272；`verify_044.py` 通过。真机听感未测。
+
 ### 0.43 · 手机显示工具确认回执，维护页显示审计结果（2026-12-26）
 
 - 手机工具确认后显示「已存到电脑，未发送。回执 <hash>」（`SHA-256(票据)` 前 16 位，与 `action_audit.ticket_hash` 一致，可在 `tools.jsonl` 对照）；过期/不确定/其他失败分别提示。维护页页脚显示审计条数与已保存/待确认/已过期/已拒绝等结果计数。
