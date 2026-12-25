@@ -1241,6 +1241,18 @@ class Lab:
             self.desk.pending.clear()
             self.note("已解除手机关联")
             return web.Response(text="OK")
+        if (request.path == "/rebuild-index" and request.method == "POST"
+                and request.headers.get("X-Rebuild") == "yes"):
+            if (not self.research or not getattr(self.research, "archive_index_dir", None)
+                    or self.busy or self.text_busy or self.sync_busy or self.updating
+                    or self.index_jobs or self.recovering or (self.agent and self.agent.busy)):
+                raise web.HTTPConflict()
+            try:
+                generation = await asyncio.to_thread(self.research.rebuild_archive_index, datetime.datetime.now())
+            except Exception:
+                raise web.HTTPInternalServerError()
+            self.note("索引已重建")
+            return web.Response(text=f"OK {generation}")
         if request.path == "/stop" and request.method == "POST" and request.headers.get("X-Stop") == "yes":
             self.stop.set()
             return web.Response(text="OK")

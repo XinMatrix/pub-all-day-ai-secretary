@@ -53,7 +53,7 @@ summary{cursor:pointer;margin:22px 0}img{background:white;padding:12px;border-ra
 <small>最大收帧间隔 <span id="gap_ms">0</span> ms　·　已下发回答 <span id="replies">0</span> 次<br>间隔包含网络延迟，锁屏时间需另行核对。</small>
 <h2>最近动态</h2><div id="events" aria-live="polite"></div>
 </details></article></section>
-<footer><small id="policy">正在核对电脑记录状态</small><button id="stop">停止电脑服务</button></footer>
+<footer><small id="policy">正在核对电脑记录状态</small><button id="rebuild" hidden>重建本地索引</button><button id="stop">停止电脑服务</button></footer>
 </main><script>
 const el=id=>document.getElementById(id);
 async function poll(){
@@ -83,6 +83,7 @@ async function poll(){
  }
  el('phone').textContent=s.relay&&!s.linked?'请扫码连接手机。':!s.personal?'':s.linked?(s.relay?'已配对。0.26 中转版可用移动数据对话、同步和更新。':'已认出你的手机，下次会自动连接。'):'打开手机上的秘书，首次连接会自动记住这台手机。';
  el('forget').hidden=!s.linked||s.busy||s.updating;
+ el('rebuild').hidden=!s.archive_index||s.busy||s.updating;
  if(s.updating) el('phone').textContent='手机正在下载更新，请保持连接。';
  el('policy').textContent=(s.archive?'录音加密保存 · 本轮已存 '+(s.saved||0)+' 段':s.agent?'不保存录音 · 后台运行':'短测不保存录音 · 两小时后退出')+
  ' · 已识别语音 '+((s.asr_ms||0)/1000).toFixed(1)+' 秒'+
@@ -139,5 +140,12 @@ el('forget').onclick=async()=>{
  await poll();
 };
 el('stop').onclick=async()=>{if(confirm('关闭电脑服务？')) await fetch('/stop',{method:'POST',headers:{'X-Stop':'yes'}})};
+el('rebuild').onclick=async()=>{
+ if(!confirm('从授权资料重建本地索引？不会改动原始记录。'))return;
+ el('rebuild').disabled=true;
+ try{const r=await fetch('/rebuild-index',{method:'POST',headers:{'X-Rebuild':'yes'}});
+  alert(r.ok?'索引已重建':'现在不能重建（可能正忙或未启用索引）。');await poll();}
+ finally{el('rebuild').disabled=false;}
+};
 poll();setInterval(poll,1000);
 </script></html>

@@ -247,6 +247,44 @@ class Research:
             except Exception:
                 pass
 
+    def rebuild_archive_index(self, now):
+        """Rebuild the persistent per-owner index from the authoritative archive.
+
+        Runs on the same dedicated worker thread as all other index access.
+        Returns the new index generation, or None when indexing is disabled.
+        """
+        pool = getattr(self, "_archive_pool", None)
+        if pool is None:
+            import concurrent.futures
+
+            pool = concurrent.futures.ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="secretary-archive"
+            )
+            self._archive_pool = pool
+        return pool.submit(self._rebuild_archive_index_on_worker, now).result()
+
+    def _rebuild_archive_index_on_worker(self, now):
+        if not self.archive_index_dir:
+            return None
+        from archive_index import ArchiveIndex, owner_index_path
+
+        owner = owner_id(self.lab.phone)
+        with self._archive_lock:
+            self._close_index_locked()
+            path = owner_index_path(self.archive_index_dir, owner)
+            index = ArchiveIndex(self.lab, owner, path, days=self.archive_days, encoder=self.encoder)
+            try:
+                generation = index.rebuild(now)
+            except Exception:
+                try:
+                    index.close()
+                except Exception:
+                    pass
+                raise
+            self._archive_index = index
+            self._archive_index_owner = owner
+            return generation
+
     def close_archive_index(self):
         pool = getattr(self, "_archive_pool", None)
         if pool is None:
