@@ -148,9 +148,18 @@ $env:SECRETARY_HYBRID_TEST_MODEL='<模型目录>'
 - `python -m py_compile phone/archive_rag.py phone/archive_rag_demo.py phone/test_archive_rag.py` 退出码 0。
 - `git status --short` 中本轮新增仅 `?? phone/archive_rag.py`、`?? phone/archive_rag_demo.py`、`?? phone/test_archive_rag.py`、`?? docs/archive-rag.md`；未 `git add`/`commit`/`push`。
 
+## 接入真实档案（2026-12-25 晚，实验，默认关闭）
+
+`phone/archive_bridge.py` 是 `archive_rag.py` 到现有本机资料的只读适配层：只读取**当前配对设备**的 `DayBook` 语音条目/日记简介、`MemoryStore` 中有归属的记忆、`Planner` 中有归属的提醒；转成 `ArchiveRecord` 后走与上面相同的授权、回读、指纹和最小证据流程。它不联网、不调用模型、不写入或删除资料，敏感格式（`web_answer.SECRET`）的记录不进入索引。
+
+- **显式开关**：`bridge.py` 新增 `--archive-rag`（默认关闭）与 `--archive-days N`（1–180，默认 7）。不传时 `Research` 行为与 0.35 相同。`Research(..., archive_rag=True)` 时，`intent.kind == "local"` 的问题先调用 `ArchiveBridge.ask`；桥有数据时其结果（answered / clarify / insufficient）即最终本地结果，不再被旧关键词路径绕过；桥无数据（返回 None）才回退旧的 0.32 路径。`denied` 直接返回不查询。
+- **提醒时间**：`Planner` 只保存提醒到期时刻，没有创建时间；桥把记录的 `at` 设为 `min(due, now)`（到期时间保留在 `due`），否则未来提醒会被当成“未来记录”而无法查询。`series` 只对 `DayBook` 的餐食安排按 `meal/日期/餐次` 关联（与 0.29 的改口规则一致）；其他来源不凭相似度猜更正。
+- **真实档案只读 smoke**：以配对 `phone.pub` 的 owner 读取近 7 天日记目录，仅打印计数与状态：得到 5 条记录（diary 2、voice 3）；合成问题「今天有什么安排」「今天日记简介」「我的手机号是多少」等均 `insufficient`，未输出任何原文。**现有短句还覆盖不了「今天有什么安排/日记简介」等口语问法**，这是下一步要补的 query 映射，不能当作真实资料问答已通过。
+- **回归**：`test_archive_bridge.py` 14 项（合成数据、无网络）；`test_research` + `test_archive_bridge` 30 项、`test_research` + `test_bridge` + `test_archive_bridge` 46 项通过；voice 45、memory 41 通过。另 `test_archive_bridge_live.py` 是默认跳过的可选只读 smoke（需设 `SECRETARY_ARCHIVE_BRIDGE_LIVE`、`SECRETARY_ARCHIVE_BRIDGE_DIR`、`SECRETARY_ARCHIVE_BRIDGE_MEMORY`），本次实测 1 项通过、只打印计数。正式后台启动参数与线上 0.35 行为**未切换**，未改手机包、未改固件。
+
 ## 与现有 `research.py`（0.32）的关系与边界
 
-- **未接入线上。** `research.py`、`web_answer.py`、`hybrid_memory.py`、`hybrid_sources.py` 等既有文件一行未改，线上行为仍是 0.32。本模块是独立文件、独立入口、独立测试，不被任何线上代码导入。
+- **未默认接入线上。** `research.py` 只在 `archive_rag=True`（`--archive-rag`）时调用 `archive_bridge.py`，默认行为仍与 0.35 一致；`web_answer.py`、`hybrid_memory.py`、`hybrid_sources.py` 等未改。正式后台未加 `--archive-rag`，未重启，未切换线上。
 - **未用真实资料。** 所有测试、demo 记录都由 `archive_rag_demo.py` 的 `fixtures()` 在代码中生成并标注虚构；没有读取 DayBook、`MemoryStore`、`Planner`、手机快照、OBS 或任何用户路径。
 - **未接 OBS 附件/归档存储。** `locator` 只是不透明字符串占位；没有对象存储、加密原件、版本恢复、附件或 PDF/图片读取；没有持久化索引或同步。
 - **不代表真实模型生成质量。** 答复由本地确定性摘要与抽取拼装；可选 composer 只验证了"只收到最小证据"这一边界。没有接任何 LLM，也不评估自然语言生成质量。可选向量是本地 BGE-small-zh ONNX，且只对词项候选重排。

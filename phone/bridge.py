@@ -1239,6 +1239,10 @@ def main(meter=None):
     parser.add_argument("--opus-dll", type=Path, help="Trusted locally built libopus DLL")
     parser.add_argument("--wake-model", type=Path)
     parser.add_argument("--hybrid-model", type=Path)
+    parser.add_argument("--archive-rag", action="store_true",
+                        help="Opt in to evidence-first local RAG over this phone's archive")
+    parser.add_argument("--archive-days", type=int, default=7,
+                        help="Lookback days for --archive-rag (1..180, default 7)")
     parser.add_argument("--archive-dir", type=Path)
     parser.add_argument("--memory-dir", type=Path)
     parser.add_argument("--background", action="store_true", help="Run phone jobs for the selected profile")
@@ -1256,9 +1260,13 @@ def main(meter=None):
     from memory_store import MemoryStore
     memory = MemoryStore(args.memory_dir) if args.memory_dir else None
     lab = Lab(args.work, key, archive, meter, memory, personal=args.personal)
+    if lab.research:
+        lab.research.archive_rag = bool(args.archive_rag)
+        lab.research.archive_days = max(1, min(180, args.archive_days))
     if args.hybrid_model and lab.research:
         try:
-            lab.research=Research(lab,args.hybrid_model)
+            lab.research=Research(lab,args.hybrid_model, archive_rag=args.archive_rag,
+                                  archive_days=max(1, min(180, args.archive_days)))
         except Exception:
             lab.note("本地向量模型未就绪，使用关键词检索")
     if args.background and not (args.library_dir and args.personal):

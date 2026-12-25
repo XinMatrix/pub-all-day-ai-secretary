@@ -168,11 +168,31 @@ class Followup:
 
 
 class Research:
-    def __init__(self, lab, model=None):
+    def __init__(self, lab, model=None, archive_rag=False, archive_days=7):
         self.lab = lab
         self.lock = threading.Lock()
         self.encoder = Encoder(model) if model else None
         self.owner = None
+        # Opt-in: only --archive-rag turns on the evidence-first local RAG over
+        # the real DayBook/MemoryStore/Planner.  Default behaviour stays 0.32.
+        self.archive_rag = bool(archive_rag)
+        self.archive_days = archive_days
+
+    def archive_answer(self, prompt, now):
+        """Answer a local question from the paired owner's archive, or None.
+
+        The caller has already validated the question is a local intent and
+        contains no secret pattern.  Nothing here leaves the PC.
+        """
+        from archive_bridge import ArchiveBridge
+
+        bridge = ArchiveBridge(
+            self.lab,
+            owner_id(self.lab.phone),
+            days=self.archive_days,
+            encoder=self.encoder,
+        )
+        return bridge.ask(prompt, now)
 
     def catalog(self, scope, now, days):
         """Read bounded directory entries, never scan historic raw transcripts for a question."""
@@ -332,6 +352,22 @@ class Research:
         if intent.kind in ("mixed", "local"):
             if not intent.query or SECRET.search(intent.query):
                 return result("请用不含敏感信息的关键词查询。"), None
+            if intent.kind == "local" and self.archive_rag:
+                # Opt-in evidence-first local answer over the real archive.
+                # It is local-only and never calls the network.  When the
+                # bridge has data, its result is authoritative (including
+                # insufficient/denied) so the older keyword path cannot
+                # bypass the stricter evidence checks.  Only a bridge with no
+                # data (None) falls back to the 0.32 path below.
+                try:
+                    found = await asyncio.wait_for(
+                        asyncio.to_thread(self.archive_answer, intent.query, now), 8
+                    )
+                except Exception:
+                    found = None
+                if found is not None:
+                    reply = result(found.text, "\n".join(e.cite() for e in found.evidence))
+                    return reply, None
             try:
                 hits, ref = await asyncio.wait_for(asyncio.to_thread(self.retrieve, intent, now), 8)
             except Exception:
