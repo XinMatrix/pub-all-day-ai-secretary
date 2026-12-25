@@ -8,6 +8,8 @@
 
 **0.35 电脑后台修订**　修复语音对话中首问能答、继续追问却可能收到空白回复的问题。后台把之前说过的回答按模型要求的 JSON 格式传入下一轮。手机和耳麦共用这项修复，手机端无需更新。可先问时间，再问一个新问题，最后用“那明天呢”一类短句验证上下文。
 
+**离线实验（未接入线上 0.35）**　只用虚构数据、不改现有线上行为：混合记忆的 SQLite 增量索引与冻结盲测（[说明](docs/hybrid-blind2.md)）、跨库本地可追溯 RAG（[说明](docs/archive-rag.md)）、独立只读档案 MCP 服务（[说明](docs/mcp-archive.md)）。三者均未接真实档案、手机权限、OSS 或付费模型；线上 0.35 与手机安装包未变。
+
 ## 仓库导航
 
 | 目录 | 从哪里开始 |
@@ -28,6 +30,14 @@
 | [docs/](docs/) | 研发清单、硬件方案、接入与迁移说明 |
 
 ## 电脑版本记录
+
+### 2026-12-25 离线实验 · 混合记忆增量索引、跨库 RAG 与独立只读 MCP
+
+- **混合记忆增量索引与冻结盲测**（[docs/hybrid-blind2.md](docs/hybrid-blind2.md)）：`phone/hybrid_incremental.py` 提供单所有者 SQLite 文件型索引，支持增量 upsert、删除墓碑、撤权、重建与持久化重开。`phone/hybrid_blind2.py` 是冻结的虚构语料：3 台设备/59 键/86 题（47 有答案、39 应拒答）。首次运行词项/语义/混合 top1 均 47/47，正确拒答 37/39、38/39、37/39，混合中位约 4.3 ms；增量索引与内存 Index 在三种模式下 86/86 题 top-k 与通道一致。`test_incremental_memory.py` 43 项通过（含 2 项真实模型用例）。未接入线上。
+- **跨库本地 RAG**（[docs/archive-rag.md](docs/archive-rag.md)）：`phone/archive_rag.py` 先按授权快照过滤再检索，逐条回读原文与指纹，默认最多 3 条（硬上限 5）证据，支持冲突澄清、无证据拒猜、注入抵抗与多设备隔离；`archive_rag_demo.py` 用 20 条虚构记录演示。`test_archive_rag.py` 35 项通过（无模型时 3 项跳过）。未接真实资料、OBS 或线上 `research.py`。
+- **独立只读档案 MCP**（[docs/mcp-archive.md](docs/mcp-archive.md)）：`phone/mcp_archive.py` 是 stdio JSON-RPC 服务端，工具为 `search_archive`、`read_source`、`describe_scope`，按 `--owner` 隔离、回读核指纹、审计只记哈希与长度，不提供文件/命令/写/删/发工具。`test_mcp_archive.py` 37 项通过（无模型时 1 项跳过）。未在真实 MCP 宿主中实测。
+- **耳机线控键核验**：按 Mind 官方原理图 V1.1 核对，J2 的 `HP_DETECT` 只是插头插入检测（接 WM8960 RINPUT3/JD3），未到 ESP32，0.5.1 固件无物理按键驱动；现有硬件读不到线控键，详见 [docs/turns.md](docs/turns.md#耳机键的接入边界)。
+- 既有 voice 45 项、memory 41 项与 Node 7 项基线保持通过；手机 0.35 安装包、后台 0.35 与固件 0.5.1 未变更。
 
 ### 0.32 · 联网搜索、混合记忆与出处核对
 

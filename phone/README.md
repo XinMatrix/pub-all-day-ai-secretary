@@ -2,6 +2,13 @@
 
 先看[研发清单](../docs/roadmap.md)。日常语音保留 Android 麦克风。0.26 中转版在家和外出都默认使用加密 TCP 中转。0.23 增加可选的 Windows 登录后台模式。
 
+## 2026-12-25 离线实验（未接入线上 0.35）
+
+- [混合记忆增量索引与冻结盲测](../docs/hybrid-blind2.md)：`hybrid_incremental.py`（SQLite 文件型索引，增量、撤权、重建）、`hybrid_blind2.py`（3 设备/59 键/86 题）、`test_incremental_memory.py`（43 项）。
+- [跨库本地可追溯 RAG](../docs/archive-rag.md)：`archive_rag.py`、`archive_rag_demo.py`、`test_archive_rag.py`（35 项）；授权先于检索、回读原文与指纹、最小证据、冲突澄清与拒猜。
+- [独立只读档案 MCP](../docs/mcp-archive.md)：`mcp_archive.py`（stdio JSON-RPC：`search_archive`、`read_source`、`describe_scope`）、`mcp_archive_demo.json`、`test_mcp_archive.py`（37 项）。
+- 以上均只用虚构数据，不读真实档案、不联网、不调用付费模型，也不改既有语音/手机/后台行为。耳机线控键核验见 [docs/turns.md](../docs/turns.md#耳机键的接入边界)。
+
 ## 0.35 耳麦唤醒与提示
 
 先更新电脑，再在手机设置中检查更新。耳麦独立使用第二个起始位置进行唤醒词检测，仍用原模型和阈值。手机显示按键或语音唤醒结果，双响回执只代表发送状态。详见[检测与回归](../docs/phone-headset.md)。

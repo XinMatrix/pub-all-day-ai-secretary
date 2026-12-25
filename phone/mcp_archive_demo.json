@@ -1,0 +1,292 @@
+{
+  "format": "secretary-mcp-archive/1",
+  "description": "全部为代码生成的虚构档案，仅用于离线 MCP 服务演示与测试；不含真实个人、设备或机构信息。records[].source 指向 sources[] 中的受控内嵌原文快照，二者文本须逐字一致；sha256 是该快照指纹。",
+  "records": [
+    {
+      "id": "a-voice-parcel",
+      "owner": "synthetic-A",
+      "kind": "voice",
+      "at": "2032-06-13T09:12:00",
+      "text": "周六上午十点去松石驿站取纸箱，带上取件码。",
+      "state": "confirmed",
+      "revision": 1,
+      "source": "src-a-voice-parcel",
+      "tags": "寄件 取件"
+    },
+    {
+      "id": "a-diary-rain",
+      "owner": "synthetic-A",
+      "kind": "diary",
+      "at": "2032-06-13T21:40:00",
+      "text": "傍晚下了小雨，把阳台上的薄毯收进了柜子。",
+      "state": "observed",
+      "revision": 1,
+      "source": "src-a-diary-rain",
+      "tags": "天气"
+    },
+    {
+      "id": "a-diary-vet",
+      "owner": "synthetic-A",
+      "kind": "diary",
+      "at": "2032-06-12T15:05:00",
+      "text": "小猫在松林宠物医院接种了第二针疫苗。",
+      "state": "observed",
+      "revision": 1,
+      "source": "src-a-diary-vet",
+      "tags": "宠物"
+    },
+    {
+      "id": "a-memory-tea",
+      "owner": "synthetic-A",
+      "kind": "memory",
+      "at": "2032-06-10T08:05:00",
+      "text": "我喜欢茉莉花茶，不加糖；虚构口令是蓝莓纸鹤。",
+      "state": "confirmed",
+      "revision": 1,
+      "source": "src-a-memory-tea",
+      "tags": "口味"
+    },
+    {
+      "id": "a-task-stamp",
+      "owner": "synthetic-A",
+      "kind": "task",
+      "at": "2032-06-14T07:30:00",
+      "text": "把借来的蓝色印章还到纸飞机书店。",
+      "state": "open",
+      "revision": 1,
+      "source": "src-a-task-stamp",
+      "due": "2032-06-16T18:00:00",
+      "tags": "待办"
+    },
+    {
+      "id": "a-task-done",
+      "owner": "synthetic-A",
+      "kind": "task",
+      "at": "2032-06-12T16:20:00",
+      "text": "给自行车链子上油。",
+      "state": "done",
+      "revision": 1,
+      "source": "src-a-task-done",
+      "tags": "待办"
+    },
+    {
+      "id": "a-plan-old",
+      "owner": "synthetic-A",
+      "kind": "voice",
+      "at": "2032-06-12T10:00:00",
+      "text": "周日下午去青柠公园划船，三号码头集合。",
+      "state": "confirmed",
+      "revision": 1,
+      "source": "src-a-plan-old",
+      "series": "a-park-trip",
+      "tags": "出行"
+    },
+    {
+      "id": "a-plan-new",
+      "owner": "synthetic-A",
+      "kind": "voice",
+      "at": "2032-06-13T18:30:00",
+      "text": "更正：周日不去青柠公园了，改为上午去松石驿站取纸箱。",
+      "state": "confirmed",
+      "revision": 1,
+      "source": "src-a-plan-new",
+      "series": "a-park-trip",
+      "tags": "出行"
+    },
+    {
+      "id": "a-deleted-note",
+      "owner": "synthetic-A",
+      "kind": "diary",
+      "at": "2032-06-11T12:00:00",
+      "text": "",
+      "state": "deleted",
+      "revision": 2,
+      "source": "src-a-deleted-note",
+      "tags": "作废"
+    },
+    {
+      "id": "b-voice-key",
+      "owner": "synthetic-B",
+      "kind": "voice",
+      "at": "2032-06-13T08:20:00",
+      "text": "备用的铜钥匙放在书柜第二层的蓝色铁盒里。",
+      "state": "confirmed",
+      "revision": 1,
+      "source": "src-b-voice-key",
+      "tags": "家中"
+    },
+    {
+      "id": "b-diary-soup",
+      "owner": "synthetic-B",
+      "kind": "diary",
+      "at": "2032-06-12T19:15:00",
+      "text": "晚饭煮了南瓜汤，放了两片姜。",
+      "state": "observed",
+      "revision": 1,
+      "source": "src-b-diary-soup",
+      "tags": "晚餐"
+    },
+    {
+      "id": "b-memory-plant",
+      "owner": "synthetic-B",
+      "kind": "memory",
+      "at": "2032-06-09T09:00:00",
+      "text": "薄荷盆栽每天早晨浇半杯水。",
+      "state": "confirmed",
+      "revision": 1,
+      "source": "src-b-memory-plant",
+      "tags": "植物"
+    },
+    {
+      "id": "b-task-kettle",
+      "owner": "synthetic-B",
+      "kind": "task",
+      "at": "2032-06-14T08:00:00",
+      "text": "把旧水壶送到修理铺换密封圈。",
+      "state": "open",
+      "revision": 1,
+      "source": "src-b-task-kettle",
+      "due": "2032-06-15T17:00:00",
+      "tags": "待办"
+    },
+    {
+      "id": "b-task-cancel",
+      "owner": "synthetic-B",
+      "kind": "task",
+      "at": "2032-06-11T11:00:00",
+      "text": "周五的露天电影改期，不用去了。",
+      "state": "cancelled",
+      "revision": 1,
+      "source": "src-b-task-cancel",
+      "tags": "待办"
+    }
+  ],
+  "sources": [
+    {
+      "id": "src-a-voice-parcel",
+      "owner": "synthetic-A",
+      "kind": "voice",
+      "at": "2032-06-13T09:12:00",
+      "revision": 1,
+      "text": "周六上午十点去松石驿站取纸箱，带上取件码。",
+      "sha256": "c0de19dad62f8fce586113a8c7aefd705afeab1ba57be0eb7d4fb57b3913ba52"
+    },
+    {
+      "id": "src-a-diary-rain",
+      "owner": "synthetic-A",
+      "kind": "diary",
+      "at": "2032-06-13T21:40:00",
+      "revision": 1,
+      "text": "傍晚下了小雨，把阳台上的薄毯收进了柜子。",
+      "sha256": "d3e12fbb8ba2b951d651e6609208a700ba112256feefe3286574e907a2c546e5"
+    },
+    {
+      "id": "src-a-diary-vet",
+      "owner": "synthetic-A",
+      "kind": "diary",
+      "at": "2032-06-12T15:05:00",
+      "revision": 1,
+      "text": "小猫在松林宠物医院接种了第二针疫苗。",
+      "sha256": "c8f64eb46f75ef3f8b2ee762f6b613ed8fcd28596e8619d6dda3edf25147c19b"
+    },
+    {
+      "id": "src-a-memory-tea",
+      "owner": "synthetic-A",
+      "kind": "memory",
+      "at": "2032-06-10T08:05:00",
+      "revision": 1,
+      "text": "我喜欢茉莉花茶，不加糖；虚构口令是蓝莓纸鹤。",
+      "sha256": "37ac157c87b391ec44ceb2bd9b8279f3965a2a90003590001833df843e9a7a6d"
+    },
+    {
+      "id": "src-a-task-stamp",
+      "owner": "synthetic-A",
+      "kind": "task",
+      "at": "2032-06-14T07:30:00",
+      "revision": 1,
+      "text": "把借来的蓝色印章还到纸飞机书店。",
+      "sha256": "07276fa22c2539e4a579bfeac2f8d1db9905065be527d45e4de58c56ae21e383"
+    },
+    {
+      "id": "src-a-task-done",
+      "owner": "synthetic-A",
+      "kind": "task",
+      "at": "2032-06-12T16:20:00",
+      "revision": 1,
+      "text": "给自行车链子上油。",
+      "sha256": "579e5ccfc723f4e14fe4a931ab65be9c83eb45ac5fc2468f7205674626429039"
+    },
+    {
+      "id": "src-a-plan-old",
+      "owner": "synthetic-A",
+      "kind": "voice",
+      "at": "2032-06-12T10:00:00",
+      "revision": 1,
+      "text": "周日下午去青柠公园划船，三号码头集合。",
+      "sha256": "88625193b0fa869ddb3d65e0d3c059cb50037b9969866a5cbbd57f6b40d91045"
+    },
+    {
+      "id": "src-a-plan-new",
+      "owner": "synthetic-A",
+      "kind": "voice",
+      "at": "2032-06-13T18:30:00",
+      "revision": 1,
+      "text": "更正：周日不去青柠公园了，改为上午去松石驿站取纸箱。",
+      "sha256": "2082e0f27c0992191cb39a9b91ae9d976aae05b16cd1e8e6d5112a23a2331d80"
+    },
+    {
+      "id": "src-a-deleted-note",
+      "owner": "synthetic-A",
+      "kind": "diary",
+      "at": "2032-06-11T12:00:00",
+      "revision": 2,
+      "text": "（该条已撤下，原文快照不对外提供）",
+      "sha256": "949d5679ee1502c0261992231f347c831ba421a79a698e4847e1e26ea4f8d833"
+    },
+    {
+      "id": "src-b-voice-key",
+      "owner": "synthetic-B",
+      "kind": "voice",
+      "at": "2032-06-13T08:20:00",
+      "revision": 1,
+      "text": "备用的铜钥匙放在书柜第二层的蓝色铁盒里。",
+      "sha256": "d3327e44c6116766db9d74b1d5451659e5c72cfaa6c8500b2b2daf0647c3da25"
+    },
+    {
+      "id": "src-b-diary-soup",
+      "owner": "synthetic-B",
+      "kind": "diary",
+      "at": "2032-06-12T19:15:00",
+      "revision": 1,
+      "text": "晚饭煮了南瓜汤，放了两片姜。",
+      "sha256": "0aa199462c9e3c44b94116218a7b3aa3927e9a5b41b2982b042f843683a14e6c"
+    },
+    {
+      "id": "src-b-memory-plant",
+      "owner": "synthetic-B",
+      "kind": "memory",
+      "at": "2032-06-09T09:00:00",
+      "revision": 1,
+      "text": "薄荷盆栽每天早晨浇半杯水。",
+      "sha256": "fa0af53c325ed89d5b0386892a6c6956be08ddc3d1c3d93b4fc8823a895b8998"
+    },
+    {
+      "id": "src-b-task-kettle",
+      "owner": "synthetic-B",
+      "kind": "task",
+      "at": "2032-06-14T08:00:00",
+      "revision": 1,
+      "text": "把旧水壶送到修理铺换密封圈。",
+      "sha256": "1d66a349436b1569a1e497058aa663d297618ed64be4118db9fcacaf28210e60"
+    },
+    {
+      "id": "src-b-task-cancel",
+      "owner": "synthetic-B",
+      "kind": "task",
+      "at": "2032-06-11T11:00:00",
+      "revision": 1,
+      "text": "周五的露天电影改期，不用去了。",
+      "sha256": "2ad013f7adbbef8d5a0c13a9ffa1a52c45ac811b3ebf11f9a7eaec4be1d2c9d4"
+    }
+  ]
+}
