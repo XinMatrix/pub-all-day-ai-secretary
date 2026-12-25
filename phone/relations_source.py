@@ -194,3 +194,64 @@ def seed_from_dict(store, data):
             store.relations.items[i["name"]].history.append(old)
     store.save()
     return store
+
+
+def _cli(argv=None):
+    """Explicit relation management (owner = paired phone owner id).
+
+    Examples:
+      python relations_source.py --dir <private> --owner <owner> add-item 备用钥匙 玄关抽屉 --alias 门钥匙 --tag 开门
+      python relations_source.py --dir <private> --owner <owner> move 备用钥匙 书房抽屉
+      python relations_source.py --dir <private> --owner <owner> list
+      python relations_source.py --dir <private> --owner <owner> ask 备用钥匙在哪
+    """
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dir", type=Path, required=True, help="私有关系目录（不在仓库内）")
+    parser.add_argument("--owner", required=True, help="当前配对手机的 owner id")
+    sub = parser.add_subparsers(dest="command", required=True)
+    add = sub.add_parser("add-item")
+    add.add_argument("name")
+    add.add_argument("location", nargs="?", default="")
+    add.add_argument("--alias", action="append", default=[])
+    add.add_argument("--tag", action="append", default=[])
+    addp = sub.add_parser("add-person")
+    addp.add_argument("name")
+    addp.add_argument("--alias", action="append", default=[])
+    addp.add_argument("--note", default="")
+    move = sub.add_parser("move")
+    move.add_argument("name")
+    move.add_argument("location")
+    forget = sub.add_parser("forget")
+    forget.add_argument("name")
+    sub.add_parser("list")
+    ask = sub.add_parser("ask")
+    ask.add_argument("question")
+    args = parser.parse_args(argv)
+    store = RelationsStore(args.dir, args.owner)
+    now = dt.datetime.now().replace(microsecond=0)
+    if args.command == "add-item":
+        item = store.add_item(args.name, args.location, aliases=tuple(args.alias), tags=tuple(args.tag), confirmed_at=now)
+        print(f"已记录 {item.name} → {item.location or '（无位置）'}")
+    elif args.command == "add-person":
+        p = store.add_person(args.name, aliases=tuple(args.alias), note=args.note, confirmed_at=now)
+        print(f"已记录人物 {p.name}")
+    elif args.command == "move":
+        item = store.move_item(args.name, args.location, confirmed_at=now)
+        print(f"已移动 {item.name} → {item.location}")
+    elif args.command == "forget":
+        print("已遗忘" if store.forget_item(args.name) else "没有这条物品记录")
+    elif args.command == "ask":
+        got = store.answer(args.question, now)
+        print(got[0] if got else "（没有可核对的记录）")
+    else:
+        data = store.relations.dump()
+        print("人物:", [p["name"] for p in data["people"]])
+        for i in data["items"]:
+            print("物品:", i["name"], "→", i.get("location", ""), "标签:", ",".join(i.get("tags", [])))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_cli())
