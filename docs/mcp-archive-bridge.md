@@ -1,4 +1,4 @@
-# 把当前配对设备的真实档案导出给只读 MCP（S11 部分）
+﻿# 把当前配对设备的真实档案导出给只读 MCP（S11 部分）
 
 2026-12-25 晚，接 [mcp-archive.md](mcp-archive.md)。`mcp_archive.py` 原本只读一份虚构 JSON 数据集；`archive_mcp_bridge.py` 增加了一步导出：把**当前配对设备**的 DayBook 语音条目/日记简介、有归属的 `MemoryStore` 记忆、有归属的 `Planner` 提醒，写成 `secretary-mcp-archive/1` 格式的数据集，再交给同一个只读 MCP 服务。
 
@@ -29,3 +29,10 @@ info = export_dataset(lab, owner, r"<私有目录>\mcp-dataset.json", days=7)
 ## 验证
 
 `phone/test_archive_mcp_bridge.py` 2 项：导出只含当前 owner（他人的记忆/提醒不出现）；导出 JSON 符合 `secretary-mcp-archive/1`；真实启动 `mcp_archive.py` 子进程完成 `initialize` → `search_archive("麻食")` → `read_source` 命中原文，并用他人 ID 调用 `read_source` 得到 `isError`；长文本截断到 4000 且重复导出一致。全部使用合成数据、临时目录，不联网。
+
+## 追加：2026-12-26 凌晨 · 官方 MCP SDK 宿主验证（S11）
+
+- 用 **官方 MCP Python SDK 2.4.1**（`mcp`，装在私有目录 `F:\Android\Secretary80-Lab\mcpdeps`，未 vendored 进仓库）作为真实宿主客户端，通过 stdio 启动仓库的 `mcp_archive.py` 只读服务：`initialize` → `tools/list`（`describe_scope`/`read_source`/`search_archive`）→ `tools/call` 搜索 → 读取命中的 `read_source` → 越权 id 拒绝 → `describe_scope`。
+- `phone/mcp_host_check.py`：命令行宿主检查，只打印状态/计数（不含正文）；`test_mcp_host_sdk.py` 1 项（合成数据集，无真实资料；SDK 不在时跳过）。
+- **真实数据**：对 `E:\Secretary80-Private\McpExport\dataset.json`（当前配对 owner 的 7 天真实档案导出，5 条记录 diary/voice，3,139 字节）运行 SDK 宿主检查：`initialize=true`、tools 三个、`search_archive("火锅") count=2`、`read_source` id 匹配（recordText 6 字符、source 6 字符）、越权 id `isError=true`、`describe_scope` 正常，`ok=true`。
+- 说明：SDK 客户端与仓库手写客户端/服务器同为本地 stdio，无网络；这验证了**官方 SDK 的协议互操作**，不是第三方桌面 MCP 宿主应用。数据集为明文快照，仍放私有目录；`--owner` 仍是启动参数（不是认证）；只读、无写/发/删。
