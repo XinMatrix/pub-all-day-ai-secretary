@@ -179,6 +179,7 @@ class Research:
         self.archive_days = archive_days
         self.archive_index_dir = None
         self.document_dir = None
+        self.relations = None
         self._archive_index = None
         self._archive_index_owner = None
         self._archive_lock = threading.Lock()
@@ -464,6 +465,19 @@ class Research:
                 index.close()
 
     async def answer(self, client, prompt, now, counts, live=lambda: True, typed=False):
+        if self.relations is not None:
+            # Structured people/item relations (explicit, user-confirmed only):
+            # location questions and warmth-by-tag questions are answered here
+            # with a relation citation, before any archive/web path.
+            from relations_source import looks_like_question
+
+            if looks_like_question(prompt):
+                try:
+                    got = await asyncio.wait_for(asyncio.to_thread(self.relations.answer, prompt, now), 5)
+                except Exception:
+                    got = None
+                if got:
+                    return result(got[0], got[1]), None
         intent = plan(prompt)
         if not intent and self.archive_rag:
             # Opt-in: natural day-plan/diary/said/task questions are local
