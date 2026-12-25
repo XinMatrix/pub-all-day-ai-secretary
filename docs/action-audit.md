@@ -40,3 +40,11 @@
 - 之前审计只覆盖 Desk 内的 calculate/storage/draft/confirm；`remember`/`recall`/`remind`/`phone`/`agenda` 由手机执行，没有电脑侧记录。现在 `bridge.run_task()` 在把这几类交给手机后，用现有 `desk.audit` 追加 `{action, outcome:"result", reason:"delegated_to_phone"}`（只元数据，不含文本/查询/标题/票据）；`calculate/storage/draft` 仍由 Desk 记，不重复。未配置 `--action-audit` 时行为不变；审计写失败只记事件，不阻断已交给手机的任务。
 - `action_audit.ACTIONS` 增加 `agenda`。测试 `test_action_audit.py` 新增 `DelegatedTaskAuditTest` 2 项（5 类委托各一条、无正文泄漏；未配置审计时不变），`test_action_audit` 8 项、`test_action_audit`+`test_audit_recent`+`test_maintenance`+`test_skills80` 30 项通过。
 - 真实后台：05:42:45 重启为 PID **40668**；`/state maintenance.audit={enabled:true,exists:false}`、`audit_recent=[]`（尚未发生委托）。手机回执仅对 draft/confirm 显示；委托类只进维护页最近回执列表。
+
+## 追加：2026-12-26 凌晨 · 审计 JSONL 防篡改哈希链（S13）
+
+- `AuditLog.record` 现在在每条记录里加 `prev`（上一条的 `hash`，首条为空）与 `hash = SHA-256(去掉 hash 字段后按 key 排序的紧凑 JSON)`；写入在锁内完成，读取上一条哈希来自文件末尾（重开进程也能接上）。仍不含正文/原始票据；`extra` 里出现 `prev`/`hash` 会被丢弃。
+- `verify_chain(path)` 逐行校验 prev 链接与 hash，返回 `{ok, lines, chained, legacy, broken, reason}`（只计数）；能检出**改字段 / 删行 / 断链 / 非法 JSON**。旧的无链记录（没有 `hash` 字段）计入 `legacy` 不判失败；新记录在其后从空 prev 重新起链（旧文件首次接入时兼容）。
+- `maintenance.audit_chain` 暴露校验结果，维护页页脚显示「审计链完整 / 为空 / 异常：原因 第N条」。
+- 测试 `test_action_audit.py` 新增 `AuditChainTest` 5 项（链接验证、改字段/删行检出、旧记录兼容并续链、缺失/坏 JSON、4 线程并发 100 条仍验证通过）；`test_maintenance.py` 增断言；`test_action_audit` 13 项、`test_action_audit`+`test_audit_recent`+`test_maintenance` 20 项通过。
+- 真实后台：06:21:40 重启为 PID **18488**；`/state maintenance.audit_chain={enabled:true,ok:true,lines:0,chained:0,legacy:0}`（尚无工具调用）。**不是**外部签名/时间戳锚定：能防本机普通改行，不能防拥有整文件写权限者重算整条链；未接远程锚定或轮转。
