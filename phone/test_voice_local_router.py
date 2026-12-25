@@ -30,6 +30,16 @@ class VoiceLocalRouterTest(unittest.TestCase):
             self.assertTrue(is_local(q), q)
             self.assertIsNotNone(local_intent(q), q)
 
+    def test_relation_questions_only_local_when_store_configured(self):
+        # With a relation store, location/warmth phrasings route locally.
+        for q in ("备用钥匙在哪", "我的备用钥匙放在哪里", "查记忆 备用钥匙在哪", "耳朵冷，家里有什么能保暖的"):
+            self.assertTrue(is_local(q, relations=True), q)
+            self.assertIsNotNone(local_intent(q, relations=True), q)
+        # Without a relation store, location phrasings are not hijacked.
+        for q in ("备用钥匙在哪", "我的备用钥匙放在哪里", "耳朵冷，家里有什么能保暖的"):
+            self.assertFalse(is_local(q), q)
+            self.assertIsNone(local_intent(q), q)
+
     def test_ordinary_or_web_questions_are_not_local(self):
         for q in (
             "你好",
@@ -40,14 +50,16 @@ class VoiceLocalRouterTest(unittest.TestCase):
             "提醒我明天看天气",
             "马斯克，介绍杭州",
             "十加七等于多少",
+            "护照是什么颜色的",
             "",
         ):
-            self.assertFalse(is_local(q), q)
+            self.assertFalse(is_local(q, relations=True), q)
 
     def test_local_intent_text_is_the_inner_question(self):
         self.assertEqual(local_intent("马斯克，查记忆 今天有什么安排"), "今天有什么安排")
         self.assertEqual(local_intent("查记忆 今天有什么安排"), "今天有什么安排")
         self.assertEqual(local_intent("今天有什么安排"), "今天有什么安排")
+        self.assertEqual(local_intent("马斯克，备用钥匙在哪", relations=True), "备用钥匙在哪")
 
 
 if __name__ == "__main__":

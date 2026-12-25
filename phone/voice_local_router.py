@@ -28,8 +28,22 @@ def normalize(prompt):
     return q.strip(" ，,。！？!?")
 
 
-def local_intent(prompt):
-    """Return the day-question text if this prompt is one of the known local intents."""
+def _relation_question(text):
+    """Item-location / warmth-by-tag question (explicit relation store only)."""
+    try:
+        from relations_source import looks_like_question
+    except Exception:
+        return False
+    return looks_like_question(text)
+
+
+def local_intent(prompt, *, relations=False):
+    """Return the inner local question if this prompt is one of the known local intents.
+
+    ``relations=True`` (a per-owner relation store is configured) additionally
+    treats item-location / warmth-by-tag phrasings as local; otherwise those
+    keep going to the normal assistant so nothing is hijacked without a store.
+    """
     if not isinstance(prompt, str):
         return None
     q = normalize(prompt)
@@ -37,15 +51,17 @@ def local_intent(prompt):
         return None
     if is_day_question(q):
         return q
+    if relations and _relation_question(q):
+        return q
     # "查记忆 今天有什么安排" / "只查本地，今天日记简介": the local prefix itself
-    # is a strong signal; strip it and reuse the day-question matcher.
+    # is a strong signal; strip it and reuse the day/relation matchers.
     for prefix in ("查记忆", "只查本地", "查本地", "查我的记录"):
         if q.startswith(prefix):
             rest = q[len(prefix):].strip(" ，,：:")
-            if is_day_question(rest):
+            if rest and (is_day_question(rest) or (relations and _relation_question(rest))):
                 return rest
     return None
 
 
-def is_local(prompt):
-    return local_intent(prompt) is not None
+def is_local(prompt, *, relations=False):
+    return local_intent(prompt, relations=relations) is not None

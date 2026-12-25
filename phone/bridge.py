@@ -817,7 +817,7 @@ class Lab:
                             # still falls through to diary recording and the
                             # normal reply path below (no early return here).
                             from voice_local_router import local_intent
-                            local_q = local_intent(prompt)
+                            local_q = local_intent(prompt, relations=bool(getattr(research, "relations", None)))
                             if local_q and turn == generation and not web_answer.plan(prompt):
                                 self.metrics.update(voice_status="正在核对本地资料", voice_error="")
                                 try:
