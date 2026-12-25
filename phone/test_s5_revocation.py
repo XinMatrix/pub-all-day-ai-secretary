@@ -92,6 +92,26 @@ class ResearchIndexTest(unittest.TestCase):
         r.close_archive_index()
         self.assertIsNone(r._archive_index)
 
+    def test_concurrent_archive_answers_never_hit_sqlite_thread_errors(self):
+        import asyncio
+
+        r = research.Research(self.lab, archive_rag=True)
+        self._research = r
+        r.archive_index_dir = self.root / "idx"
+        r.archive_days = 7
+
+        async def run():
+            async def ask():
+                return await asyncio.to_thread(r.archive_answer, "备用钥匙在哪里", NOW)
+
+            first = await ask()  # creates the persistent index on the worker thread
+            self.assertEqual(first.status, "answered")
+            results = await asyncio.gather(*[ask() for _ in range(6)], return_exceptions=True)
+            self.assertTrue(all(not isinstance(x, Exception) for x in results), results)
+            self.assertTrue(all(x.status == "answered" for x in results))
+
+        asyncio.run(run())
+
     def test_research_corrupt_index_falls_back_to_bridge(self):
         r = research.Research(self.lab, archive_rag=True)
         self._research = r

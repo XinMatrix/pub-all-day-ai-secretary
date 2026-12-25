@@ -181,6 +181,14 @@ class Research:
         self._archive_index = None
         self._archive_index_owner = None
         self._archive_lock = threading.Lock()
+        # SQLite connections are thread-bound.  All access to the persistent
+        # index (create, ask, close) runs on one dedicated worker thread so a
+        # thread-pool round trip from asyncio.to_thread cannot switch threads.
+        import concurrent.futures
+
+        self._archive_pool = concurrent.futures.ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="secretary-archive"
+        )
 
     def archive_answer(self, prompt, now):
         """Answer a local question from the paired owner's archive, or None.
@@ -191,6 +199,17 @@ class Research:
         kept open and incrementally synced; otherwise the per-question
         in-memory bridge is used (default).
         """
+        pool = getattr(self, "_archive_pool", None)
+        if pool is None:
+            import concurrent.futures
+
+            pool = concurrent.futures.ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="secretary-archive"
+            )
+            self._archive_pool = pool
+        return pool.submit(self._archive_answer_on_worker, prompt, now).result()
+
+    def _archive_answer_on_worker(self, prompt, now):
         owner = owner_id(self.lab.phone)
         with self._archive_lock:
             if self.archive_index_dir:
@@ -198,7 +217,7 @@ class Research:
 
                 path = owner_index_path(self.archive_index_dir, owner)
                 if self._archive_index is None or self._archive_index_owner != owner:
-                    self.close_archive_index()
+                    self._close_index_locked()
                     try:
                         self._archive_index = ArchiveIndex(
                             self.lab, owner, path, days=self.archive_days, encoder=self.encoder
@@ -220,13 +239,28 @@ class Research:
             )
             return bridge.ask(prompt, now)
 
-    def close_archive_index(self):
-        index, self._archive_index = getattr(self, "_archive_index", None), None
+    def _close_index_locked(self):
+        index, self._archive_index = self._archive_index, None
         if index is not None:
             try:
                 index.close()
             except Exception:
                 pass
+
+    def close_archive_index(self):
+        pool = getattr(self, "_archive_pool", None)
+        if pool is None:
+            self._close_index_locked()
+            return
+        try:
+            pool.submit(self._close_index_locked).result()
+        except Exception:
+            self._close_index_locked()
+        try:
+            pool.shutdown(wait=False)
+        except Exception:
+            pass
+        self._archive_pool = None
 
     def catalog(self, scope, now, days):
         """Read bounded directory entries, never scan historic raw transcripts for a question."""
