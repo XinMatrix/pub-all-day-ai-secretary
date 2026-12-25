@@ -1081,6 +1081,8 @@ class Lab:
                                       "linked": bool(self.phone and self.phone.file.exists()),
                                       "index_pending": len(self.index_jobs),
                                       "semantic_ready": bool(self.research and self.research.encoder),
+                                      "archive_rag": bool(self.research and self.research.archive_rag),
+                                      "archive_index": bool(self.research and getattr(self.research, "archive_index_dir", None)),
                                       "busy": self.busy, "events": list(self.events), "wake_word": ADDRESS,
                                       "audio_ready": bool(self.model), "audio_enabled": self.use_audio,
                                       "phonetic": bool(SYLLABLES),

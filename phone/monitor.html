@@ -85,7 +85,8 @@ async function poll(){
  el('forget').hidden=!s.linked||s.busy||s.updating;
  if(s.updating) el('phone').textContent='手机正在下载更新，请保持连接。';
  el('policy').textContent=(s.archive?'录音加密保存 · 本轮已存 '+(s.saved||0)+' 段':s.agent?'不保存录音 · 后台运行':'短测不保存录音 · 两小时后退出')+
- ' · 已识别语音 '+((s.asr_ms||0)/1000).toFixed(1)+' 秒';
+ ' · 已识别语音 '+((s.asr_ms||0)/1000).toFixed(1)+' 秒'+
+ (s.archive_rag?' · 本地证据问答'+(s.archive_index?'（增量索引）':''):'');
  for(const k of ['frames','segments','lost','gap_ms','replies'])el(k).textContent=s[k]||0;
  el('address').textContent=s.wake_word?'唤醒词「'+s.wake_word+'」　':'';
  el('traffic').textContent=s.frames?'手机发送的声音 '+(s.audio_bytes/1e6).toFixed(2)+' MB · '+s.codec+
