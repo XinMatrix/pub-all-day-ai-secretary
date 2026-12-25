@@ -33,7 +33,7 @@ public final class Headset extends LocalPage {
         check=button(box,"只检查连接",v->begin(false));
         button(box,"使用手机麦克风和扬声器",v->choose(false));
         label(box,"可以直接说唤醒词，或在主页点「按键唤醒」。耳机线控尚未接入。",13);
-        LinearLayout audio=card("耳机音量","用于下一次耳麦聆听。硬件保持原档。");
+        LinearLayout audio=card("耳机音量","控制下一次聆听的双响和回答，不改变麦克风收音。硬件保持原档。");
         level=label(audio,"",16);
         gain=new SeekBar(this);
         gain.setMax(32);

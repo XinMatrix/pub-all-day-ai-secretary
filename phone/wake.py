@@ -32,10 +32,34 @@ class Model:
     def session(self):
         return Detector(self)
 
+    def headset_session(self):
+        return HeadsetDetector(self)
+
+
+class HeadsetDetector:
+    """BLE input has hard gated boundaries. Use two alignments at the same threshold."""
+    def __init__(self, model):
+        self.primary = Detector(model)
+        self.alternate = Detector(model, 160)
+        self.frames = 0
+
+    def feed(self, frame, segment):
+        self.frames += 1
+        hit = self.primary.feed(frame, segment)
+        if hit is not None or self.frames > 18:
+            return hit
+        return self.alternate.feed(frame, segment)
+
+    def reset(self):
+        self.frames = 0
+        self.primary.reset()
+        self.alternate.reset()
+
 
 class Detector:
-    def __init__(self, model):
+    def __init__(self, model, extra_ms=0):
         self.model = model
+        self.extra_ms = extra_ms
         self.stream = None
         self.elapsed = self.onset = 0
 
@@ -54,11 +78,13 @@ class Detector:
             # the audio sent to ASR, saved on disk or delivered to the user.
             onset_frames = max(0, len(segment.frames) - (1 if segment.loud == 1 else 2))
             frames = [bytes(len(frame))] * (4 - onset_frames) + segment.frames
-            self.onset = 400
+            if self.extra_ms:
+                frames.insert(0, bytes(32 * self.extra_ms))
+            self.onset = 400 + self.extra_ms
             self.elapsed = 0
         else:
             frames = [frame]
-        self.elapsed += len(frames)*100
+        self.elapsed += sum(map(len, frames)) // 32
         data = m.np.frombuffer(b"".join(frames), "<i2").astype("float32") / 32768
         self.stream.accept_waveform(16000, data)
         while m.engine.is_ready(self.stream):
@@ -100,5 +126,7 @@ class Receipts:
             field = "chimes" if ok else "chime_errors"
             self.lab.metrics[field] = self.lab.metrics.get(field, 0) + 1
             state = "播放完成" if ok else "静音或未完成"
+            if ok and getattr(self.lab, 'headset_link', None):
+                state = "蓝牙已发送，听感待确认"
             ms = round(1000*(time.monotonic()-start))
             self.lab.note(f"手机双响 #{clip_id} · {state} · 下发至回执 {ms} ms")

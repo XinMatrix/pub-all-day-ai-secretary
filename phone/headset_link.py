@@ -72,4 +72,6 @@ async def serve(lab, reader, writer, check=False):
         finally:
             executor.shutdown(wait=False)
             lab.headset_link = None
+            if not check and board.last_stats:
+                status += " · 末段 " + " ".join(f"{k}={v}" for k,v in board.last_stats.items())
             lab.note("手机耳麦 · " + status)

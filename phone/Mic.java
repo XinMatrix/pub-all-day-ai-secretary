@@ -51,6 +51,8 @@ public class Mic extends Service {
         while(lines.size()>35) lines.removeLast();
     }
     static volatile boolean usingHeadset;
+    static volatile String wakeLabel="";
+    static volatile long lastWakeAt;
     private volatile LiveHeadset device;
     private final java.util.concurrent.atomic.AtomicBoolean keyWake=new java.util.concurrent.atomic.AtomicBoolean();
     static void wakeFromKey(){
@@ -97,6 +99,8 @@ public class Mic extends Service {
         if(i==null || "stop".equals(i.getAction())) {stopSelf();return START_NOT_STICKY;}
         if(active) return START_NOT_STICKY;
         usingHeadset=i.getBooleanExtra("headset",false);
+        lastWakeAt=0;
+        wakeLabel="";
         String mode=i.getStringExtra("mode");
         if(mode==null){stopSelf();return START_NOT_STICKY;}
         assistantMode="assist-both/3".equals(mode) || "assist/3".equals(mode) || "assist-ai/3".equals(mode) || "assist-auto/3".equals(mode);
@@ -159,9 +163,11 @@ public class Mic extends Service {
                 engine.speak(text,TextToSpeech.QUEUE_FLUSH,null,"answer")==TextToSpeech.ERROR)
             log("本地播报不可用，请看文字");
     }
-    private void confirmWake(int id) {
+    private void confirmWake(int id,String source) {
         if (finished || leaving || !cloudMode || id<=lastWake) return;
         lastWake=id;
+        wakeLabel="手机按键".equals(source)?"按键已唤醒":"手机（旧版，来源未区分）".equals(source)?"已唤醒":"语音已唤醒";
+        lastWakeAt=SystemClock.elapsedRealtime();
         SpeechLog.beginRound(this,recordMode);
         ui.post(()->{
             if(!finished && Assistant.draft==null && !Assistant.sending) Assistant.clear();
@@ -206,7 +212,7 @@ public class Mic extends Service {
                 cuePlaying=false;
                 if(!finished && !leaving) {
                     cueReceipt.set(0x10000000 | ((id & 127)<<20) | (ok?0:0x08000000));
-                    log(ok?"双响播放完成 · 请说":"双响静音或未完成 · 可直接说，请检查媒体音量");
+                    log(ok?(device!=null?"双响已发往耳麦板 · 请说":"双响播放完成 · 请说"):"未确认双响 · 可直接说");
                     if(inChat)conversation="已唤醒 · 请说";
                 }
             }
@@ -282,7 +288,7 @@ public class Mic extends Service {
                 // Bits 0..19 cover 24 hours at 10 Hz. Only reply to a numbered wake.
                 flags |= cueReceipt.getAndSet(0);
                 int detection=voice.analyze(pcm);
-                if(device!=null && keyWake.getAndSet(false) && !inChat && !speaking && !leaving)detection|=2;
+                if(device!=null && keyWake.getAndSet(false) && !inChat && !speaking && !leaving)detection|=4;
                 if (!cloud || speaking || leaving || inChat) detection &= 1;
                 filter.feed(pcm,flags,detection);
             };
@@ -460,7 +466,7 @@ public class Mic extends Service {
                         continue;
                     }
                     if(!event.has("answer") && !msg.startsWith("转写 · ")) log(msg);
-                    if(event.has("wake_id")) confirmWake(event.optInt("wake_id"));
+                    if(event.has("wake_id")) confirmWake(event.optInt("wake_id"),event.optString("wake_source"));
                     if(event.has("answer") && !leaving){
                         String reply=event.getString("answer");
                         SpeechLog.append(this,true,reply,recordMode);

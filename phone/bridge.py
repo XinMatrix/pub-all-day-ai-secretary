@@ -611,7 +611,7 @@ class Lab:
         local_hit = False
         kws = None
         if chat and self.model and self.use_audio:
-            kws = self.model.session()
+            kws = self.model.headset_session() if self.headset_link else self.model.session()
         if chat:
             self.metrics["wake_word"] = ADDRESS
             self.note("唤醒路径 · " + ("声音优先 + " if kws else "") +
@@ -967,7 +967,11 @@ class Lab:
                     onset = chat.epoch
                     local_hit = True
                     self.metrics["local_wakes"] += 1
-                    announce(self.metrics["segments"] + 1, "手机", 0)
+                    source = decoder.wake_source
+                    field = {4: "button_wakes", 5: "keyword_wakes"}.get(source, "legacy_wakes")
+                    self.metrics[field] = self.metrics.get(field, 0) + 1
+                    label = {4: "手机按键", 5: "手机唤醒词"}.get(source, "手机（旧版，来源未区分）")
+                    announce(self.metrics["segments"] + 1, label, 0)
                     await asyncio.wait_for(writer.drain(), 3)
                 if (kws and detector.frames and not local_hit and not playing and
                         clip_generation == generation):

@@ -59,6 +59,7 @@ class Link(unittest.IsolatedAsyncioTestCase):
         self.connect = True
         self.writer = SimpleNamespace(write=self.write, drain=AsyncMock(), is_closing=lambda:False)
         self.usb = Mock()
+        self.usb.last_stats = {}
         self.usb.open.return_value = 'XM80ABCD'
         self.usb.audio_device.side_effect = lambda name:os.urandom(40)
         for p in (patch.dict(os.environ, XM80_PORT='fake'), patch('headset_link.Board', return_value=self.usb)):

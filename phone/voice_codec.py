@@ -53,6 +53,7 @@ class QuietDecoder:
 
     async def read(self, reader):
         self.wake = False
+        self.wake_source = 0
         size = 0
         if not self.remaining:
             kind = (await reader.readexactly(1))[0]
@@ -62,8 +63,9 @@ class QuietDecoder:
                     raise ValueError("Invalid quiet duration")
                 size = 2
                 self.voice = None
-            elif kind in (1, 2):
-                self.wake = kind == 2
+            elif kind in (1, 2, 4, 5):
+                self.wake = kind != 1
+                self.wake_source = kind if self.wake else 0
                 self.silent = False
                 if self.voice is None:
                     self.voice = self.opus.decoder()

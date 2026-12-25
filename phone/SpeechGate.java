@@ -5,9 +5,10 @@ import java.util.ArrayDeque;
 
 // Speech onset can be late. Keep 800 ms in RAM and never send it twice.
 final class SpeechGate {
+    static final int AUDIO=1, BUTTON=4, KEYWORD=5;
     interface Output {
         void quiet(int count) throws IOException;
-        void voice(byte[] pcm,int flags,boolean wake) throws IOException;
+        void voice(byte[] pcm,int flags,int kind) throws IOException;
     }
     private final ArrayDeque<byte[]> pre=new ArrayDeque<>();
     private final Output out;
@@ -20,18 +21,18 @@ final class SpeechGate {
     }
 
     void feed(byte[] pcm,int flags,int detection) throws IOException {
-        boolean wake=(detection&2)!=0;
+        int kind=(detection&4)!=0 ? BUTTON : (detection&2)!=0 ? KEYWORD : AUDIO;
         if (detection!=0 || (flags&0x80000000)!=0) tail=10;
         if (tail>0) {
             report();
-            while (!pre.isEmpty()) out.voice(pre.removeFirst(),0,false);
-            out.voice(pcm,flags,wake);
+            while (!pre.isEmpty()) out.voice(pre.removeFirst(),0,AUDIO);
+            out.voice(pcm,flags,kind);
             tail--;
         } else if (flags!=0) {
             pending+=pre.size();
             pre.clear();
             report();
-            out.voice(null,flags,false);
+            out.voice(null,flags,AUDIO);
         } else {
             pre.addLast(pcm.clone());
             if (pre.size()>8) {pre.removeFirst();pending++;}

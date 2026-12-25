@@ -12,6 +12,8 @@ final class HeadsetSound {
     private long tail;
     private final double multiplier;
     private boolean speaking,flush;
+    private long sequence,submitted;
+    private boolean lastTone;
     HeadsetSound(int gain) {
         multiplier=Math.pow(10,Math.max(-12,Math.min(gain,20))/20.0);
     }
@@ -42,18 +44,25 @@ final class HeadsetSound {
         if(used>0)while(used!=0)put(0);
         speaking=false;
     }
-    synchronized void chime(short[] samples){
+    synchronized long chime(short[] samples){
+        sequence++;
+        lastTone=false;
         tone.clear();
         for(int i=0;i<samples.length;i+=320){
             byte[] b=new byte[640];
             for(int j=0;j<320 && i+j<samples.length;j++){
-                int s=(int)Math.round(samples[i+j]*Math.min(1.0,multiplier));
+                int s=(int)Math.round(samples[i+j]*Math.min(1.65,1.6*multiplier));
                 b[2*j]=(byte)s;b[2*j+1]=(byte)(s>>8);
             }
             tone.add(b);
         }
+        return sequence;
     }
-    synchronized boolean cue(){return !tone.isEmpty();}
+    synchronized boolean sent(long ticket){return ticket>0 && submitted==ticket;}
+    synchronized long endOfTone(){return lastTone?sequence:0;}
+    synchronized void written(long ticket){
+        if(ticket==sequence && tone.isEmpty())submitted=ticket;
+    }
     synchronized boolean playing(){return speaking || !voice.isEmpty() || System.nanoTime()<tail;}
     synchronized boolean resetNeeded(){boolean f=flush;flush=false;return f;}
     synchronized void stop(){
@@ -61,6 +70,7 @@ final class HeadsetSound {
         voice.clear();Arrays.fill(block,(byte)0);used=0;tail=0;speaking=false;
     }
     synchronized byte[] take(){
+        lastTone=tone.size()==1;
         if(!tone.isEmpty())return tone.remove();
         if(voice.isEmpty())return null;
         tail=System.nanoTime()+280000000L;

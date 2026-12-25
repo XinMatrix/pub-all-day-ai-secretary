@@ -48,8 +48,15 @@ async def post(client, url, headers, fields):
     async with AsyncExitStack() as stack:
         for attempt in range(2):
             try:
+                options = {}
+                # A stalled local proxy must not consume the whole voice turn.
+                # Only switch routes before TLS connects, never after sending audio.
+                if url.endswith("/tools/asr") and isinstance(getattr(client, "timeout", None), aiohttp.ClientTimeout):
+                    limit = 2.5 if proxy and not attempt else 8 if attempt else 5
+                    options["timeout"] = aiohttp.ClientTimeout(total=client.timeout.total,
+                        connect=limit, sock_connect=limit, sock_read=client.timeout.sock_read)
                 request = client.post(url, headers=headers, allow_redirects=False,
-                                      **({"proxy": proxy} if proxy else {}), **fields())
+                                      **({"proxy": proxy} if proxy else {}), **options, **fields())
                 response = await stack.enter_async_context(request)
                 break
             except (aiohttp.ClientSSLError, aiohttp.ServerFingerprintMismatch):

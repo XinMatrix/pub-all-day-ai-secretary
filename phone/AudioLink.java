@@ -41,7 +41,7 @@ final class AudioLink implements SpeechGate.Output, AutoCloseable {
     private static final class Piece {
         byte[] pcm;
         int flags,count;
-        boolean wake;
+        int kind;
     }
 
     AudioLink(Mic mic,String mode,boolean cloud) {
@@ -111,7 +111,7 @@ final class AudioLink implements SpeechGate.Output, AutoCloseable {
                                 reset=true;
                             } else {
                                 if (reset) {codec.reset();reset=false;}
-                                out.writeByte(item.wake?2:1);
+                                out.writeByte(item.kind);
                                 codec.write(out,++mic.sent | item.flags,item.pcm);
                             }
                             backoff=1;
@@ -169,11 +169,11 @@ final class AudioLink implements SpeechGate.Output, AutoCloseable {
         offer(p);
     }
 
-    public void voice(byte[] pcm,int flags,boolean wake) throws IOException {
+    public void voice(byte[] pcm,int flags,int kind) throws IOException {
         Piece p=new Piece();
         p.pcm=pcm==null?null:pcm.clone();
         p.flags=flags;
-        p.wake=wake;
+        p.kind=kind;
         offer(p);
     }
 

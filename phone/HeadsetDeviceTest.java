@@ -42,9 +42,14 @@ public final class HeadsetDeviceTest {
         int count=0;
         while(sound.take()!=null)count++;
         check(count==50);
-        sound.chime(WakeTone.samples());
+        long ticket=sound.chime(WakeTone.samples());
         int notes=0;
-        while(sound.take()!=null)notes++;
+        while(sound.take()!=null){
+            notes++;
+            check(!sound.sent(ticket));
+            if(sound.endOfTone()!=0)sound.written(sound.endOfTone());
+        }
+        check(sound.sent(ticket));
         check(notes==9);
         sound.begin(16000,1);
         sound.add(new byte[3200]);

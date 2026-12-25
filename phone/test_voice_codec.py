@@ -16,6 +16,17 @@ def stream(payload):
 
 
 class VoiceFraming(unittest.IsolatedAsyncioTestCase):
+    async def test_wake_origin_only_applies_to_current_frame(self):
+        import unittest.mock
+        opus = unittest.mock.Mock()
+        opus.decoder.return_value.read = unittest.mock.AsyncMock(return_value=(bytes(3204), 9))
+        dec = QuietDecoder(opus)
+        data = stream(bytes([4, 5, 2, 1, 0, 1]))
+        for expected in (4, 5, 2, 0, 0):
+            await dec.read(data)
+            self.assertEqual(dec.wake_source, expected)
+            self.assertEqual(dec.wake, bool(expected))
+
     def test_modes(self):
         self.assertEqual({m[6:] for m in MODES if m.startswith(b"opus1/")}, VOICE_MODES)
         self.assertNotIn(b"opus1/text/1", MODES)
@@ -42,7 +53,7 @@ class VoiceFraming(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(int.from_bytes(packet[:4], "big"), 0x20000015 if i == 21 else i)
         self.assertEqual(count, 9)
         self.assertTrue(data.at_eof())
-        for bad in (bytes([0, 0]), bytes([0, 29]), bytes([4])):
+        for bad in (bytes([0, 0]), bytes([0, 29]), bytes([6])):
             with self.assertRaises(ValueError):
                 await QuietDecoder(None).read(stream(bad))
 

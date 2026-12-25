@@ -408,7 +408,10 @@ public class Main extends LocalPage {
             actions.setVisibility(unlocked && shown!=null?View.VISIBLE:View.GONE);
             boolean external=active?Mic.usingHeadset:headsetSelected;
             wakeButton.setVisibility(active && external && Mic.capturing && !Mic.reconnecting?View.VISIBLE:View.GONE);
-            update(wakeButton,Mic.speaking?"打断播报":Mic.inChat?"已唤醒 · 直接说话":"按键唤醒");
+            String awake=Mic.lastWakeAt>0 && now-Mic.lastWakeAt<6000 ? Mic.wakeLabel : "已唤醒";
+            update(wakeButton,Mic.speaking?"打断播报":Mic.inChat?awake+" · 直接说话":"按键唤醒");
+            wakeButton.setBackgroundColor(Color.parseColor(Mic.inChat?"#283E3C":BG));
+            wakeButton.setTextColor(Color.parseColor(Mic.inChat?"#B4F3D6":ACCENT));
             wakeButton.setEnabled(!Mic.inChat || Mic.speaking);
             update(status,external?(active && !Mic.capturing?"正在连接耳麦板…":"蓝牙耳麦板"):active?"":!updateVersion.isEmpty()?"更新至 "+updateVersion:
                 online || checking?"":"未连接");

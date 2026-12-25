@@ -72,10 +72,12 @@ final class LiveHeadset extends UtteranceProgressListener implements AutoCloseab
                     continue;
                 }
                 byte[] next=sound.take();
+                long ticket=sound.endOfTone();
                 if(next!=null || padding>0){
                     if(next!=null)padding=14;
                     else {next=QUIET;padding--;}
                     radio.send(wire.send(2,codec.encode(next),false));
+                    if(ticket!=0)sound.written(ticket);
                     haveAudio=true;
                 } else if(haveAudio){
                     radio.send(wire.send(5,EMPTY,true));
@@ -92,10 +94,9 @@ final class LiveHeadset extends UtteranceProgressListener implements AutoCloseab
         System.arraycopy(data,0,frame,0,3200);
     }
     boolean chime(short[] cue)throws InterruptedException{
-        sound.chime(cue);
-        for(int i=0;i<60 && sound.cue() && !closed;i++)Thread.sleep(10);
-        Thread.sleep(200);
-        return !closed && !sound.cue();
+        long ticket=sound.chime(cue);
+        for(int i=0;i<100 && !sound.sent(ticket) && !closed;i++)Thread.sleep(10);
+        return !closed && sound.sent(ticket);
     }
     boolean playing(){return sound.playing();}
     synchronized void cut(){

@@ -2,7 +2,6 @@
 import os
 import re
 import secrets
-import struct
 import time
 
 class Board:
@@ -10,6 +9,7 @@ class Board:
         self.port = port
         self.dev = None
         self.owned = False
+        self.last_stats = {}
 
     def lines(self, seconds):
         until = time.monotonic() + seconds
@@ -19,7 +19,11 @@ class Board:
             if len(pending) > 1024:
                 raise ValueError("serial length")
             if pending.endswith(b'\n'):
-                yield pending.decode("ascii", "replace").strip()
+                line = pending.decode("ascii", "replace").strip()
+                if line.startswith("VOICE sent="):
+                    self.last_stats = {k:int(v) for k,v in re.findall(r"(\w+)=(\d+)", line)
+                                       if k in ("sent", "rx", "decoded", "starts", "reject", "gap", "bad", "tx_fail")}
+                yield line
                 pending = b""
         raise TimeoutError("board timeout")
 

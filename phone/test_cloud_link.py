@@ -10,6 +10,17 @@ from test_skills80 import Response
 
 
 class Connections(unittest.IsolatedAsyncioTestCase):
+    async def test_asr_proxy_connect_budget(self):
+        client = Mock(timeout=aiohttp.ClientTimeout(total=20, connect=5))
+        client.post.side_effect = [aiohttp.ConnectionTimeoutError(), Response({})]
+        with patch("cloud_link.local_proxy", return_value="http://127.0.0.1:1234"):
+            async with cloud_link.post(client, bridge.ASR, {}, dict):
+                pass
+        first, second = client.post.call_args_list
+        self.assertEqual(first.kwargs["timeout"].connect, 2.5)
+        self.assertEqual(second.kwargs["timeout"].connect, 8)
+        self.assertNotIn("proxy", second.kwargs)
+
     def test_local_proxy_only(self):
         for address in ["http://proxy.invalid:8080", "https://localhost:1234", "http://a:b@127.0.0.1:8080"]:
             with patch("urllib.request.getproxies", return_value={"https": address}):
