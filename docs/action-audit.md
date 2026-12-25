@@ -28,3 +28,9 @@
 - 维护页（`monitor.html`）：`/state maintenance.audit.outcomes` 的计数直接显示在页脚，如「审计 N 条（已保存 x · 待确认 y · 已过期 z…）」；只显示已有结果的非零项。
 - 版本 **0.43**（versionCode 43），原签名，APK SHA-256 `CBE432DD555FA3DB927E327598373019F65B35511AE23834E64A950387E9F4FA`；模拟器确认菜单「当前版本 0.43」、Today 页可打开、无崩溃；**真机/联网未实际触发草稿确认流**。
 - 未做：审计签名链/防篡改；不记录 phone/remember/recall/remind；手机仅显示摘要回执（不展示审计列表）。
+
+## 追加：2026-12-26 凌晨 · 维护页显示最近工具回执（0.43 回执 hash 可对照）
+
+- 为便于在电脑上核对手机 0.43 显示的 `回执 <hash>`，`maintenance.recent_audit(path, limit=10)` 返回 `tools.jsonl` 里**最近若干条**经白名单过滤的元数据：`ts/action/outcome/ticket/reason/chars/body_chars`（未知字段一律丢弃，绝不返回正文/原始票据/问题文本）；`/state maintenance.audit_recent` 提供最近 10 条；维护页页脚在审计计数下方列出「最近工具回执：HH:MM:SS action/outcome 回执 <16-hex>」，直接与手机显示对照。
+- 测试 `test_audit_recent.py` 4 项：白名单字段、不含草稿正文/原始票据、未知字段丢弃、limit 取最新且按时间顺序、缺失/禁用返回空、summary 含 audit_recent。`test_maintenance`+`test_audit_recent`+`test_action_audit` 13 项通过。
+- 真实后台：05:22:17 重启为 PID **36136**，`/state maintenance.audit={enabled:true,exists:false,lines:0}`、`audit_recent=[]`（尚无工具调用）；维护页含「最近工具回执」文本。仍未做审计签名链/防篡改、轮转或保留期。
