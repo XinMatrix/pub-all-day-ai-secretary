@@ -267,7 +267,7 @@ public final class Today extends LocalPage {
         body.removeAllViews();
         phone.removeAllViews();
         JSONArray items=msg.optJSONArray("items");
-        status.setText("电脑待办与手机提醒 · 统一视图（只读）");
+        status.setText("电脑待办与手机提醒 · 统一视图");
         if(items==null||items.length()==0){ label(body,"现在没有待办或提醒。",16); return; }
         for(int i=0;i<items.length();i++){
             JSONObject r=items.optJSONObject(i);
@@ -278,8 +278,29 @@ public final class Today extends LocalPage {
             label(body,r.optString("text"),17);
             String due=r.isNull("due")?"":r.optString("due").replace("T"," ").substring(0,Math.min(16,r.optString("due").replace("T"," ").length()));
             if(!due.isEmpty()) label(body,"时间 "+due,13);
+            if("pc".equals(r.optString("source"))){
+                String id=r.optString("id");
+                if("done".equals(state)) button(body,"恢复为待办",v->unifiedChange(id,"reopen"));
+                else {
+                    button(body,"完成",v->unifiedChange(id,"close"));
+                    button(body,"15 分钟后提醒",v->unifiedChange(id,"later"));
+                }
+            }
         }
-        label(body,"同一内容同一时间已合并为一条。这里只读；完成/改期请在原入口操作。",13);
+        label(body,"同一内容同一时间已合并为一条。电脑待办可在此完成/延后；手机提醒请在原入口处理。",13);
+    }
+
+    private void unifiedChange(String id,String action) {
+        if(!visible||!Assistant.unlocked(this)) return;
+        status.setText("正在更新…");
+        IO.execute(()->{
+            try {
+                call(this,new JSONObject().put("op","unified-change").put("id",id).put("action",action));
+                runOnUiThread(()->{if(visible&&!isFinishing()) unifiedView();});
+            } catch(Exception e) {
+                runOnUiThread(()->{if(visible) status.setText("暂时无法更新，请稍后刷新。");});
+            }
+        });
     }
 
     private void load(String op,Object arg) {

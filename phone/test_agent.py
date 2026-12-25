@@ -130,6 +130,38 @@ class Background(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             req(dict(op="unified", phone="not-a-list"))
 
+    async def test_unified_change_close_reopen_later(self):
+        req = self.agent.request
+        now = dt.datetime.now().replace(microsecond=0)
+        at = (now + dt.timedelta(hours=2)).replace(second=0, microsecond=0)
+        req(dict(op="enable", value=True))
+        req(dict(op="add", text="把发票交给财务", at=at.isoformat(timespec="seconds")))
+        unified = req(dict(op="unified", phone=[]))
+        item = unified["items"][0]
+        self.assertTrue(item["id"].startswith("pc-"))
+        self.assertEqual(item["state"], "open")
+        # Complete the PC task from the unified view.
+        self.assertEqual(req(dict(op="unified-change", id=item["id"], action="close")), {"ok": True, "id": item["id"], "action": "close"})
+        after = req(dict(op="unified", phone=[]))
+        self.assertEqual(after["items"][0]["state"], "done")
+        self.assertEqual(after["open"], 0)
+        # Reopen.
+        req(dict(op="unified-change", id=item["id"], action="reopen"))
+        self.assertEqual(req(dict(op="unified", phone=[]))["items"][0]["state"], "open")
+        # Snooze: Planner sets "later" to now+15 minutes (not due+15).
+        req(dict(op="unified-change", id=item["id"], action="later"))
+        moved = req(dict(op="unified", phone=[]))["items"][0]
+        moved_due = dt.datetime.fromisoformat(moved["due"])
+        self.assertGreaterEqual(moved_due, now + dt.timedelta(minutes=14))
+        self.assertLessEqual(moved_due, now + dt.timedelta(minutes=16))
+        # Unknown id / action / bad types are rejected.
+        for bad in (dict(op="unified-change", id="pc-nope", action="close"),
+                    dict(op="unified-change", id=item["id"], action="explode"),
+                    dict(op="unified-change", id=None, action="close"),
+                    dict(op="unified-change", id="x" * 100, action="close")):
+            with self.assertRaises(ValueError):
+                req(bad)
+
     async def test_encrypted_resume_and_processing(self):
         password = secrets.token_hex(14)
         request = dict(op="receive", password=password)

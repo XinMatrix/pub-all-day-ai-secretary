@@ -178,6 +178,16 @@ class Agent:
             if op == "poll":
                 return dict(notice=state.get("notice", ""), **self.diagnostics())
             now = dt.datetime.now()
+            if op == "unified-change":
+                action = req.get("action")
+                item_id = req.get("id")
+                if action not in ("close", "later", "reopen") or type(item_id) is not str or len(item_id) > 80:
+                    raise ValueError()
+                row = next((r for r in state["added"] if "pc-" + r["id"] == item_id), None)
+                if row is None:
+                    raise ValueError()
+                self.plan.change(row, action, now)
+                return {"ok": True, "id": item_id, "action": action}
             if op == "unified":
                 from task_unify import brief, merge, pc_tasks, phone_tasks
 
