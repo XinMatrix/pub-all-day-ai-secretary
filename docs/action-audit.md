@@ -34,3 +34,9 @@
 - 为便于在电脑上核对手机 0.43 显示的 `回执 <hash>`，`maintenance.recent_audit(path, limit=10)` 返回 `tools.jsonl` 里**最近若干条**经白名单过滤的元数据：`ts/action/outcome/ticket/reason/chars/body_chars`（未知字段一律丢弃，绝不返回正文/原始票据/问题文本）；`/state maintenance.audit_recent` 提供最近 10 条；维护页页脚在审计计数下方列出「最近工具回执：HH:MM:SS action/outcome 回执 <16-hex>」，直接与手机显示对照。
 - 测试 `test_audit_recent.py` 4 项：白名单字段、不含草稿正文/原始票据、未知字段丢弃、limit 取最新且按时间顺序、缺失/禁用返回空、summary 含 audit_recent。`test_maintenance`+`test_audit_recent`+`test_action_audit` 13 项通过。
 - 真实后台：05:22:17 重启为 PID **36136**，`/state maintenance.audit={enabled:true,exists:false,lines:0}`、`audit_recent=[]`（尚无工具调用）；维护页含「最近工具回执」文本。仍未做审计签名链/防篡改、轮转或保留期。
+
+## 追加：2026-12-26 凌晨 · 手机代执行意图也记审计（`delegated_to_phone`）
+
+- 之前审计只覆盖 Desk 内的 calculate/storage/draft/confirm；`remember`/`recall`/`remind`/`phone`/`agenda` 由手机执行，没有电脑侧记录。现在 `bridge.run_task()` 在把这几类交给手机后，用现有 `desk.audit` 追加 `{action, outcome:"result", reason:"delegated_to_phone"}`（只元数据，不含文本/查询/标题/票据）；`calculate/storage/draft` 仍由 Desk 记，不重复。未配置 `--action-audit` 时行为不变；审计写失败只记事件，不阻断已交给手机的任务。
+- `action_audit.ACTIONS` 增加 `agenda`。测试 `test_action_audit.py` 新增 `DelegatedTaskAuditTest` 2 项（5 类委托各一条、无正文泄漏；未配置审计时不变），`test_action_audit` 8 项、`test_action_audit`+`test_audit_recent`+`test_maintenance`+`test_skills80` 30 项通过。
+- 真实后台：05:42:45 重启为 PID **40668**；`/state maintenance.audit={enabled:true,exists:false}`、`audit_recent=[]`（尚未发生委托）。手机回执仅对 draft/confirm 显示；委托类只进维护页最近回执列表。
