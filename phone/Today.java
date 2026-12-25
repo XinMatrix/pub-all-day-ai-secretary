@@ -104,6 +104,7 @@ public final class Today extends LocalPage {
                 now.getYear(),now.getMonthValue()-1,now.getDayOfMonth()).show();
         });
         button(column,"新建提醒",v->add(""));
+        button(column,"统一清单（电脑待办 + 手机提醒）",v->unifiedView());
         phone=new LinearLayout(this);
         phone.setOrientation(LinearLayout.VERTICAL);
         column.addView(phone);
@@ -204,6 +205,55 @@ public final class Today extends LocalPage {
                 },now.getHour(),now.getMinute(),true).show(),now.getYear(),now.getMonthValue()-1,
                     now.getDayOfMonth()).show();
             }).setNegativeButton("取消",null).show();
+    }
+
+    private void unifiedView() {
+        if(!visible||!Assistant.unlocked(this)) return;
+        int turn=++generation;
+        status.setText("正在合并清单…");
+        IO.execute(()->{
+            try {
+                JSONArray phoneRows=new JSONArray();
+                JSONArray notes=new NoteStore(this).identified();
+                long now=System.currentTimeMillis();
+                for(int i=0;i<notes.length();i++){
+                    JSONObject item=notes.optJSONObject(i);
+                    String id=item.optString("id");
+                    long at=Reminder.when(this,id);
+                    if(at<=now) continue;
+                    phoneRows.put(new JSONObject().put("id",id).put("text",item.optString("text"))
+                        .put("due",java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(at),
+                            java.time.ZoneId.systemDefault()).withNano(0).toString())
+                        .put("done",false).put("repeat",Reminder.rule(this,id)));
+                }
+                JSONObject msg=call(this,new JSONObject().put("op","unified").put("phone",phoneRows));
+                runOnUiThread(()->{
+                    if(turn!=generation||!visible||!Assistant.unlocked(this)) return;
+                    renderUnified(msg);
+                });
+            } catch(Exception e) {
+                runOnUiThread(()->{if(turn==generation) status.setText("暂时无法合并清单，请稍后刷新。");});
+            }
+        });
+    }
+
+    private void renderUnified(JSONObject msg) {
+        body.removeAllViews();
+        phone.removeAllViews();
+        JSONArray items=msg.optJSONArray("items");
+        status.setText("电脑待办与手机提醒 · 统一视图（只读）");
+        if(items==null||items.length()==0){ label(body,"现在没有待办或提醒。",16); return; }
+        for(int i=0;i<items.length();i++){
+            JSONObject r=items.optJSONObject(i);
+            String source="phone".equals(r.optString("source"))?"手机提醒":"电脑待办";
+            String state=r.optString("state");
+            String tag="open".equals(state)?"待办":("done".equals(state)?"已完成":("cancelled".equals(state)?"已取消":"待定"));
+            label(body,source+" · "+tag,14);
+            label(body,r.optString("text"),17);
+            String due=r.isNull("due")?"":r.optString("due").replace("T"," ").substring(0,Math.min(16,r.optString("due").replace("T"," ").length()));
+            if(!due.isEmpty()) label(body,"时间 "+due,13);
+        }
+        label(body,"同一内容同一时间已合并为一条。这里只读；完成/改期请在原入口操作。",13);
     }
 
     private void load(String op,Object arg) {
