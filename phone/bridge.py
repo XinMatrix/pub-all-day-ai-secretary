@@ -256,7 +256,17 @@ class Lab:
                     async with aiohttp.ClientSession(timeout=timeout, trust_env=False) as client:
                         info = await skills80.organize(client, self.key, text, self.usage, token_counts)
                     if info and self.phone.generation == epoch:
-                        await asyncio.to_thread(self.day.annotate, stamp, row.uid, info)
+                        # S4: apply the late AI annotation only when it is grounded
+                        # in the original text and does not override a later human
+                        # plan.  The guard returns counts/reason only.
+                        try:
+                            result = await asyncio.to_thread(self.day.annotate_guarded, stamp, row.uid, info)
+                            if isinstance(result, dict) and result.get("reason") not in (None, "applied"):
+                                self.note("日记整理被 S4 校验拒绝 · " + str(result.get("reason")))
+                        except AttributeError:
+                            await asyncio.to_thread(self.day.annotate, stamp, row.uid, info)
+                        except Exception:
+                            self.note("日记整理未通过校验，保留本地索引")
             except Exception:
                 self.note("日记整理未完成，保留本地索引")
             finally:

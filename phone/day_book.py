@@ -268,6 +268,45 @@ class DayBook:
                     self.write(path, rows, start)
                     return
 
+    def annotate_guarded(self, date, uid, info):
+        """S4 guard: apply one late AI annotation only if it is still valid.
+
+        Rejects a title not grounded in the row's original text and a late AI
+        plan for a topic that already has a later human-recorded arrangement.
+        Returns ``{"applied": bool, "reason": str}`` (no record text).  The
+        write path is the same ``annotate`` replacement; late AI still never
+        reorders, executes or confirms anything.
+        """
+        kind, title, tags = info
+        with self.lock:
+            path = self.path(date)
+            rows, start = self.directory(path)
+            for i, row in enumerate(rows):
+                if row.uid != uid or row.source != "听到":
+                    continue
+                try:
+                    raw = self.original(path, start, row)
+                except Exception:
+                    return {"applied": False, "reason": "unreadable"}
+                raw_text = raw if isinstance(raw, str) else str(raw)
+                # 1) The AI title must come from this row's original text.
+                if not isinstance(title, str) or not title.strip() or title.strip() not in raw_text:
+                    return {"applied": False, "reason": "title_not_in_raw"}
+                # 2) A late AI plan must not override a later human arrangement.
+                if kind in ("安排", "待定", "待确认"):
+                    topic = "承诺" if kind == "待确认" else "其他" if row.kind == "日常" and row.title != "未提取" else row.topic
+                    for later in rows[i + 1:]:
+                        if later.source != "AI" and later.topic == topic and later.kind in ("安排", "待定", "待确认", "取消"):
+                            return {"applied": False, "reason": "late_plan"}
+                if isinstance(tags, (list, tuple)):
+                    tags = " ".join(str(t) for t in tags)
+                if row.kind == "日常" and row.title != "未提取":
+                    row = replace(row, kind=kind, title=title, topic="承诺" if kind == "待确认" else "其他")
+                rows[i] = replace(row, tags=tags if isinstance(tags, str) else "", source="AI")
+                self.write(path, rows, start)
+                return {"applied": True, "reason": "applied"}
+            return {"applied": False, "reason": "not_found_or_already_annotated"}
+
     def page(self, date, before="", uid=""):
         with self.lock:
             path = self.path(date)

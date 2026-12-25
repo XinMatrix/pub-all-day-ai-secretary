@@ -160,6 +160,30 @@ class Journal(unittest.TestCase):
         self.book.annotate(self.now,r.uid,("日常","重新整理","紫色信封"))
         self.assertIn("紫色信封",self.ask("关于信封的原话"))
 
+    def test_guarded_annotation_rejects_late_plan_and_ungrounded_title(self):
+        first = self.add("晚上吃火锅")
+        self.add("改吃麻食", True)
+        # Late AI for the old火锅 row must not override the newer human plan.
+        result = self.book.annotate_guarded(self.now, first.uid, ("待定", "火锅", "火锅"))
+        self.assertEqual(result, {"applied": False, "reason": "late_plan"})
+        self.assertTrue(self.ask("晚上吃什么").startswith("麻食"))
+        # A title that does not appear in the original text is rejected.
+        later = self.add("今天去公园散步")
+        result = self.book.annotate_guarded(self.now, later.uid, ("安排", "不存在的标题", "无关"))
+        self.assertEqual(result["applied"], False)
+        self.assertEqual(result["reason"], "title_not_in_raw")
+        # A grounded annotation with no later human plan applies.
+        result = self.book.annotate_guarded(self.now, later.uid, ("安排", "公园散步", "公园"))
+        self.assertEqual(result, {"applied": True, "reason": "applied"})
+        rows, _ = self.book.directory(self.book.path(self.now))
+        target = next(r for r in rows if r.uid == later.uid)
+        self.assertEqual(target.source, "AI")
+        self.assertEqual(target.title, "公园散步")
+        # Re-annotating an already-AI row is refused (no rewrite).
+        again = self.book.annotate_guarded(self.now, later.uid, ("安排", "公园散步", "公园"))
+        self.assertFalse(again["applied"])
+        self.assertEqual(again["reason"], "not_found_or_already_annotated")
+
 
 class BackgroundIndex(unittest.IsolatedAsyncioTestCase):
     async def test_bounded_jobs_are_independent_of_wake_and_respect_modes(self):
@@ -200,7 +224,8 @@ class BackgroundIndex(unittest.IsolatedAsyncioTestCase):
             release.set()
             await asyncio.gather(*lab.index_jobs)
             self.assertEqual(peak,2)
-            self.assertEqual(lab.day.annotate.call_count,26)
+            # S4: production annotation goes through the guarded write path.
+            self.assertEqual(lab.day.annotate_guarded.call_count,26)
             self.assertFalse(lab.index_jobs)
             Lab.enqueue_index(lab,b"assist-ai/3",row,"测试",now)
             lab.phone.generation += 1
