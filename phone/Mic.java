@@ -90,6 +90,8 @@ public class Mic extends Service {
     private volatile boolean cuePlaying;
     private final short[] cue = WakeTone.samples();
     private PowerManager.WakeLock lock;
+    private final MediaGuard mediaGuard = new MediaGuard();
+    private volatile boolean mediaHeld;
     private TextToSpeech engine;
     private Notification.Builder notice;
     private final Handler ui=new Handler(Looper.getMainLooper());
@@ -106,6 +108,8 @@ public class Mic extends Service {
         assistantMode="assist-both/3".equals(mode) || "assist/3".equals(mode) || "assist-ai/3".equals(mode) || "assist-auto/3".equals(mode);
         cloudMode=bargeMode=assistantMode || mode.endsWith("-chat");
         recordMode="record".equals(mode);
+        mediaGuard.reset();
+        mediaHeld=false;
         inChat=thinking=leaveRequested=leaving=false;
         conversation="正在连接";
         speaking=manualCut=false;
@@ -288,6 +292,8 @@ public class Mic extends Service {
                 // Bits 0..19 cover 24 hours at 10 Hz. Only reply to a numbered wake.
                 flags |= cueReceipt.getAndSet(0);
                 int detection=voice.analyze(pcm);
+                // S14: don't let media playing on the phone trigger a local keyword wake.
+                if(mediaHeld) detection=MediaGuard.apply(detection,true);
                 if(device!=null && keyWake.getAndSet(false) && !inChat && !speaking && !leaving)detection|=4;
                 if (!cloud || speaking || leaving || inChat) detection &= 1;
                 filter.feed(pcm,flags,detection);
@@ -309,6 +315,17 @@ public class Mic extends Service {
                 }
                 if(finished) break;
                 long now=SystemClock.elapsedRealtime();
+                {
+                    boolean music=false;
+                    try { AudioManager am=getSystemService(AudioManager.class); music=am!=null && am.isMusicActive(); }
+                    catch(RuntimeException ignored) { }
+                    boolean held=mediaGuard.feed(music,speaking||cuePlaying,inChat,now);
+                    if(held!=mediaHeld){
+                        mediaHeld=held;
+                        if(held) log("检测到手机正在播放媒体，暂停本地唤醒词（按键与插话不受影响）");
+                        else log("媒体已停止，恢复本地唤醒词");
+                    }
+                }
                 if(now<cueUntil) WakeTone.reduceEcho(frame);
                 boolean playing=device!=null ? device.playing() : ready && engine!=null && engine.isSpeaking();
                 if(privatePlayback && !playing && now>=muteUntil) privatePlayback=false;
