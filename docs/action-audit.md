@@ -1,4 +1,4 @@
-# S13 · 受限工具的提案/确认审计（本地实验）
+﻿# S13 · 受限工具的提案/确认审计（本地实验）
 
 2026-12-25 深夜。对应 23 号清单 S13「受限工具与本人确认回执的完整审计流程」。`phone/action_audit.py` + `skills80.Desk` 的可选审计钩子：只记元数据，不记草稿正文或用户原话，不改写、不发送、不删除任何资料。
 
@@ -19,4 +19,4 @@
 ## 未做
 
 - 没有接手机端确认界面与回执的审计展示；没有把审计接到维护页/远程汇聚；没有签名链或防篡改；没有对 `phone`/`remember`/`recall`/`remind` 的审计（只在 Desk 的 `calculate/storage/draft/confirm` 上挂钩）。
-- 审计路径由调用方给；未在正式后台启用；未做轮转、大小上限或保留期。
+- 审计路径由调用方给；本机后台已在 `电脑联调\demo23\background.py` 传 `--action-audit E:\Secretary80-Private\Audit\tools.jsonl`（2026-12-26 00:42 起），`/state maintenance.audit.enabled=true`，尚无工具调用故日志文件未生成；未做轮转、大小上限或保留期。
