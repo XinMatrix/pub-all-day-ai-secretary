@@ -251,6 +251,14 @@ def voice_reply(choice, prompt):
 async def completion(client, key, payload, usage, counts, validate, passive=False, voice=False):
     """Only a valid first response can select a tool. Recovery has no tool access."""
     prompt = payload["messages"][-1]["content"]
+    if voice and not passive:
+        # JSON mode can return only whitespace after a plain-text assistant turn.
+        # Encode past speech once, before either attempt. Keep local history plain.
+        payload = dict(payload, messages=[
+            dict(m, content=json.dumps({"action": "reply", "reply": m["content"]},
+                                       ensure_ascii=False, separators=(",", ":")))
+            if m["role"] == "assistant" else m for m in payload["messages"]
+        ])
     for attempt in range(2):
         async with cloud_link.post(client, CHAT, {"Authorization": "Bearer "+key},
                                    lambda: {"json": payload}) as response:

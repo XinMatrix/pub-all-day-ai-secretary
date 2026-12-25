@@ -1,5 +1,6 @@
 """Synthetic speech transcripts, never a real account, recording, or hardware action."""
 import datetime as dt
+import json
 import unittest
 from unittest.mock import Mock, AsyncMock, patch
 from conversation import Conversation, Decision, direct_reply
@@ -48,6 +49,36 @@ class VoiceRounds(unittest.IsolatedAsyncioTestCase):
         if result:
             chat.apply(result, 4)
         return result, client, emit
+
+    async def test_spoken_history_is_json_on_both_attempts_only_on_wire(self):
+        chat = Conversation()
+        clock, _, _ = await self.ask(chat, "马斯克，现在几点？", [])
+        blank = {"finish_reason": "stop", "message": {"content": "   "}}
+        answer = '{"action":"storage"}'
+        result, client, _ = await self.ask(chat, "举一个例子", [
+            blank, choice(dict(action="reply", reply=answer))])
+        self.assertEqual(result.reply, answer)
+        self.assertEqual(client.post.call_count, 3)
+        for call in client.post.call_args_list[1:]:
+            history = call.kwargs["json"]["messages"][1:]
+            self.assertEqual(history[0], dict(role="user", content="现在几点？"))
+            self.assertEqual(history[1]["role"], "assistant")
+            self.assertEqual(json.loads(history[1]["content"]), dict(action="reply", reply=clock.reply))
+            self.assertEqual(history[2], dict(role="user", content="举一个例子"))
+        self.assertEqual(list(chat.history), [("现在几点？", clock.reply), ("举一个例子", answer)])
+        _, client, _ = await self.ask(chat, "然后呢？", [choice(dict(action="reply", reply="示例。"))])
+        history = client.post.call_args.kwargs["json"]["messages"]
+        self.assertEqual(json.loads(history[-2]["content"]), dict(action="reply", reply=answer))
+
+    async def test_split_followup_keeps_json_history_and_plain_fragments(self):
+        chat = Conversation()
+        await self.ask(chat, "马斯克，介绍雨", [choice(dict(action="reply", reply="降水。"))])
+        await self.ask(chat, "我想知道", [choice(dict(action="wait", reply=""))])
+        result, client, _ = await self.ask(chat, "它怎么形成？", [choice(dict(action="reply", reply="凝结。"))])
+        messages = client.post.call_args.kwargs["json"]["messages"]
+        self.assertEqual(json.loads(messages[2]["content"]), dict(action="reply", reply="降水。"))
+        self.assertEqual([m["content"] for m in messages[-2:]], ["我想知道", "它怎么形成？"])
+        self.assertEqual(result.reply, "凝结。")
 
     async def test_bad_output_then_completion(self):
         chat = Conversation()
