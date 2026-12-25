@@ -110,7 +110,8 @@ async function poll(){
  const mnt=s.maintenance||{};
  if(mnt.archive_daily||mnt.index){
    const daily=mnt.archive_daily?.files||0, idx=(mnt.index?.files||[]).reduce((a,f)=>a+(f.records||0),0);
-   el('policy').textContent+=' · 归档 '+daily+' 天 · 索引 '+idx+' 条'+(mnt.audit&&mnt.audit.enabled?' · 审计 '+mnt.audit.lines+' 条':'');
+   const auditLines=(mnt.audit?.lines||0)+(mnt.memory_audit?.lines||0);
+   el('policy').textContent+=' · 归档 '+daily+' 天 · 索引 '+idx+' 条'+(auditLines?' · 审计 '+auditLines+' 条':'');
  }
  el('events').textContent=s.events.join('\n');
  }catch{el('status').textContent='服务未连接';}

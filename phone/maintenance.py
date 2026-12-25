@@ -84,7 +84,7 @@ def index_summary(index_dir):
     return {"enabled": True, "files": files}
 
 
-def summary(lab, *, index_dir=None, audit=None, now=None, deep=False):
+def summary(lab, *, index_dir=None, audit=None, memory_audit=None, now=None, deep=False):
     archive = getattr(lab, "archive", None)
     memory = getattr(lab, "memory", None)
     day_dir = Path(archive.path) / "Daily" if archive else None
@@ -94,6 +94,7 @@ def summary(lab, *, index_dir=None, audit=None, now=None, deep=False):
         "memory_db": _single_file(memory.db if memory else None),
         "index": index_summary(index_dir),
         "audit": audit_summary(audit),
+        "memory_audit": audit_summary(memory_audit),
     }
     # A full recursive scan of the archive root is opt-in: /state is polled
     # every few seconds and the root may hold many recordings.

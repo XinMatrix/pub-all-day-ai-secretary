@@ -1174,7 +1174,8 @@ class Lab:
             from maintenance import summary
             audit_path = getattr(getattr(self, "desk", None), "audit", None)
             audit_path = getattr(audit_path, "path", None)
-            return summary(self, index_dir=getattr(self, "archive_index_dir", None), audit=audit_path)
+            return summary(self, index_dir=getattr(self, "archive_index_dir", None), audit=audit_path,
+                           memory_audit=getattr(self, "memory_audit_path", None))
         except Exception:
             return {"error": "unavailable"}
 
