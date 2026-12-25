@@ -1,0 +1,22 @@
+# S13 · 受限工具的提案/确认审计（本地实验）
+
+2026-12-25 深夜。对应 23 号清单 S13「受限工具与本人确认回执的完整审计流程」。`phone/action_audit.py` + `skills80.Desk` 的可选审计钩子：只记元数据，不记草稿正文或用户原话，不改写、不发送、不删除任何资料。
+
+## 做了什么
+
+- `AuditLog(path)`：JSONL 追加；`record(action, outcome, ticket=None, reason="", extra=None)`：
+  - `action` ∈ `calculate / storage / draft / confirm / phone / remember / recall / remind`，`outcome` ∈ `proposed / saved / expired / uncertain / rejected / result`；
+  - `ticket` 只存 SHA-256 前 16 位，不存原始票据；`extra` 里 `text/body/ticket/prompt/question/content` 字段被忽略；
+  - 写失败抛 `AuditError`（调用方据此失败关闭），不静默吞掉。
+- `skills80.Desk(root, memory, audit=None)`：
+  - `execute(draft)` 成功生成待确认草稿时记 `draft/proposed`（含 `body_chars`，不含正文）；无私有目录或待确认过多记 `draft/rejected`；`calculate/storage` 记 `result`；
+  - `confirm(ticket)` 记 `confirm/saved`、`confirm/uncertain`（写失败）或 `confirm/expired`；**重复确认同一有效票据目前会再次写同一文件并记 saved**（现有行为未改，仍返回 SAVED）。
+  - 未传 `audit` 时完全无副作用（默认 0.35/0.36 行为不变）。
+- `bridge.py` 新增 `--action-audit <私有路径>`：启动时把 `AuditLog` 赋给 `lab.desk.audit`。未传则不写审计、行为不变。正式后台当前未传该参数（未启用）。
+- **测试** `test_action_audit.py` 6 项：追加与读取、原始票据/正文不入日志、非法 action/outcome 拒绝、写失败抛 `AuditError`、Desk 的 draft→confirm→重复 confirm→expired 审计序列不含正文/票据、calculate/storage/no-folder 拒绝与未配置 audit 时无副作用。
+- 回归：`test_skills80` 15 项、`test_action_audit` 6 项、`test_bridge` 17 项共 38 项通过。
+
+## 未做
+
+- 没有接手机端确认界面与回执的审计展示；没有把审计接到维护页/远程汇聚；没有签名链或防篡改；没有对 `phone`/`remember`/`recall`/`remind` 的审计（只在 Desk 的 `calculate/storage/draft/confirm` 上挂钩）。
+- 审计路径由调用方给；未在正式后台启用；未做轮转、大小上限或保留期。

@@ -186,7 +186,7 @@ class Lab:
         self.relay_address = None
         self.opus = None
         self.memory = memory
-        self.desk = skills80.Desk(root, memory)
+        self.desk = skills80.Desk(root, memory, audit=None)
         self.secretary = None
         self.agent = None
         self.release = None
@@ -1268,6 +1268,8 @@ def main(meter=None):
                         help="Lookback days for --archive-rag (1..180, default 7)")
     parser.add_argument("--archive-index-dir", type=Path,
                         help="Opt in to a persistent per-owner SQLite index under this private directory")
+    parser.add_argument("--action-audit", type=Path,
+                        help="Opt in to a JSONL audit log for restricted tool proposals and confirmations")
     parser.add_argument("--archive-dir", type=Path)
     parser.add_argument("--memory-dir", type=Path)
     parser.add_argument("--background", action="store_true", help="Run phone jobs for the selected profile")
@@ -1285,6 +1287,9 @@ def main(meter=None):
     from memory_store import MemoryStore
     memory = MemoryStore(args.memory_dir) if args.memory_dir else None
     lab = Lab(args.work, key, archive, meter, memory, personal=args.personal)
+    if args.action_audit:
+        from action_audit import AuditLog
+        lab.desk.audit = AuditLog(args.action_audit)
     lab.archive_index_dir = args.archive_index_dir
     if lab.research:
         lab.research.archive_rag = bool(args.archive_rag or args.archive_index_dir)

@@ -291,11 +291,22 @@ async def completion(client, key, payload, usage, counts, validate, passive=Fals
 
 
 class Desk:
-    def __init__(self, root, memory):
+    def __init__(self, root, memory, audit=None):
         self.root = root
         self.folder = memory.db.parent / "drafts" if memory else None
         self.pending = {}
         self.lock = asyncio.Lock()
+        self.audit = audit
+
+    def _audit(self, action, outcome, *, ticket=None, reason="", extra=None):
+        if self.audit is None:
+            return
+        try:
+            self.audit.record(action, outcome, ticket=ticket, reason=reason, extra=extra)
+        except Exception:
+            # Never let an audit problem silently let a write through: the
+            # caller checks ``audit_failed`` via the raised AuditError path.
+            raise
 
     def prune(self):
         now = time.monotonic()
@@ -305,20 +316,25 @@ class Desk:
         kind = task["action"]
         if kind == "calculate":
             value = await asyncio.to_thread(_calculator.calculate, task["expression"])
+            self._audit("calculate", "result", extra={"chars": len(value["expression"])})
             return {"action": "result", "text": "电脑计算结果为 "+value["value"],
                     "detail": value["expression"]}
         if kind == "storage":
             free = (await asyncio.to_thread(shutil.disk_usage, self.root)).free
+            self._audit("storage", "result")
             return {"action": "result", "text": f"电脑工作盘可用空间约 {free/1024**3:.1f} GiB"}
         if kind == "draft":
             if not self.folder:
+                self._audit("draft", "rejected", reason="no_private_dir")
                 return {"action": "result", "text": "电脑未启用私有目录，未生成草稿。"}
             self.prune()
             if len(self.pending) >= 20:
+                self._audit("draft", "rejected", reason="too_many_pending")
                 return {"action": "result", "text": "待确认草稿较多，请稍后重试。"}
             ticket = secrets.token_hex(24)
             self.pending[ticket] = (time.monotonic()+180, task["body"])
             asyncio.get_running_loop().call_later(180, self.pending.pop, ticket, None)
+            self._audit("draft", "proposed", ticket=ticket, extra={"body_chars": len(task["body"])})
             return dict(task, ticket=ticket)
         return task
 
@@ -339,11 +355,14 @@ class Desk:
             self.prune()
             pending = self.pending.get(token)
             if pending is None:
+                self._audit("confirm", "expired", ticket=token)
                 return "EXPIRED"
             try:
                 await asyncio.to_thread(self.write, token, pending[1])
             except Exception:
+                self._audit("confirm", "uncertain", ticket=token, reason="write_failed")
                 return "UNCERTAIN"
+            self._audit("confirm", "saved", ticket=token)
             return "SAVED"
 
 
