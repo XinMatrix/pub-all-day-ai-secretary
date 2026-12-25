@@ -89,3 +89,11 @@
 - `load_pptx`/`convert_pptx` 写 `Documents/<owner>/<doc_id>.json`（同 `document_source` 格式，`查文档 …` 可按页引用）；CLI `--pptx --owner --dir [--doc-id --title]`。坏 zip/非 pptx/空演示拒绝或不写；坏 owner 拒绝。
 - **测试** `test_pptx_ingest.py` 4 项：按演示顺序抽取并含备注、写入+owner 隔离+第1页命中、坏输入/空演示、端到端「查文档 预算」由幻灯片页回答且不调 `lookup`。全部通过。**CLI 实测** python-pptx 生成的 2 页评审稿 → 2 页 JSON（含标题/两条要点）。
 - 仍未做：旧 `.ppt`、图表数据、图片/SmartArt 文字、备注以外的批注、`.doc`/`.xls`；生成的 JSON 仍为私有目录明文。
+
+## 追加：2026-12-26 凌晨 · 统一「一个文件」转文档页入口（S10 收束）
+
+- 之前 PDF/Word/Excel/PowerPoint/聊天/OCR 各有 CLI，格式多时要记多个参数。新增 `phone/documents_cli.py`：`convert_file(file, owner, documents_dir, doc_id, title, now, ocr=False)` 按扩展名自动选抽取器，统一写 `<documents_dir>/<owner>/<doc_id>.json`：
+  - `.pdf` → `pdf_to_documents.convert`（`--ocr` 才用 Windows OCR）；`.docx`/`.xlsx`/`.pptx` → 各自标准库抽取器；`.txt` → 换页/页标记文本；`.json` → `pages` 抽取文档或聊天导出（`messages`/旧 `records`）；图片（png/jpg/jpeg/bmp/gif/tif/tiff）→ Windows OCR；`.doc/.xls/.ppt` 等未知类型拒绝。
+- CLI：`python -B -X utf8 phone/documents_cli.py --file <文件> --owner <owner> --dir <私有目录> [--doc-id --title --ocr]`；输出 `[kind] 已写入 N 页 → 路径`，空文件/无文字返回 2；坏 owner 拒绝。
+- **测试** `test_documents_cli.py` 4 项（txt 两页与第2页引用、xlsx/docx 分派与 owner 隔离、聊天 JSON 按形状识别、坏输入/未知类型/坏 owner）。全部通过。**实测**三个真实样本（docx/xlsx/pptx）统一入口分别写 2 页。
+- 仍未做：没有 `--recursive` 批量目录（保持显式单文件）、没有转换后的自动文档索引/手机上传；`.doc/.xls/.ppt` 旧格式、图表/图片型演示文稿文字未支持。
