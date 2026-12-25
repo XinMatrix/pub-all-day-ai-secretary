@@ -68,3 +68,10 @@
 - 之前档案有数据时，文档页只在档案无证据时才被使用；用户想明确查文档（如「查文档 发票金额是多少」）没有入口。现新增 `web_answer.DOCUMENT` 前缀（`查文档/搜文档/查附件/搜附件/查文件/查资料/…`），`plan()` 返回 `kind="local"` 且去掉前缀；`Research.answer()` 当 `document_dir` 已配置且问句带该前缀时，**先用文档页回答**（页级引用、不联网）；文档无证据再走原本地档案/记忆判断。
 - 未配置 `--document-dir` 时前缀仍本地路由但不编造（回退本地判断）；`查文档` 只有明确前缀才优先文档，普通「查记忆 …」仍档案优先、文档兜底，原有行为不变。
 - 测试 `test_document_source.py` 新增 2 项：三种前缀都由文档页回答且不调 `lookup`；无文档目录时正常回退且不编造。`test_document_source` 8 项；`test_research`+`test_archive_bridge`+`test_voice_local_router`+`test_document_source`+`test_wechat_export`+`test_pdf_to_documents`+`test_web_memory_bench` 65 项通过。
+
+## 追加：2026-12-26 凌晨 · Word `.docx` 文本抽取（S10 第八步）
+
+- 新增 `phone/docx_ingest.py`：**只用标准库**（`zipfile` + `xml.etree`），只读显式指定的 `.docx` 文件（不扫目录、不联网、不需要 python-docx）。抽取 `word/document.xml` 的段落文本、表格（按行 `单元格 | 单元格` 展平）；在 `w:br type=page` / `lastRenderedPageBreak` / `pageBreakBefore` 处以及 `Heading1/2` 前后**分页**；单页上限约 4000 字符，超长段按 3000 字符切；空页跳过。
+- `load_docx(path, owner, doc_id, title, at)` → `Page` 记录；`convert_docx(docx, owner, documents_dir, doc_id, title, now)` 写 `Documents/<owner>/<doc_id>.json`（与 `document_source` 同格式，随后可用 `查文档 …` 按页引用）；CLI `--docx --owner --dir [--doc-id --title]`。坏 zip / 非 docx / 无 `word/document.xml` 都拒绝；空文档不写；坏 owner 拒绝。
+- **测试** `test_docx_ingest.py` 5 项：段落/标题/表格/分页抽取、写入 owner JSON 与跨 owner 隔离 + 页级命中、坏输入/空文档/路径穿越、Unicode、端到端 `Research.answer("查文档 发票金额")` 由 Word 页回答且不调 `lookup`。全部通过。**CLI 实测** 合成的 2 页采购合同 → 2 页 JSON（2 页：价款/管辖）。
+- 仍未做：`.doc` 旧格式、扫描版 docx 内图片 OCR、`.xlsx/.pptx`、页眉页脚/批注/脚注。
