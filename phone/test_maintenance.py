@@ -64,6 +64,10 @@ class MaintenanceTest(unittest.TestCase):
         self.assertGreaterEqual(report["index"]["files"][0]["records"], 2)
         self.assertEqual(report["audit"]["lines"], 2)
         self.assertEqual(report["audit"]["outcomes"], {"proposed": 1, "saved": 1})
+        # S13: the audit hash chain verifies and is reported as counts only.
+        self.assertTrue(report["audit_chain"]["ok"])
+        self.assertEqual(report["audit_chain"]["chained"], 2)
+        self.assertNotIn("secret", json.dumps(report["audit_chain"], ensure_ascii=False))
 
     def test_disabled_and_missing_paths(self):
         report = summary(self.lab, index_dir=None, audit=None, now=NOW)

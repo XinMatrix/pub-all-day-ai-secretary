@@ -94,6 +94,18 @@ def recent_audit(path, limit=10):
     return rows[-max(0, min(50, int(limit))):]
 
 
+def _audit_chain(path):
+    """Tamper-evident chain check for the tool audit file (counts only)."""
+    if not path:
+        return {"enabled": False, "ok": True, "lines": 0, "chained": 0, "legacy": 0}
+    try:
+        from action_audit import verify_chain
+        report = verify_chain(path)
+    except Exception:
+        return {"enabled": True, "ok": False, "lines": 0, "chained": 0, "legacy": 0, "reason": "unreadable"}
+    return {"enabled": True, **report}
+
+
 def index_summary(index_dir):
     """Per-file owner prefix / size / counts, no text."""
     if not index_dir:
@@ -163,6 +175,7 @@ def summary(lab, *, index_dir=None, audit=None, memory_audit=None, document_dir=
         "index": index_summary(index_dir),
         "audit": audit_summary(audit),
         "audit_recent": recent_audit(audit),
+        "audit_chain": _audit_chain(audit),
         "memory_audit": audit_summary(memory_audit),
         "documents": document_summary(document_dir, owner),
         "snapshots": snapshot_summary(snapshot_dir),

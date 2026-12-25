@@ -119,9 +119,11 @@ async function poll(){
    const oc=mnt.audit?.outcomes||{};
    const tag={saved:'已保存',proposed:'待确认',expired:'已过期',rejected:'已拒绝',uncertain:'结果不确定',result:'已返回'};
    const outcomeText=Object.keys(oc).filter(k=>oc[k]).map(k=>(tag[k]||k)+' '+(oc[k]||0)).join(' · ');
+   const chain=mnt.audit_chain||{};
+   const chainText=chain.enabled?(chain.ok?(chain.chained?' · 审计链完整':' · 审计链为空'):(' · 审计链异常：'+((chain.reason)||'未通过')+' 第'+chain.broken+'条')):'';
    const recent=(mnt.audit_recent||[]).slice(-5).reverse();
    const recentText=recent.length?'\n最近工具回执：\n'+recent.map(r=>'  '+(r.ts||'').slice(11,19)+'  '+(r.action||'')+'/'+(r.outcome||'')+(r.ticket?'  回执 '+r.ticket:'')+(r.reason?'  ('+r.reason+')':'')).join('\n'):'';
-   el('policy').textContent+=' · 归档 '+daily+' 天 · 索引 '+idx+' 条'+(docPages?' · 文档 '+docPages+' 页':'')+(snapCount?' · 快照 '+snapCount+' 个':'')+(auditLines?' · 审计 '+auditLines+' 条'+(outcomeText?'（'+outcomeText+'）':''):'')+recentText;
+   el('policy').textContent+=' · 归档 '+daily+' 天 · 索引 '+idx+' 条'+(docPages?' · 文档 '+docPages+' 页':'')+(snapCount?' · 快照 '+snapCount+' 个':'')+(auditLines?' · 审计 '+auditLines+' 条'+(outcomeText?'（'+outcomeText+'）':''):'')+chainText+recentText;
  }
  el('events').textContent=s.events.join('\n');
  }catch{el('status').textContent='服务未连接';}

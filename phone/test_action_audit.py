@@ -150,3 +150,87 @@ class DelegatedTaskAuditTest(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AuditChainTest(unittest.TestCase):
+    """S13: tamper-evident hash chain over the audit JSONL."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "tools.jsonl"
+        self.log = AuditLog(self.path)
+
+    def test_chain_links_and_verifies(self):
+        from action_audit import verify_chain
+        first = self.log.record("draft", "proposed", ticket="a" * 48)
+        second = self.log.record("confirm", "saved", ticket="a" * 48)
+        third = self.log.record("confirm", "expired", ticket="b" * 48)
+        self.assertEqual(first["prev"], "")
+        self.assertEqual(second["prev"], first["hash"])
+        self.assertEqual(third["prev"], second["hash"])
+        report = verify_chain(self.path)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual((report["lines"], report["chained"], report["legacy"]), (3, 3, 0))
+        self.assertNotIn("a" * 48, self.path.read_text(encoding="utf-8"))
+
+    def test_edit_or_delete_is_detected(self):
+        from action_audit import verify_chain
+        self.log.record("draft", "proposed", ticket="a" * 48)
+        self.log.record("confirm", "saved", ticket="a" * 48)
+        self.log.record("confirm", "expired", ticket="b" * 48)
+        rows = [json.loads(line) for line in self.path.read_text(encoding="utf-8").splitlines()]
+        # Editing a field in the middle breaks that line's hash.
+        rows[1]["reason"] = "tampered"
+        self.path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+        report = verify_chain(self.path)
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["broken"], 2)
+        self.assertEqual(report["reason"], "hash_mismatch")
+        # Deleting a line breaks the next line's prev link.
+        self.log2 = AuditLog(self.path)
+        self.path.write_text(json.dumps(rows[0], ensure_ascii=False) + "\n" + json.dumps(rows[2], ensure_ascii=False) + "\n",
+                             encoding="utf-8")
+        report = verify_chain(self.path)
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["reason"], "prev_mismatch")
+
+    def test_legacy_lines_are_tolerated_and_new_chain_continues(self):
+        from action_audit import verify_chain
+        self.path.write_text(json.dumps({"ts": "2026-12-25T01:00:00", "action": "draft", "outcome": "proposed",
+                                         "ticket": "abc", "reason": ""}) + "\n", encoding="utf-8")
+        report = verify_chain(self.path)
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["legacy"], 1)
+        # A new record after legacy lines starts a fresh chain.
+        entry = self.log.record("confirm", "saved", ticket="c" * 48)
+        self.assertEqual(entry["prev"], "")
+        report = verify_chain(self.path)
+        self.assertTrue(report["ok"])
+        self.assertEqual((report["chained"], report["legacy"]), (1, 1))
+
+    def test_missing_or_bad_json(self):
+        from action_audit import verify_chain
+        self.assertTrue(verify_chain(self.path)["ok"])
+        self.assertTrue(verify_chain(None)["ok"])
+        self.path.write_text("not json\n", encoding="utf-8")
+        report = verify_chain(self.path)
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["reason"], "invalid_json")
+
+    def test_concurrent_records_keep_a_valid_chain(self):
+        import threading
+        from action_audit import verify_chain
+
+        def worker(n):
+            for i in range(25):
+                self.log.record("draft", "proposed", ticket=f"{n:02d}{i:02d}" + "x" * 44)
+
+        threads = [threading.Thread(target=worker, args=(n,)) for n in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        report = verify_chain(self.path)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["chained"], 100)
