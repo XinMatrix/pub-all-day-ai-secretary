@@ -84,7 +84,26 @@ def index_summary(index_dir):
     return {"enabled": True, "files": files}
 
 
-def summary(lab, *, index_dir=None, audit=None, memory_audit=None, now=None, deep=False):
+def document_summary(document_dir, owner):
+    """Counts of extracted document pages for the current owner (no text)."""
+    if not document_dir or not owner:
+        return {"enabled": False, "files": 0, "pages": 0}
+    root = Path(document_dir) / owner
+    if not root.is_dir():
+        return {"enabled": True, "files": 0, "pages": 0}
+    files = 0
+    pages = 0
+    try:
+        from document_source import load_documents
+
+        _catalog, stats = load_documents(document_dir, owner)
+        files, pages = stats["files"], stats["pages"]
+    except Exception:
+        return {"enabled": True, "files": 0, "pages": 0, "error": "unreadable"}
+    return {"enabled": True, "files": files, "pages": pages}
+
+
+def summary(lab, *, index_dir=None, audit=None, memory_audit=None, document_dir=None, owner=None, now=None, deep=False):
     archive = getattr(lab, "archive", None)
     memory = getattr(lab, "memory", None)
     day_dir = Path(archive.path) / "Daily" if archive else None
@@ -95,6 +114,7 @@ def summary(lab, *, index_dir=None, audit=None, memory_audit=None, now=None, dee
         "index": index_summary(index_dir),
         "audit": audit_summary(audit),
         "memory_audit": audit_summary(memory_audit),
+        "documents": document_summary(document_dir, owner),
     }
     # A full recursive scan of the archive root is opt-in: /state is polled
     # every few seconds and the root may hold many recordings.

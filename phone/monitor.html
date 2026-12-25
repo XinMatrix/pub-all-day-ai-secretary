@@ -1,4 +1,4 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>80 号秘书</title>
@@ -111,7 +111,8 @@ async function poll(){
  if(mnt.archive_daily||mnt.index){
    const daily=mnt.archive_daily?.files||0, idx=(mnt.index?.files||[]).reduce((a,f)=>a+(f.records||0),0);
    const auditLines=(mnt.audit?.lines||0)+(mnt.memory_audit?.lines||0);
-   el('policy').textContent+=' · 归档 '+daily+' 天 · 索引 '+idx+' 条'+(auditLines?' · 审计 '+auditLines+' 条':'');
+   const docPages=mnt.documents?.pages||0;
+   el('policy').textContent+=' · 归档 '+daily+' 天 · 索引 '+idx+' 条'+(docPages?' · 文档 '+docPages+' 页':'')+(auditLines?' · 审计 '+auditLines+' 条':'');
  }
  el('events').textContent=s.events.join('\n');
  }catch{el('status').textContent='服务未连接';}
