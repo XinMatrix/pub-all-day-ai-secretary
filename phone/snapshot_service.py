@@ -68,6 +68,44 @@ def create_snapshot(archive_dir, snapshots_dir, *, now=None, version=None, prote
     }
 
 
+def verify_snapshot(snapshots_dir, name=None, *, unprotect=None):
+    """Verify one snapshot (default: the newest) by decrypting every entry.
+
+    Returns ``{"ok", "problems", "name", "files", "bytes"}``.  Counts only;
+    never returns record text.  An unknown name or missing snapshot is a
+    verification failure rather than an exception.
+    """
+    from secure_snapshot import verify as _verify
+
+    root = Path(snapshots_dir) if snapshots_dir else None
+    if root is None or not root.is_dir():
+        return {"ok": False, "problems": ["no snapshot directory"], "name": "", "files": 0, "bytes": 0}
+    if name is None:
+        status = snapshot_status(root)
+        items = status.get("items") or []
+        if not items:
+            return {"ok": False, "problems": ["no snapshot"], "name": "", "files": 0, "bytes": 0}
+        name = items[-1]["name"]
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", name):
+        return {"ok": False, "problems": ["invalid snapshot name"], "name": "", "files": 0, "bytes": 0}
+    target = root / name
+    if not target.is_dir():
+        return {"ok": False, "problems": ["snapshot not found"], "name": name, "files": 0, "bytes": 0}
+    ok, problems = _verify(target, unprotect=unprotect)
+    header = {}
+    try:
+        header = json.loads((target / "header.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    return {
+        "ok": bool(ok),
+        "problems": list(problems)[:5],
+        "name": name,
+        "files": int(header.get("entries") or 0),
+        "bytes": int(header.get("bytes") or 0),
+    }
+
+
 def snapshot_status(snapshots_dir):
     """List snapshots by their plaintext header (no decryption, no text)."""
     root = Path(snapshots_dir) if snapshots_dir else None

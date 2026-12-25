@@ -58,6 +58,27 @@ class SnapshotEndpoint(unittest.IsolatedAsyncioTestCase):
             await self.lab.monitor(self.request())
         self.lab.busy = False
 
+    async def test_snapshot_verify_endpoint(self):
+        created = await self.lab.monitor(self.request())
+        self.assertEqual(created.status, 200)
+        verify_req = SimpleNamespace(remote="127.0.0.1", path="/snapshot-verify", method="POST",
+                                     headers={"X-Snapshot-Verify": "yes"}, host="127.0.0.1:18445")
+        reply = await self.lab.monitor(verify_req)
+        self.assertEqual(reply.status, 200)
+        report = __import__("json").loads(reply.text)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["files"], 1)
+        self.assertTrue(any("快照校验通过" in e for e in self.lab.events))
+        # Without the explicit header the route does not match.
+        with self.assertRaises((web.HTTPNotFound, web.HTTPForbidden)):
+            await self.lab.monitor(SimpleNamespace(remote="127.0.0.1", path="/snapshot-verify", method="POST",
+                                                   headers={}, host="127.0.0.1:18445"))
+        # Disabled/busy -> conflict.
+        self.lab.busy = True
+        with self.assertRaises(web.HTTPConflict):
+            await self.lab.monitor(verify_req)
+        self.lab.busy = False
+
     async def test_snapshot_creates_verified_encrypted_backup(self):
         reply = await self.lab.monitor(self.request())
         self.assertEqual(reply.status, 200)

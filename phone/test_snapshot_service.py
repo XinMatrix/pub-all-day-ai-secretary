@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from secure_snapshot import SecureSnapshotError, verify
-from snapshot_service import archive_files, create_snapshot, snapshot_status
+from snapshot_service import archive_files, create_snapshot, snapshot_status, verify_snapshot
 
 NOW = dt.datetime(2032, 6, 15, 18, 0)
 
@@ -65,6 +65,46 @@ class SnapshotServiceTest(unittest.TestCase):
         # Disabled status when no directory configured.
         self.assertFalse(snapshot_status(None)["enabled"])
         self.assertEqual(snapshot_status(self.root / "missing")["count"], 0)
+
+
+class SnapshotVerifyTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.archive = self.root / "archive"
+        self.archive.mkdir()
+        (self.archive / "a.txt").write_text("加密前的日记正文。", encoding="utf-8")
+        self.snapshots = self.root / "snapshots"
+
+    def test_verify_latest_snapshot(self):
+        info = create_snapshot(self.archive, self.snapshots, now=NOW)
+        report = verify_snapshot(self.snapshots)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["name"], info["name"])
+        self.assertEqual(report["files"], 1)
+        self.assertEqual(report["bytes"], info["bytes"])
+        # No record text in the report.
+        self.assertNotIn("加密前的日记", json.dumps(report, ensure_ascii=False))
+
+    def test_verify_detects_tamper_and_missing(self):
+        info = create_snapshot(self.archive, self.snapshots, now=NOW)
+        target = self.snapshots / info["name"]
+        victim = next((target / "blobs").iterdir())
+        data = bytearray(victim.read_bytes())
+        data[-1] ^= 0xFF
+        victim.write_bytes(bytes(data))
+        report = verify_snapshot(self.snapshots)
+        self.assertFalse(report["ok"])
+        self.assertTrue(report["problems"])
+        # Unknown name / invalid name / no snapshots.
+        self.assertFalse(verify_snapshot(self.snapshots, "no-such-snapshot")["ok"])
+        self.assertFalse(verify_snapshot(self.snapshots, "../escape")["ok"])
+        empty = self.root / "empty"
+        empty.mkdir()
+        self.assertFalse(verify_snapshot(empty)["ok"])
+        self.assertFalse(verify_snapshot(self.root / "missing")["ok"])
+        self.assertFalse(verify_snapshot(None)["ok"])
 
 
 if __name__ == "__main__":

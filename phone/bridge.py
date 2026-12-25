@@ -1278,6 +1278,21 @@ class Lab:
             except Exception:
                 raise web.HTTPInternalServerError()
             return web.json_response(report, headers=headers)
+        if (request.path == "/snapshot-verify" and request.method == "POST"
+                and request.headers.get("X-Snapshot-Verify") == "yes"):
+            snapshots = getattr(self, "snapshot_dir", None)
+            if not snapshots or self.busy or self.updating or self.recovering or (self.agent and self.agent.busy):
+                raise web.HTTPConflict()
+            try:
+                from snapshot_service import verify_snapshot
+                report = await asyncio.to_thread(verify_snapshot, snapshots)
+            except Exception:
+                raise web.HTTPInternalServerError()
+            if report.get("ok"):
+                self.note("快照校验通过")
+            else:
+                self.note("快照校验未通过")
+            return web.json_response(report, headers=headers)
         if (request.path == "/snapshot" and request.method == "POST"
                 and request.headers.get("X-Snapshot") == "yes"):
             snapshots = getattr(self, "snapshot_dir", None)
@@ -1374,7 +1389,7 @@ class Lab:
         remote = worker = None
         app = web.Application(client_max_size=2048)
         app.router.add_get("/{path:.*}", self.monitor)
-        for path in ("renew", "link-phone", "forget-phone", "stop", "wake-mode", "rebuild-index", "snapshot"):
+        for path in ("renew", "link-phone", "forget-phone", "stop", "wake-mode", "rebuild-index", "snapshot", "snapshot-verify"):
             app.router.add_post("/" + path, self.monitor)
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
