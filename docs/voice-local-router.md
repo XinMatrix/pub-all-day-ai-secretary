@@ -45,3 +45,10 @@
 - 非日问法的带时段句不拦截：`今天上午天气怎么样`、`今天上午吃什么`（建议类）仍走原路径。整天问法（`今天有什么安排`）不受影响，仍显示当天全部。
 - 测试：`test_archive_bridge.py` 新增 `test_time_of_day_question_narrows_to_that_window`（只出现该时段记录、整天三条都出现、天气/吃什么不拦截），`test_voice_local_router.py` 增 2 例；`test_archive_bridge`+`test_archive_index`+`test_research`+`test_voice_local_router`+`test_s5_revocation` 58 项通过（1 跳过：可选 BGE）。
 - **真实归档验证**：`12月24日有什么安排` →「晚上吃火锅」（16:19）；`12月24日下午有什么安排` 同样命中该条（16:19 属下午窗口）；`12月25日上午有什么安排` → insufficient（25 日两条记录在 18:52）；`12月25日说了什么` → answered 2 条。
+
+## 追加：2026-12-26 凌晨 · 按周追问（这周/本周/下周/上周）
+
+- `archive_bridge.py` 新增 `_week_range` / `_week_result`：`这周有什么安排`、`本周有什么计划`、`下周有哪些待办`、`上周做了什么`、`这周说了什么` 等，按自然周（周一 00:00 至下周一 00:00）筛选当周记录；安排含 voice 计划（确认/待定/取消/待办）与 Planner 任务、待办只列任务、说/做列当周语音并按时间引用（含日期）；`is_day_question` 同步，语音/文字自动命中。
+- 周问法可加载当周 7 天（含越过默认 7 天窗口的上周），仍限 180 天内；`ArchiveBridge._extra_dates` 返回整周日期，`ArchiveIndex.ask` 同样生效。非本地周问法（`这周天气怎么样`、`下周吃什么`、`这周日记简介`）不拦截。
+- 测试：`test_archive_bridge.py` 新增 `test_week_questions_span_the_week`（本周含周一/周五与周三任务、排除上周与下周；下周任务；上周说；空周不借别周），并更新旧断言（`这周/下周有什么安排` 现在为本地）；`test_voice_local_router.py` 增 3 例。`test_archive_bridge`+`test_archive_index`+`test_research`+`test_voice_local_router` 55 项通过（1 跳过：可选 BGE）。
+- **真实归档验证**：`这周有什么安排` → answered（「这周的安排：12月24日 16:19 晚上吃火锅」）；`这周说了什么` → 3 条（12/24–12/25）；`上周做了什么`、`下周有哪些待办` → insufficient（无记录，不借别周）。**注意**：`这周/下周有什么安排` 从本轮起会走本地，不再交给模型。
