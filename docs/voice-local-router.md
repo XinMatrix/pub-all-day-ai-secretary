@@ -30,3 +30,11 @@
 - `archive_bridge.py` 新增 `_PLAN_FUTURE` / `_AGENDA_FUTURE`（`明天/明日/后天` + 安排/计划/日程/事/做什么/要做什么/待办/任务/提醒等）：`明天有什么安排`、`明天我要做什么`、`明天有哪些待办`、`明天有什么提醒`、`后天有什么安排`、`后天有哪些待办` 均走本地 `_route`，从 Planner 的 due 时间落到对应日期（`_day_records` 按 due 归日），带二次回读与到期引用。
 - 只对**计划/待办**启用未来日；`明天日记简介`、`明天我说了什么`、`明天吃什么` 以及 `这周/下周有什么安排` 仍不拦截（走原路径）。未来日没有日记，因此不会回退到「日记简介」，而是如实 `day_plan` insufficient。
 - `is_day_question` 同步；`test_archive_bridge` 新增 `test_future_day_plan_and_tasks_route_locally`（明天/后天任务命中、未来日日记/说/吃不本地、空日不编造）；`test_archive_bridge`+`test_voice_local_router` 28 项通过。
+
+## 追加：2026-12-26 凌晨 · 明确日期问法（12月24日 / 上周五 / 周三）
+
+- `archive_bridge.py` 新增 `_explicit_date`：识别 `12月24日…`、`2026年12月24日…`、`2026-12-24…`、`上周五/这周三/下周一/星期X…`，把日期后的句子交给同一套 day 问法（安排/待办/日记/说了什么/做了什么/吃饭（过去）/承诺）。`is_day_question` 同步，因此语音 `voice_local_router` 与文字 `Research` 都自动命中。
+- 明确日期可越过 7 天默认回看窗口加载**那一天**（最多 1 天、仍限 180 天内、仍走 owner/二次回读/指纹）；`ArchiveBridge._extra_dates` 与 `ArchiveIndex.ask` 均已接。未来日期只接受安排/待办问法（`12月27日有什么安排`），`12月27日日记简介` 等仍不本地拦截。
+- 日期后若不是本地问法（`上周五天气怎么样`、`12月24日提醒我`）不拦截，仍走原模型路径。
+- 测试：`test_archive_bridge.py` 新增 `test_explicit_date_questions_route_to_that_date`（上周五/12月18日/2026年12月18日/上周三/12月16日/周三；天气/提醒/写诗不拦截；未来日期只路由安排）；`test_archive_index.py` 新增 `test_explicit_older_date_routes_through_persistent_index`；`test_voice_local_router.py` 增 3 个明确日期用例。`test_archive_index`+`test_archive_bridge`+`test_research`+`test_voice_local_router` 52 项通过（1 跳过：可选 BGE）。
+- **真实归档验证**：`12月24日有什么安排` → answered（12月24日的安排：晚上吃火锅；`voice/voice-20261224-…`）；`12月25日说了什么` → answered 2 条（18:52）；`昨天有什么安排`/`昨天说了什么` 仍 answered；`上周五有什么安排` 今天无记录 → insufficient；`12月24日吃什么` 未过去匹配 → no_evidence（不编造）。

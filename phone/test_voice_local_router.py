@@ -26,6 +26,9 @@ class VoiceLocalRouterTest(unittest.TestCase):
             "今天的计划是什么",
             "昨天我说了什么",
             "帮我看看今天有什么安排",
+            "12月24日有什么安排",
+            "上周五说了什么",
+            "周三有什么安排",
         ):
             self.assertTrue(is_local(q), q)
             self.assertIsNotNone(local_intent(q), q)
