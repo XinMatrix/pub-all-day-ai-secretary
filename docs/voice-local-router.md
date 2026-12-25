@@ -38,3 +38,10 @@
 - 日期后若不是本地问法（`上周五天气怎么样`、`12月24日提醒我`）不拦截，仍走原模型路径。
 - 测试：`test_archive_bridge.py` 新增 `test_explicit_date_questions_route_to_that_date`（上周五/12月18日/2026年12月18日/上周三/12月16日/周三；天气/提醒/写诗不拦截；未来日期只路由安排）；`test_archive_index.py` 新增 `test_explicit_older_date_routes_through_persistent_index`；`test_voice_local_router.py` 增 3 个明确日期用例。`test_archive_index`+`test_archive_bridge`+`test_research`+`test_voice_local_router` 52 项通过（1 跳过：可选 BGE）。
 - **真实归档验证**：`12月24日有什么安排` → answered（12月24日的安排：晚上吃火锅；`voice/voice-20261224-…`）；`12月25日说了什么` → answered 2 条（18:52）；`昨天有什么安排`/`昨天说了什么` 仍 answered；`上周五有什么安排` 今天无记录 → insufficient；`12月24日吃什么` 未过去匹配 → no_evidence（不编造）。
+
+## 追加：2026-12-26 凌晨 · 按一天中的时段追问（上午/下午/晚上）
+
+- `archive_bridge.py` 新增 `_PERIOD_PREFIX` / `_PERIOD_WINDOWS`：`今天上午有什么安排`、`今天下午做了什么`、`昨天下午说了什么`、`12月24日晚上有什么安排`、`明天上午有什么安排` 等，在**同一天**的日期问法上再按记录本地时间收窄（上午 5–12、中午 11–14、下午 12–18、晚上 18–24、凌晨 0–6、早上 5–10、傍晚 17–20、夜里 20–24）；标签变成「今天上午的安排：…」；`is_day_question` 同步，语音/文字入口自动命中。上述问法仍走本地、二次回读、owner 隔离。
+- 非日问法的带时段句不拦截：`今天上午天气怎么样`、`今天上午吃什么`（建议类）仍走原路径。整天问法（`今天有什么安排`）不受影响，仍显示当天全部。
+- 测试：`test_archive_bridge.py` 新增 `test_time_of_day_question_narrows_to_that_window`（只出现该时段记录、整天三条都出现、天气/吃什么不拦截），`test_voice_local_router.py` 增 2 例；`test_archive_bridge`+`test_archive_index`+`test_research`+`test_voice_local_router`+`test_s5_revocation` 58 项通过（1 跳过：可选 BGE）。
+- **真实归档验证**：`12月24日有什么安排` →「晚上吃火锅」（16:19）；`12月24日下午有什么安排` 同样命中该条（16:19 属下午窗口）；`12月25日上午有什么安排` → insufficient（25 日两条记录在 18:52）；`12月25日说了什么` → answered 2 条。
