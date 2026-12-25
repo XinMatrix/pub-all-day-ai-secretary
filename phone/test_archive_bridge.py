@@ -305,6 +305,16 @@ class ResearchOptIn(unittest.IsolatedAsyncioTestCase):
             await self.ask(plain, "今天有什么安排")
             remote.assert_not_called()
 
+    async def test_opt_in_day_aliases_are_local_without_network(self):
+        self.lab.day.record("晚上吃火锅，去南街那家。", "晚上吃火锅，去南街那家。", False, NOW + dt.timedelta(seconds=5))
+        r = research.Research(self.lab, archive_rag=True)
+        with patch("research.lookup", new_callable=AsyncMock) as remote:
+            for q in ("查记忆 今天的事", "今天的事", "今天的计划是什么", "查一下今天的安排", "帮我看看今天有什么安排"):
+                answer, _ = await self.ask(r, q)
+                self.assertIn("火锅", answer["text"], q)
+                self.assertTrue(answer.get("private"), q)
+            remote.assert_not_called()
+
     async def test_opt_in_insufficient_is_authoritative(self):
         # With records present, an evidence-first abstain must not be bypassed
         # by the older keyword retriever.
