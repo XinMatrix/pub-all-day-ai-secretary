@@ -1,0 +1,51 @@
+"""S2 helper: classify short in-conversation local queries without a model call.
+
+The voice path receives a transcribed prompt after wake.  Most prompts go to
+the model.  These very specific local intents can be answered on the PC from
+the user's own archive instead (read-only): "今天有什么安排", "今天日记简介",
+"我今天说了什么", "今天有哪些待办" and simple variants.  Returning None hands
+the prompt to the existing cloud/tool pipeline unchanged.
+
+Kept in a separate module so tests and the GUI can share the exact same
+matcher.  No network, no model, no tool execution.
+"""
+
+from __future__ import annotations
+
+import re
+
+from archive_bridge import is_day_question
+
+_STRIP = re.compile(r"^(?:马斯克|小智小智|小智)[，,。！!？?\s]*")
+_WRAP = re.compile(r"^(?:请问|麻烦你|帮我|帮忙|你帮我|给我|查一下|查查|看看|看一下|告诉我)[，,：: ]*")
+
+
+def normalize(prompt):
+    q = _STRIP.sub("", (prompt or "").strip())
+    # Strip up to three polite wrappers ("请问帮我查一下...").
+    for _ in range(3):
+        q = _WRAP.sub("", q)
+    return q.strip(" ，,。！？!?")
+
+
+def local_intent(prompt):
+    """Return the day-question text if this prompt is one of the known local intents."""
+    if not isinstance(prompt, str):
+        return None
+    q = normalize(prompt)
+    if not q:
+        return None
+    if is_day_question(q):
+        return q
+    # "查记忆 今天有什么安排" / "只查本地，今天日记简介": the local prefix itself
+    # is a strong signal; strip it and reuse the day-question matcher.
+    for prefix in ("查记忆", "只查本地", "查本地", "查我的记录"):
+        if q.startswith(prefix):
+            rest = q[len(prefix):].strip(" ，,：:")
+            if is_day_question(rest):
+                return rest
+    return None
+
+
+def is_local(prompt):
+    return local_intent(prompt) is not None

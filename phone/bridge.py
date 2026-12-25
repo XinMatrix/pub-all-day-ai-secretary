@@ -728,6 +728,26 @@ class Lab:
                         followup = SourceTimes.followup(prompt, stamp, source_times)
                         reply = followup
                         task = None
+                        local_task = None
+                        if not reply and research and getattr(research, "archive_rag", False):
+                            # S2: short local questions ("今天有什么安排" and close
+                            # variants) are answered from the user's own archive
+                            # without a model call or a web search.  The answer
+                            # still falls through to diary recording and the
+                            # normal reply path below (no early return here).
+                            from voice_local_router import local_intent
+                            local_q = local_intent(prompt)
+                            if local_q and turn == generation and not web_answer.plan(prompt):
+                                self.metrics.update(voice_status="正在核对本地资料", voice_error="")
+                                try:
+                                    local_task, _ = await research.answer(
+                                        client, local_q, stamp, token_counts, live=lambda: turn == generation
+                                    )
+                                except Exception:
+                                    local_task = None
+                                if local_task and turn == generation:
+                                    task = local_task
+                                    reply = local_task["text"]
                         if research:
                             prompt=clarification.resolve(prompt,stamp)
                         lookup = web_answer.plan(prompt) if research else None

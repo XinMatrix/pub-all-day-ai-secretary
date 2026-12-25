@@ -1,0 +1,50 @@
+"""S2 tests: local day-question routing helpers for the voice path."""
+
+import unittest
+
+from voice_local_router import is_local, local_intent, normalize
+
+
+class VoiceLocalRouterTest(unittest.TestCase):
+    def test_wake_prefix_and_wrappers_are_stripped(self):
+        self.assertEqual(normalize("马斯克，今天有什么安排"), "今天有什么安排")
+        self.assertEqual(normalize("小智小智，今天日记简介"), "今天日记简介")
+        self.assertEqual(normalize("请问帮我查一下今天有哪些待办"), "今天有哪些待办")
+        self.assertEqual(normalize("  "), "")
+
+    def test_known_day_questions_are_local(self):
+        for q in (
+            "马斯克，今天有什么安排",
+            "今天日记简介",
+            "小智小智，我今天说了什么",
+            "今天有哪些待办",
+            "昨天有什么安排",
+            "查记忆 今天有什么安排",
+            "只查本地，今天日记简介",
+            "帮我看看今天有哪些待办",
+        ):
+            self.assertTrue(is_local(q), q)
+            self.assertIsNotNone(local_intent(q), q)
+
+    def test_ordinary_or_web_questions_are_not_local(self):
+        for q in (
+            "你好",
+            "现在几点了",
+            "今天天气怎么样",
+            "联网查 今天的科技新闻",
+            "帮我记住我的偏好",
+            "提醒我明天看天气",
+            "马斯克，介绍杭州",
+            "十加七等于多少",
+            "",
+        ):
+            self.assertFalse(is_local(q), q)
+
+    def test_local_intent_text_is_the_inner_question(self):
+        self.assertEqual(local_intent("马斯克，查记忆 今天有什么安排"), "今天有什么安排")
+        self.assertEqual(local_intent("查记忆 今天有什么安排"), "今天有什么安排")
+        self.assertEqual(local_intent("今天有什么安排"), "今天有什么安排")
+
+
+if __name__ == "__main__":
+    unittest.main()
