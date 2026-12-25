@@ -92,5 +92,61 @@ class DeskAuditTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((self.root / "audit.jsonl").exists())
 
 
+class DelegatedTaskAuditTest(unittest.IsolatedAsyncioTestCase):
+    """S13: phone-delegated intents (remember/remind/phone/agenda) are audited too."""
+
+    async def test_run_task_records_delegation_without_text(self):
+        import collections
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        from bridge import Lab
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "tools.jsonl"
+        log = AuditLog(path)
+        desk = Mock()
+        desk.audit = log
+        desk.execute = Mock(return_value={"action": "result", "text": "ok"})
+
+        async def execute(task):
+            return {"action": "result", "text": "ok"}
+
+        desk.execute = execute
+        lab = SimpleNamespace(desk=desk, secretary=None, operations=collections.Counter(),
+                              note=Mock())
+        for task in (dict(action="remember", text="私人正文不应出现", tags=["a"]),
+                     dict(action="remind", title="提醒内容", at=123),
+                     dict(action="phone", kind="contacts", query="张三"),
+                     dict(action="agenda", hours=3),
+                     dict(action="recall", terms=["x"])):
+            await Lab.run_task(lab, task)
+        rows = log.read()
+        self.assertEqual([r["action"] for r in rows], ["remember", "remind", "phone", "agenda", "recall"])
+        self.assertTrue(all(r["outcome"] == "result" and r["reason"] == "delegated_to_phone" for r in rows))
+        raw = path.read_text(encoding="utf-8")
+        self.assertNotIn("私人正文", raw)
+        self.assertNotIn("提醒内容", raw)
+        self.assertNotIn("张三", raw)
+
+    async def test_run_task_without_audit_is_unchanged(self):
+        import collections
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        from bridge import Lab
+
+        async def execute(task):
+            return {"action": "result", "text": "ok"}
+
+        desk = SimpleNamespace(audit=None, execute=execute)
+        lab = SimpleNamespace(desk=desk, secretary=None, operations=collections.Counter(), note=Mock())
+        result = await Lab.run_task(lab, dict(action="remember", text="x", tags=["a"]))
+        self.assertEqual(result["text"], "ok")
+        self.assertEqual(lab.operations["remember"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

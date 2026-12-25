@@ -327,6 +327,16 @@ class Lab:
         else:
             result = await self.desk.execute(task)
         self.operations[task["action"]] += 1
+        # S13: phone-executed intents (remember/recall/remind/phone/agenda) are
+        # delegated to the handset.  Record that delegation as metadata only;
+        # calculate/storage/draft are already audited inside Desk.execute.
+        if task["action"] in ("phone", "remember", "recall", "remind", "agenda"):
+            audit = getattr(getattr(self, "desk", None), "audit", None)
+            if audit is not None:
+                try:
+                    audit.record(task["action"], "result", reason="delegated_to_phone")
+                except Exception:
+                    self.note("工具审计写入失败，已继续交给手机")
         return result
 
     async def text_session(self, reader, writer, mode):
