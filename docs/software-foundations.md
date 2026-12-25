@@ -44,3 +44,20 @@
 - 本地问答：`Research.answer` 在 `--relations-dir` 启用时，先识别两类窄问法（`relations_source.looks_like_question`）：物品位置（「备用钥匙在哪/放在哪里/我的…放哪了」）与按显式标签的保暖物品（「耳朵冷有什么能保暖的」）；命中返回文本 + `[relation/<name>]` 出处，不调云端；多个候选时列出候选不猜；没有记录则回退原路径（不编造）。`bridge.py` 加 `--relations-dir`，在 hybrid 重建 `Research` 后同样保留。
 - **测试** `test_relations_source.py` 9 项：加密往返与 owner 隔离、移动持久化与历史、位置问法引用、未知/无位置不编造、按标签找保暖物品、多候选列出不猜、问法识别与物品名提取、seed 历史、以及 `Research` 接线（本地回答不调 `lookup`、未启用时保持旧行为、未命中回退）。`test_research`+`test_archive_bridge`+`test_s5_revocation`+`test_document_source`+`test_relations_source` 57 项通过。
 - **未做**：没有把关系数据接到手机 UI/语音写入（只读本地问答 + CLI 显式录入）；没有接真实联系人或微信导入；没有关系数据的维护页计数；正式后台已加 `--relations-dir E:\Secretary80-Private\Relations`（当前目录为空，尚无关系数据）。
+
+## 追加：2026-12-26 凌晨 · 电脑侧记忆管理 CLI（S6）
+
+`phone/memory_cli.py` 是电脑端操作者的记忆管理入口（手机 0.38 的「电脑记忆」页覆盖 list/correct/forget，本 CLI 另加 retention 与预览）：
+
+```
+python phone/memory_cli.py --memory-dir <私有 Memory> --owner <owner> [--audit <jsonl>] list [--limit N] [--show-text]
+... retention --days 30 [--source voice ...] [--apply]
+... forget <id> [--apply]
+... correct <id> <新文本>
+```
+
+- `retention` / `forget` **默认 dry-run**（只打印将影响条数与预览，必须加 `--apply` 才执行）；`correct` 直接生成新修订。
+- owner 必填，绝不触碰其他 owner；`--audit` 给定时每次 apply 追加一条（只含 id 哈希/action/owner，不含正文）。
+- 输出默认截断正文；`list --show-text` 为操作者显式要求时显示全文。
+- 测试 `test_memory_cli.py` 6 项：只列当前 owner、retention 预览不删/apply 只删选定 owner+来源、forget 他人 id 拒绝且预览不删、correct 新修订、缺目录。全部通过。真实私有库当前 0 条记忆（`list` 显示 0 条，retention 预览 0 条）。
+- 未做：没有把 retention 接到维护页按钮或定时策略；CLI 需手动给 owner；没有撤销保留期。
