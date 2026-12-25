@@ -1324,7 +1324,7 @@ class Lab:
         remote = worker = None
         app = web.Application(client_max_size=2048)
         app.router.add_get("/{path:.*}", self.monitor)
-        for path in ("renew", "link-phone", "forget-phone", "stop", "wake-mode"):
+        for path in ("renew", "link-phone", "forget-phone", "stop", "wake-mode", "rebuild-index"):
             app.router.add_post("/" + path, self.monitor)
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
