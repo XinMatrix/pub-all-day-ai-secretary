@@ -428,6 +428,51 @@ class Lab:
         finally:
             self.sync_busy = False
 
+    async def document_admin_session(self, reader, writer, mode):
+        """Signed phone-side list of the PC's extracted documents for this owner.
+
+        Only titles/page counts/dates are returned (no page text).  Documents
+        live per owner under ``--document-dir``; no directory configured means
+        DISABLED.
+        """
+        if mode != b"document-list/1":
+            writer.write(b"INVALID\n")
+            return
+        owner = owner_id(self.phone) if self.phone else None
+        if not owner:
+            writer.write(b"NO_OWNER\n")
+            return
+        directory = getattr(getattr(self, "research", None), "document_dir", None)
+        if not directory:
+            writer.write(b"DISABLED\n")
+            await writer.drain()
+            return
+        if self.sync_busy:
+            writer.write(b"BUSY\n")
+            return
+        self.sync_busy = True
+        try:
+            writer.write(b"READY " + mode + b"\n")
+            await writer.drain()
+            line = await asyncio.wait_for(reader.readline(), 8)
+            if not line.endswith(b"\n") or len(line) > 1024:
+                raise ValueError()
+            data = json.loads(line.decode("utf8"), object_pairs_hook=skills80.unique)
+            if type(data) is not dict:
+                raise ValueError()
+            limit = data.get("limit", 50)
+            if set(data) - {"limit"} or type(limit) is not int or not 1 <= limit <= 200:
+                raise ValueError()
+            from document_source import list_documents
+            info = await asyncio.to_thread(list_documents, directory, owner, limit=limit)
+            writer.write((json.dumps({"ok": True, **info}, ensure_ascii=False) + "\n").encode())
+        except (ValueError, RecursionError, asyncio.TimeoutError):
+            writer.write(b"INVALID\n")
+        except Exception:
+            writer.write(b"STORAGE\n")
+        finally:
+            self.sync_busy = False
+
     async def memory_admin_session(self, reader, writer, mode):
         """Signed phone-side management of the PC's copies of memory (S6).
 
@@ -600,6 +645,12 @@ class Lab:
                 if self.release:
                     info["update"] = self.release
                 writer.write((json.dumps(info) + "\n").encode())
+                await writer.drain()
+                return
+            if mode == b"document-list/1":
+                if not self.phone:
+                    return
+                await self.document_admin_session(reader, writer, mode)
                 await writer.drain()
                 return
             if mode in (b"memory-list/1", b"memory-correct/1", b"memory-forget/1"):

@@ -269,6 +269,7 @@ public class Main extends LocalPage {
         menu.row("note","记忆管理","更正、删除或存到电脑",()->open(MemoriesPage.class));
         menu.row("note","电脑记忆","更正或遗忘电脑上的副本",()->open(PcMemoriesPage.class));
         if(!live) menu.row("note","查文档","在电脑已抽取的文档页里查",this::askDocuments);
+        if(!live) menu.row("note","电脑文档","查看电脑上可查的文档清单",()->open(PcDocumentsPage.class));
         if(!live) {
             menu.section("本机日问法");
             menu.row("note","今天有什么安排","本机证据问答 · 不联网",()->askLocal("今天有什么安排"));

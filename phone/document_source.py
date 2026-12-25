@@ -87,6 +87,30 @@ def answer_documents(catalog, question, *, limit=3):
     return res.text, citations
 
 
+def list_documents(documents_dir, owner, *, limit=50):
+    """Title/page/date list of the current owner's extracted documents (no text).
+
+    Used by the phone's signed ``document-list/1`` page so the user can see
+    which documents are searchable from the PC.  Another owner gets nothing.
+    """
+    catalog, stats = load_documents(documents_dir, owner)
+    docs = {}
+    for (_doc_id, _page), p in catalog._pages.items():
+        d = docs.get(p.doc_id)
+        if d is None:
+            docs[p.doc_id] = {"doc_id": p.doc_id, "title": p.title, "pages": 1,
+                              "at": p.at.isoformat(timespec="seconds")}
+        else:
+            d["pages"] += 1
+            stamp = p.at.isoformat(timespec="seconds")
+            if stamp < d["at"]:
+                d["at"] = stamp
+    ordered = sorted(docs.values(), key=lambda x: (x["at"], x["doc_id"]), reverse=True)
+    ordered = ordered[:max(1, min(200, int(limit)))]
+    return {"enabled": True, "files": stats["files"], "pages": stats["pages"],
+            "errors": stats["errors"], "documents": ordered}
+
+
 def purge_owner_documents(documents_dir, owner):
     """Remove one owner's extracted document pages after unpairing.
 
