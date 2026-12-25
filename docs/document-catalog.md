@@ -104,3 +104,9 @@
 - `load_subtitles`/`convert_subtitles` 写 `Documents/<owner>/<doc_id>.json`；`documents_cli.py` 的扩展名分派新增 `.srt`/`.vtt`（`kind=subtitle`）；独立 CLI `--subtitle --owner --dir [--doc-id --title]`。空字幕不写、坏 owner 拒绝、缺失文件报错。
 - **测试** `test_subtitle_ingest.py` 7 项：SRT 时间/多行/标签、VTT 头/注释/设置、纯文本兜底、长字幕分页+写入+第129条命中+owner 隔离、空/坏 owner/缺失、`documents_cli` 分派 srt、端到端「查文档 预算」由字幕页回答。全部通过。**CLI 实测** 2 条字幕 → 1 页 JSON（`[00:00:01] 会议改到周四下午…`）。
 - 仍未做：`.ass/.ssa`、音视频时间片/媒体本体、自动转写字幕；字幕时间戳只是文字里的定位标记（不进 `locator` 结构）。
+
+## 追加：2026-12-26 凌晨 · 文档 CLI 的查看/移除（S10 收尾）
+
+- `documents_cli.py` 新增 `list_owner_documents(documents_dir, owner)`（只读复用 `document_source.list_documents`，只标题/页数/日期，不含正文）与 `remove_document(documents_dir, owner, doc_id)`（只删 `<dir>/<owner>/<doc_id>.json`，owner 与 doc_id 白名单校验，拒绝 `../`/斜杠/超长；不存在返回 None）。
+- CLI 新增 `--list`（打印当前 owner 文档清单：id/页数/时间/标题）与 `--remove <doc_id>`；`--file` 仍是转换。实测转换 → `--list` 1 份/2 页 → `--remove` → `--list` 0 份。
+- 测试 `test_documents_cli.py` 新增 `test_list_and_remove_owner_documents`（另一 owner 不能列/删；坏 id/穿越被拒；删除幂等）。**注意**：移除只删已抽取的 JSON 文档页（`Documents/<owner>/` 下），不删原始 PDF/Word 源文件，也不动档案/记忆。
