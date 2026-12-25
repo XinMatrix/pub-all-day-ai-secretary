@@ -68,6 +68,29 @@ class DocumentsCliTest(unittest.TestCase):
         self.assertTrue(info["written"])
         self.assertEqual(info["messages"], 1)
 
+    def test_list_and_remove_owner_documents(self):
+        from documents_cli import list_owner_documents, remove_document
+        txt = self.root / "notes.txt"
+        txt.write_text("第一页：会议改到周四。\f第二页：预算三万元。", encoding="utf-8")
+        convert_file(txt, "owner-a", self.docs, title="便签", now=NOW)
+        info = list_owner_documents(self.docs, "owner-a")
+        self.assertEqual(len(info["documents"]), 1)
+        self.assertEqual(info["documents"][0]["title"], "便签")
+        self.assertEqual(info["documents"][0]["pages"], 2)
+        self.assertNotIn("预算", json.dumps(info, ensure_ascii=False))
+        # Another owner cannot list or remove it.
+        self.assertEqual(list_owner_documents(self.docs, "owner-b")["documents"], [])
+        self.assertIsNone(remove_document(self.docs, "owner-b", "notes"))
+        self.assertTrue((self.docs / "owner-a" / "notes.json").is_file())
+        # Bad ids / traversal are refused.
+        for bad in ("../owner-a/notes", "a/b", "", "x" * 100):
+            with self.assertRaises(ValueError):
+                remove_document(self.docs, "owner-a", bad)
+        removed = remove_document(self.docs, "owner-a", "notes")
+        self.assertTrue(removed.endswith("notes.json"))
+        self.assertFalse((self.docs / "owner-a" / "notes.json").exists())
+        self.assertIsNone(remove_document(self.docs, "owner-a", "notes"))
+
     def test_bad_inputs(self):
         with self.assertRaises(FileNotFoundError):
             convert_file(self.root / "missing.pdf", "owner-a", self.docs)

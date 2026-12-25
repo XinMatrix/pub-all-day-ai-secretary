@@ -112,17 +112,62 @@ def convert_file(source, owner, documents_dir, *, doc_id=None, title=None, now=N
     raise ValueError("Unsupported file type: " + (suffix or "(none)"))
 
 
+def list_owner_documents(documents_dir, owner):
+    """List the current owner's documents (titles/pages/dates only, no text)."""
+    if not _owner_ok(owner):
+        raise ValueError("Invalid owner")
+    from document_source import list_documents
+    return list_documents(documents_dir, owner)
+
+
+def remove_document(documents_dir, owner, doc_id):
+    """Delete one extracted document for ``owner`` (the JSON page file only).
+
+    Returns the removed path, or None when it does not exist.  The owner and
+    doc_id are validated so a request can never leave ``<dir>/<owner>/``.
+    """
+    if not _owner_ok(owner):
+        raise ValueError("Invalid owner")
+    if not isinstance(doc_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", doc_id):
+        raise ValueError("Invalid doc_id")
+    target = Path(documents_dir) / owner / (doc_id + ".json")
+    if not target.is_file():
+        return None
+    target.unlink()
+    return str(target)
+
+
 def main(argv=None):
     import argparse
 
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--file", type=Path, required=True)
+    parser.add_argument("--file", type=Path, help="one file to convert")
     parser.add_argument("--owner", required=True)
     parser.add_argument("--dir", type=Path, required=True, help="private documents dir (outside repo)")
     parser.add_argument("--doc-id")
     parser.add_argument("--title")
     parser.add_argument("--ocr", action="store_true", help="Windows OCR for PDF pages without text")
+    parser.add_argument("--list", action="store_true", help="list this owner's documents (no text)")
+    parser.add_argument("--remove", help="doc_id to remove from this owner's documents")
     args = parser.parse_args(argv)
+    if args.list or args.remove:
+        if args.list and args.remove:
+            parser.error("use either --list or --remove")
+        try:
+            if args.list:
+                info = list_owner_documents(args.dir, args.owner)
+                print(f"当前 owner 文档 {len(info['documents'])} 份 / {info['pages']} 页（坏文件 {info['errors']}）")
+                for doc in info["documents"]:
+                    print(f"  {doc['doc_id']:<20} {doc['pages']:>3} 页  {doc['at']}  {doc['title']}")
+            else:
+                removed = remove_document(args.dir, args.owner, args.remove)
+                print("已移除 " + removed if removed else "没有这份文档")
+        except Exception as exc:  # noqa: BLE001
+            print("失败:", type(exc).__name__, str(exc)[:200])
+            return 1
+        return 0
+    if not args.file:
+        parser.error("give --file, --list or --remove")
     try:
         info = convert_file(args.file, args.owner, args.dir, doc_id=args.doc_id, title=args.title, ocr=args.ocr)
     except Exception as exc:  # noqa: BLE001
