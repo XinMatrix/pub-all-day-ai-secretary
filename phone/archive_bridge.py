@@ -86,6 +86,34 @@ _EXPLICIT_YMD = re.compile(r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})")
 _EXPLICIT_WEEK = re.compile(r"^(上|这|本|下)?(?:周|星期)([一二三四五六日天])")
 _BARE_PLAN = re.compile(r"^(?:的)?(?:事|事情|计划|安排|日程|日记|日记简介)(?:是什么|有什么安排|怎么安排)?$")
 
+# Time-of-day narrowing: "今天上午有什么安排" / "昨天下午做了什么" / "明天晚上有什么安排".
+_PERIOD_WINDOWS = {"上午": (5, 12), "早上": (5, 10), "早晨": (5, 10), "中午": (11, 14), "下午": (12, 18),
+                   "傍晚": (17, 20), "晚上": (18, 24), "夜里": (20, 24), "凌晨": (0, 6)}
+_PERIOD_PREFIX = re.compile(
+    r"^(?:(?:今天|今日|昨天|昨日|前天|明天|明日|后天))?\s*"
+    r"(?P<period>上午|早上|早晨|中午|下午|傍晚|晚上|夜里|凌晨)"
+)
+
+
+def _period_form(rest):
+    """True when ``rest`` is a day form that a time-of-day window can narrow."""
+    return bool(rest) and any(
+        p.match(rest) for p in (_PLAN, _PLAN_FUTURE, _AGENDA, _AGENDA_FUTURE, _SAID, _DID, _PROMISE)
+    )
+
+
+def _limit_period(records, window):
+    """Keep only records whose local time falls in ``window`` (start_hour, end_hour)."""
+    if not window:
+        return records
+    start, end = window
+    kept = []
+    for r in records:
+        when = r.due if r.kind == "task" else r.at
+        if when is not None and start <= when.hour < end:
+            kept.append(r)
+    return kept
+
 
 def _explicit_date(q, now):
     """Return ``(date, label, rest)`` when the question names a date, else None."""
@@ -116,6 +144,9 @@ def _day_form(q, *, past=False):
         return True
     if _MEAL.match(q):
         return _meal_is_past(q) or past
+    pm = _PERIOD_PREFIX.match(q)
+    if pm and _period_form(q[pm.end():]):
+        return True
     return False
 
 
@@ -180,6 +211,9 @@ def is_day_question(question):
         return False
     if any(p.match(q) for p in (_PLAN, _AGENDA, _DIARY, _SAID, _PROMISE, _DID, _PLAN_FUTURE, _AGENDA_FUTURE)):
         return True
+    pm = _PERIOD_PREFIX.match(q)
+    if pm and _period_form(q[pm.end():]):
+        return True
     if _MEAL.match(q):
         return _meal_is_past(q)
     if _explicit_day_rest(q, dt.datetime.combine(dt.date.today(), dt.time.min)) is not None:
@@ -203,6 +237,7 @@ class ArchiveBridge:
         self._tz = dt.datetime.now().astimezone().tzinfo
         self._now = None
         self._records = {}
+        self._period_window = None
 
     # -- record builders (also used by the authoritative reader) -----------
     def _voice(self, day, entry, raw):
@@ -403,7 +438,11 @@ class ArchiveBridge:
 
     # -- natural local questions (real records, no model-written text) ------
     def _day_records(self, date, now, kinds):
-        """Records for one local date: voice at time, task at due time."""
+        """Records for one local date: voice at time, task at due time.
+
+        When the question narrowed to a time of day ("今天上午…"), only records
+        whose local time falls in that window are returned.
+        """
         start = dt.datetime.combine(date, dt.time.min)
         end = start + dt.timedelta(days=1)
         found = []
@@ -413,6 +452,9 @@ class ArchiveBridge:
             when = r.due if r.kind == "task" else r.at
             if when is not None and start <= when < end:
                 found.append(r)
+        window = getattr(self, "_period_window", None)
+        if window:
+            found = _limit_period(found, window)
         return found
 
     def _verify(self, records):
@@ -470,6 +512,13 @@ class ArchiveBridge:
                     future = True
             day = now.date() + dt.timedelta(days=offset)
             label = {0: "今天", -1: "昨天", -2: "前天", 1: "明天", 2: "后天"}.get(offset, "")
+        self._period_window = None
+        pm = _PERIOD_PREFIX.match(q)
+        if pm and _period_form(q[pm.end():]):
+            # "今天上午有什么安排" / "昨天下午做了什么": narrow to that window.
+            self._period_window = _PERIOD_WINDOWS[pm.group("period")]
+            label = label + pm.group("period")
+            q = q[pm.end():]
         meal_dayword = _MEAL.match(q).group("day") if _MEAL.match(q) else None
         if meal_dayword in ("昨晚", "今晚"):
             label = "昨晚" if meal_dayword == "昨晚" else "今晚"

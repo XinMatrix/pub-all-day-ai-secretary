@@ -338,6 +338,40 @@ class BridgeTest(unittest.TestCase):
         self.assertTrue(is_day_question("12月27日有什么安排"))
         self.assertFalse(is_day_question("12月27日日记简介"))
 
+    def test_time_of_day_question_narrows_to_that_window(self):
+        from archive_bridge import is_day_question
+
+        today = NOW.date()
+        self.lab.day.record("上午十点开会。", "上午十点开会。", True, dt.datetime.combine(today, dt.time(9, 0)))
+        self.lab.day.record("下午三点开会。", "下午三点开会。", True, dt.datetime.combine(today, dt.time(15, 0)))
+        self.lab.day.record("晚上七点开会。", "晚上七点开会。", True, dt.datetime.combine(today, dt.time(19, 0)))
+        bridge = ArchiveBridge(self.lab, self.owner, days=7)
+        for q in ("今天上午有什么安排", "今天下午有什么安排", "今天晚上有什么安排", "今天下午做了什么"):
+            self.assertTrue(is_day_question(q), q)
+            res = bridge.ask(q, NOW)
+            self.assertIsNotNone(res, q)
+            self.assertEqual(res.status, "answered", q)
+        morning = bridge.ask("今天上午有什么安排", NOW)
+        self.assertIn("上午十点开会", morning.text)
+        self.assertNotIn("下午三点", morning.text)
+        self.assertNotIn("晚上七点", morning.text)
+        afternoon = bridge.ask("今天下午有什么安排", NOW)
+        self.assertIn("下午三点开会", afternoon.text)
+        self.assertNotIn("上午十点", afternoon.text)
+        evening = bridge.ask("今天晚上有什么安排", NOW)
+        self.assertIn("晚上七点开会", evening.text)
+        # Empty window is honest, not the whole day.
+        empty = bridge.ask("今天上午有什么安排", NOW + dt.timedelta(days=1))
+        self.assertIn(empty.status, ("insufficient", "answered"))
+        # Non-day questions with a time word are not hijacked.
+        for q in ("今天上午天气怎么样", "今天上午吃什么", "明天下午提醒我开会"):
+            self.assertFalse(is_day_question(q), q)
+        # The whole-day question still shows all three.
+        whole = bridge.ask("今天有什么安排", NOW)
+        self.assertIn("上午十点", whole.text)
+        self.assertIn("下午三点", whole.text)
+        self.assertIn("晚上七点", whole.text)
+
     def test_voice_record_original_time(self):
         row = self.voice("晚上吃火锅，去南街那家。", "晚上吃火锅，去南街那家。")
         bridge = ArchiveBridge(self.lab, self.owner)
