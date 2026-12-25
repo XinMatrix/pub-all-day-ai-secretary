@@ -154,8 +154,9 @@ $env:SECRETARY_HYBRID_TEST_MODEL='<模型目录>'
 
 - **显式开关**：`bridge.py` 新增 `--archive-rag`（默认关闭）与 `--archive-days N`（1–180，默认 7）。不传时 `Research` 行为与 0.35 相同。`Research(..., archive_rag=True)` 时，`intent.kind == "local"` 的问题先调用 `ArchiveBridge.ask`；桥有数据时其结果（answered / clarify / insufficient）即最终本地结果，不再被旧关键词路径绕过；桥无数据（返回 None）才回退旧的 0.32 路径。`denied` 直接返回不查询。
 - **提醒时间**：`Planner` 只保存提醒到期时刻，没有创建时间；桥把记录的 `at` 设为 `min(due, now)`（到期时间保留在 `due`），否则未来提醒会被当成“未来记录”而无法查询。`series` 只对 `DayBook` 的餐食安排按 `meal/日期/餐次` 关联（与 0.29 的改口规则一致）；其他来源不凭相似度猜更正。
-- **真实档案只读 smoke**：以配对 `phone.pub` 的 owner 读取近 7 天日记目录，仅打印计数与状态：得到 5 条记录（diary 2、voice 3）；合成问题「今天有什么安排」「今天日记简介」「我的手机号是多少」等均 `insufficient`，未输出任何原文。**现有短句还覆盖不了「今天有什么安排/日记简介」等口语问法**，这是下一步要补的 query 映射，不能当作真实资料问答已通过。
-- **回归**：`test_archive_bridge.py` 14 项（合成数据、无网络）；`test_research` + `test_archive_bridge` 30 项、`test_research` + `test_bridge` + `test_archive_bridge` 46 项通过；voice 45、memory 41 通过。另 `test_archive_bridge_live.py` 是默认跳过的可选只读 smoke（需设 `SECRETARY_ARCHIVE_BRIDGE_LIVE`、`SECRETARY_ARCHIVE_BRIDGE_DIR`、`SECRETARY_ARCHIVE_BRIDGE_MEMORY`），本次实测 1 项通过、只打印计数。正式后台启动参数与线上 0.35 行为**未切换**，未改手机包、未改固件。
+- **自然日问法路由**：`archive_bridge.py` 增加 `is_day_question()` 与 `_route()`，显式处理「今天/昨天/前天 + 有什么安排/计划」「今天有哪些待办/任务/提醒」「今天（的）日记/语音日记/日记简介」「我今天说了什么」等本地问法。回答只由真实 `ArchiveRecord` 拼成（当前安排只取同 `series` 最新一条，旧说法保留在“我说过什么”和日记简介里），同样经过 owner 校验、二次回读与指纹校验；没有明确安排时标明“没有明确的安排记录”并给日记简介，不编造。`Research.answer` 与 `bridge.py` 的语音 `daily()` 在 `archive_rag=True` 时把这类问法识别为本地意图，**不会发到云端搜索**；默认关闭时行为不变。
+- **真实档案只读 smoke**：以配对 `phone.pub` 的 owner 读取近 7 天日记目录，仅打印计数与状态：得到 5 条记录（diary 2、voice 3）；合成问法「今天日记简介」「今天的语音日记」「我今天说了什么」返回 `answered`（仅状态/条数，不打印正文），「今天有什么安排」返回 `day_plan_overview`，「今天有哪些待办」无记录返回 `insufficient`，「我的手机号是多少」「今天天气怎么样」不回答。仅说明路由与拒答链路可用，不代表所有真实口语问法都能答对。
+- **回归**：`test_archive_bridge.py` 18 项（合成数据、无网络；含日问法、改口只显示最新、无安排时回退日记简介）；`test_research` + `test_archive_bridge` 等通过；voice 45、memory 41 通过；全量 `DSH-test.py all` 通过（见仓库 README 与接续文档）。另 `test_archive_bridge_live.py` 是默认跳过的可选只读 smoke（需设 `SECRETARY_ARCHIVE_BRIDGE_LIVE`、`SECRETARY_ARCHIVE_BRIDGE_DIR`、`SECRETARY_ARCHIVE_BRIDGE_MEMORY`），本次实测 1 项通过、只打印计数。正式后台启动参数与线上 0.35 行为**未切换**，未改手机包、未改固件。
 
 ## 与现有 `research.py`（0.32）的关系与边界
 

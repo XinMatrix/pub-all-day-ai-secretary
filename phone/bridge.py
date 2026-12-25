@@ -730,8 +730,19 @@ class Lab:
                         if research:
                             prompt=clarification.resolve(prompt,stamp)
                         lookup = web_answer.plan(prompt) if research else None
-                        if not reply and day and (not lookup or lookup.kind=="local" and
-                                                  not web_answer.LOCAL.match(prompt)):
+                        if not lookup and research and getattr(research, "archive_rag", False):
+                            # Opt-in: natural day-plan/diary/said/task questions
+                            # are local intents; archive_bridge answers them.
+                            from archive_bridge import is_day_question
+                            if is_day_question(prompt):
+                                lookup = web_answer.Plan("local", prompt.strip(" ，,。！?？"))
+                        archive_local = bool(
+                            research and getattr(research, "archive_rag", False)
+                            and lookup and lookup.kind == "local"
+                        )
+                        if not reply and day and not archive_local and (
+                                not lookup or lookup.kind=="local" and
+                                not web_answer.LOCAL.match(prompt)):
                             try:
                                 reply = await asyncio.to_thread(day.answer, prompt, stamp, sources)
                             except Exception:

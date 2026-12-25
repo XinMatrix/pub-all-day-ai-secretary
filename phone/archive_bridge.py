@@ -9,20 +9,52 @@ The production default is unchanged: ``Research`` only calls this bridge when
 ``archive_rag`` is explicitly enabled (``--archive-rag``).  The bridge is
 deliberately small: it re-builds a bounded in-memory snapshot per question and
 uses the same second-read fingerprint check as ``archive_rag``.
+
+A small, explicit query router handles the natural ways people ask for the
+day's plan, diary overview, what they said, or today's reminders.  It returns
+real ArchiveRecords (never model-written text) and still passes them through
+the same owner check, second read and fingerprint check as every other answer.
+Anything it does not recognise goes to the normal RAG.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import re
 from contextlib import closing
 
-from archive_rag import ArchiveRag, ArchiveRecord, Grant
+from archive_rag import ArchiveRag, ArchiveRecord, EvidenceItem, Grant, Result
 from day_book import DayBook, MEALS, overview
 from hybrid_memory import KINDS
 from planner import token as task_token
 from web_answer import SECRET
 
 _STATE = {"安排": "confirmed", "待定": "tentative", "取消": "cancelled", "待确认": "tentative"}
+
+# Query router.  Only these well-known local phrasings are handled directly;
+# everything else keeps the archive_rag rules.  None of these add model calls.
+_DAY_OFFSETS = {"今天": 0, "今日": 0, "昨天": -1, "昨日": -1, "前天": -2}
+_DAY_PREFIX = r"(?:今天|今日|昨天|昨日|前天)"
+_PLAN = re.compile(
+    r"^(?:我|我们)?" + _DAY_PREFIX + r"?\s*(?:我|我们)?\s*(?:都|还)?(?:有|安排了|安排)?(?:哪些|什么|啥)?\s*"
+    r"(?:安排|计划|日程|行程|事要做|要做的事|要做的事情)(?:来着|啊|呀|呢|吗)?$"
+)
+_AGENDA = re.compile(
+    r"^(?:我|我们)?" + _DAY_PREFIX + r"?\s*(?:我|我们)?\s*(?:都|还)?(?:有|安排了|安排)?(?:哪些|什么|啥)?\s*"
+    r"(?:待办|任务|提醒|待办事项|提醒事项|承诺|答应的事)(?:来着|啊|呀|呢|吗)?$"
+)
+_DIARY = re.compile(
+    r"^(?:我)?" + _DAY_PREFIX + r"?\s*(?:我|我们)?\s*(?:的)?\s*(?:语音)?(?:日记|日记简介|日记概览|今日简介|日记总结)(?:是什么|来着|呢|吗)?$"
+)
+_SAID = re.compile(
+    r"^(?:我)?(?:今天|今日|刚才|刚刚|最近|今天都)?\s*(?:都)?(?:说|讲|提到|记下)了?(?:些)?(?:什么|啥|哪些)(?:来着|啊|呀|呢|吗)?$"
+)
+
+
+def is_day_question(question):
+    """True for the small set of day-plan/diary/said/task questions."""
+    q = re.sub(r"[\s，,。！？!?、]+", "", question or "").replace("马斯克", "")
+    return bool(q) and any(p.match(q) for p in (_PLAN, _AGENDA, _DIARY, _SAID))
 
 
 class ArchiveBridge:
@@ -40,6 +72,7 @@ class ArchiveBridge:
         self.max_evidence = max_evidence
         self._tz = dt.datetime.now().astimezone().tzinfo
         self._now = None
+        self._records = {}
 
     # -- record builders (also used by the authoritative reader) -----------
     def _voice(self, day, entry, raw):
@@ -222,6 +255,125 @@ class ArchiveBridge:
             return self._task(item, state, self._now)
         return None
 
+    # -- natural local questions (real records, no model-written text) ------
+    def _day_records(self, date, now, kinds):
+        """Records for one local date: voice at time, task at due time."""
+        start = dt.datetime.combine(date, dt.time.min)
+        end = start + dt.timedelta(days=1)
+        found = []
+        for r in self._records.values():
+            if r.kind not in kinds or r.state == "deleted" or r.owner != self.owner:
+                continue
+            when = r.due if r.kind == "task" else r.at
+            if when is not None and start <= when < end:
+                found.append(r)
+        return found
+
+    def _verify(self, records):
+        evidence = []
+        for r in records:
+            fresh = self._read(self.owner, r.id)
+            if fresh is None:
+                continue
+            evidence.append(
+                EvidenceItem(
+                    ref=fresh.id,
+                    kind=fresh.kind,
+                    at=fresh.at,
+                    said_at=fresh.said_at,
+                    due=fresh.due,
+                    state=fresh.state,
+                    excerpt=" ".join(fresh.text.split())[:120],
+                    role="support",
+                    locator=fresh.locator,
+                    series=fresh.series,
+                    revision=fresh.revision,
+                )
+            )
+        return tuple(evidence[: self.max_evidence])
+
+    def _result(self, items, text, reason):
+        if not items:
+            return Result("insufficient", "这一天没有查到可核对的记录。", reason=reason)
+        text = text + "\n" + "\n".join(e.cite() for e in items)
+        return Result("answered", text, citations=items, evidence=items, reason=reason)
+
+    def _route(self, question, now):
+        """Return a Result for a well-known day/local question, else None."""
+        q = re.sub(r"[\s，,。！？!?、]+", "", question).replace("马斯克", "")
+        if not q:
+            return None
+        offset = 0
+        m = re.match(_DAY_PREFIX, q)
+        if m:
+            offset = _DAY_OFFSETS[m[0]]
+        day = now.date() + dt.timedelta(days=offset)
+        label = {0: "今天", -1: "昨天", -2: "前天"}.get(offset, "")
+        if _DIARY.match(q):
+            items = self._verify(self._day_records(day, now, {"diary"}))
+            return self._result(items, f"{label}的日记简介：{items[0].excerpt}" if items else "", "diary_overview")
+        if _PLAN.match(q):
+            records = [
+                r
+                for r in self._day_records(day, now, {"voice", "task"})
+                if r.state in ("confirmed", "tentative", "cancelled", "open")
+            ]
+            # A corrected meal/plan series has one current arrangement: show
+            # only its newest member (older wording is still in the diary/said
+            # views and by explicit history lookup).
+            heads = {}
+            for r in records:
+                if not r.series:
+                    heads[r.id] = r
+                    continue
+                key = (r.at, r.revision, r.id)
+                if r.series not in heads or key > (heads[r.series].at, heads[r.series].revision, heads[r.series].id):
+                    heads[r.series] = r
+            records = sorted(heads.values(), key=lambda r: (r.at, r.id))
+            items = self._verify(records)
+            if items:
+                parts = []
+                for e in items:
+                    tag = {"tentative": "还没定，", "cancelled": "已取消，", "open": "待办，", "done": "已完成，"}.get(
+                        e.state, ""
+                    )
+                    parts.append(tag + e.excerpt.rstrip("。；; "))
+                text = f"{label}的安排：" + "；".join(parts) + "。"
+                return self._result(items, text, "day_plan")
+            # No explicit confirmed/tentative plan: show the day's diary overview
+            # (clearly labelled) rather than claiming there is nothing at all.
+            diary = self._verify(self._day_records(day, now, {"diary"}))
+            if diary:
+                text = f"{label}没有明确的安排记录；日记简介：{diary[0].excerpt}"
+                return self._result(diary, text, "day_plan_overview")
+            return self._result((), "", "day_plan")
+        if _AGENDA.match(q):
+            records = [
+                r for r in self._day_records(day, now, {"task"}) if r.state in ("open", "tentative", "done")
+            ]
+            records.sort(key=lambda r: (r.due or r.at, r.id))
+            items = self._verify(records)
+            if items:
+                parts = []
+                for e in items:
+                    due = e.due.strftime("%m月%d日 %H:%M") if e.due else ""
+                    parts.append(f"{due + '，' if due else ''}{e.excerpt.rstrip('。；; ')}")
+                text = f"{label}的待办和提醒：" + "；".join(parts) + "。"
+            else:
+                text = ""
+            return self._result(items, text, "day_tasks")
+        if _SAID.match(q):
+            records = [r for r in self._day_records(day, now, {"voice"}) if r.state != "cancelled"]
+            records.sort(key=lambda r: (r.at, r.id))
+            items = self._verify(records)
+            if items:
+                parts = [f"{e.when():%H:%M} {e.excerpt.rstrip('。；; ')}" for e in items]
+                text = f"{label}说过的：" + "；".join(parts) + "。"
+            else:
+                text = ""
+            return self._result(items, text, "day_said")
+        return None
+
     def ask(self, question, now):
         """Return an ``archive_rag.Result`` (or None when there is no data)."""
         if not isinstance(question, str) or not question.strip():
@@ -229,13 +381,16 @@ class ArchiveBridge:
         if not isinstance(now, dt.datetime) or now.tzinfo is not None:
             raise ValueError("now must be a naive local datetime")
         self._now = now
-        records = self._load(now)
-        if not records:
+        self._records = self._load(now)
+        if not self._records:
             return None
+        routed = self._route(question, now)
+        if routed is not None:
+            return routed
         grant = Grant.of(self.owner, KINDS, grant_id="archive-bridge")
         rag = ArchiveRag(
             self.owner,
-            records.values(),
+            self._records.values(),
             self.encoder,
             reader=self._read,
             max_evidence=self.max_evidence,

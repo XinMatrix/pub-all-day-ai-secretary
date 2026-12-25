@@ -343,6 +343,13 @@ class Research:
 
     async def answer(self, client, prompt, now, counts, live=lambda: True, typed=False):
         intent = plan(prompt)
+        if not intent and self.archive_rag:
+            # Opt-in: natural day-plan/diary/said/task questions are local
+            # intents handled by archive_bridge (never sent to the network).
+            from archive_bridge import is_day_question
+
+            if is_day_question(prompt):
+                intent = Plan("local", prompt.strip(" ，,。！?？"))
         if not intent:
             return (result("请输入公开搜索词或记忆关键词。") if typed else None), None
         if intent.kind == "clarify":

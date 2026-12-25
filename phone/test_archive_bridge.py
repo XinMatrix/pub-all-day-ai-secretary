@@ -155,6 +155,63 @@ class BridgeTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             bridge.ask("钥匙", dt.datetime.now(dt.timezone.utc))
 
+    def test_day_plan_diary_said_and_tasks(self):
+        self.voice("晚上吃火锅，去南街那家。", "晚上吃火锅，去南街那家。")
+        self.voice("算了，改吃麻食，去北门的陕西面馆。", "算了，改吃麻食，去北门的陕西面馆。", NOW + dt.timedelta(seconds=5))
+        item, store = self.task("把白鹭项目的发票交给财务。", NOW + dt.timedelta(hours=2))
+        self.lab.agent = SimpleNamespace(plan=store, lock=threading.Lock())
+        bridge = ArchiveBridge(self.lab, self.owner)
+        plan = bridge.ask("今天有什么安排", NOW)
+        self.assertEqual(plan.status, "answered")
+        self.assertEqual(plan.reason, "day_plan")
+        self.assertIn("麻食", plan.text)
+        self.assertNotIn("火锅", plan.text)  # corrected series: only the current plan
+        self.assertIn("发票", plan.text)
+        diary = bridge.ask("今天日记简介", NOW)
+        self.assertEqual(diary.status, "answered")
+        self.assertEqual(diary.reason, "diary_overview")
+        self.assertIn("麻食", diary.text)
+        said = bridge.ask("我今天说了什么", NOW)
+        self.assertEqual(said.status, "answered")
+        self.assertEqual(said.reason, "day_said")
+        self.assertIn("火锅", said.text)
+        self.assertIn("麻食", said.text)
+        tasks = bridge.ask("今天有哪些待办", NOW)
+        self.assertEqual(tasks.status, "answered")
+        self.assertEqual(tasks.reason, "day_tasks")
+        self.assertIn("财务", tasks.text)
+        # Another day has no records; never invent an answer.
+        other = bridge.ask("昨天有什么安排", NOW)
+        self.assertEqual(other.status, "insufficient")
+        # Variants of the same day question are routed too.
+        for q in ("今天我有哪些安排", "今天有什么计划", "今天的日记", "今天有哪些任务"):
+            res = bridge.ask(q, NOW)
+            self.assertIn(res.status, ("answered", "insufficient"), q)
+            self.assertNotEqual(res.reason, "no_evidence", q)
+
+    def test_day_plan_without_explicit_plan_falls_back_to_diary_overview(self):
+        # A diary with only ordinary notes has no explicit arrangement; the
+        # router must not claim there is nothing at all, but show the overview.
+        self.voice("今天在公园散步，看到很多花。", "今天在公园散步，看到很多花。")
+        bridge = ArchiveBridge(self.lab, self.owner)
+        res = bridge.ask("今天有什么安排", NOW)
+        self.assertEqual(res.status, "answered")
+        self.assertEqual(res.reason, "day_plan_overview")
+        self.assertIn("没有明确的安排记录", res.text)
+        # DayBook.overview() only includes explicit plans and AI-annotated
+        # ordinary notes, so a plain note may leave the overview at
+        # "暂无明确安排"; the answer must say so rather than inventing a plan.
+        self.assertIn("日记简介", res.text)
+        self.assertTrue(all(e.kind == "diary" for e in res.evidence))
+
+    def test_day_question_detection(self):
+        from archive_bridge import is_day_question
+
+        for q in ("今天有什么安排", "今天日记简介", "我今天说了什么", "今天有哪些待办", "昨天有什么安排"):
+            self.assertTrue(is_day_question(q), q)
+        for q in ("今天天气怎么样", "我的手机号是多少", "备用钥匙在哪里", "你好"):
+            self.assertFalse(is_day_question(q), q)
+
     def test_voice_record_original_time(self):
         row = self.voice("晚上吃火锅，去南街那家。", "晚上吃火锅，去南街那家。")
         bridge = ArchiveBridge(self.lab, self.owner)
@@ -213,6 +270,20 @@ class ResearchOptIn(unittest.IsolatedAsyncioTestCase):
             answer, _ = await self.ask(r, "查记忆 备用钥匙")
             bridge.assert_called_once()
             self.assertIn("玄关", answer["text"])
+
+    async def test_opt_in_day_question_is_local_and_never_calls_network(self):
+        self.lab.day.record("晚上吃火锅，去南街那家。", "晚上吃火锅，去南街那家。", False, NOW + dt.timedelta(seconds=5))
+        r = research.Research(self.lab, archive_rag=True)
+        with patch("research.lookup", new_callable=AsyncMock) as remote:
+            answer, _ = await self.ask(r, "今天有什么安排")
+            remote.assert_not_called()
+            self.assertIn("火锅", answer["text"])
+            self.assertIn("voice/", answer["sources"])
+        # Default off: an unknown day-plan phrase is not hijacked.
+        plain = research.Research(self.lab)
+        with patch("research.lookup", new_callable=AsyncMock) as remote:
+            await self.ask(plain, "今天有什么安排")
+            remote.assert_not_called()
 
     async def test_opt_in_insufficient_is_authoritative(self):
         # With records present, an evidence-first abstain must not be bypassed
