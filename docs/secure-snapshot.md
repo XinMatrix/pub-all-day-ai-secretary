@@ -26,3 +26,11 @@
 - **口令不落盘**（不写文件、不进日志；CLI 用 `getpass` 隐藏输入，创建时二次确认）；口令丢失无法恢复。没有做密钥轮换/多用户/硬件密钥。
 - 测试：`test_portable_snapshot.py` 5 项（加密/验证、错口令与篡改/改 KDF 头拒绝、恢复与非空拒绝、已存在输出/坏输入/重名、完整 drill）。全部通过。
 - 仍未做：没有对真实归档创建可移植快照（避免把含真实资料的口令密文写到未规划的位置）；没有接 OBS 或自动备份；没有异机恢复的真实演练（只验证了单文件可复制、格式自描述）。
+
+## 追加：2026-12-26 凌晨 · 维护页校验最新快照（S9/S15）
+
+- `snapshot_service.verify_snapshot(snapshots_dir, name=None)`：默认选最新快照，逐个解密 blob 并核对明文 SHA-256/大小、清单哈希与条目数；返回 `{ok, problems, name, files, bytes}`（只计数，不含正文）；非法/未知名称、无快照、目录缺失都是 `ok=False` 而不是异常。
+- `bridge.py` 新增 `POST /snapshot-verify`（需 `X-Snapshot-Verify: yes`、仅 loopback、忙/未启用 409）；成功时 `ok=true` 记事件「快照校验通过」，否则记「快照校验未通过」。`monitor.html` 新增「校验最新快照」按钮（与创建按钮同样仅在启用且非忙时显示）。
+- 真实后台实测：`POST /snapshot-verify` 返回 `{"ok": true, "problems": [], "name": "snap-20261226-033434", "files": 187, "bytes": 5174958}`，事件「快照校验通过」。
+- 测试：`test_snapshot_service.py` 5 项（+ 校验最新快照、篡改检出、未知/非法名/空目录/缺失）；`test_snapshot_endpoint.py` 4 项（+ 校验端点、缺 header 不匹配、忙 409）。`test_snapshot_service`+`test_snapshot_endpoint` 9 项通过。
+- 仍只有「最新一个」快照校验；没有恢复按钮（恢复仍走 `secure_snapshot.restore`/CLI）；不删除旧快照、无轮转。
