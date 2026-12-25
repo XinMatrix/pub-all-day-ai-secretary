@@ -147,6 +147,22 @@ class ArchiveIndex:
         text = "；".join(e.excerpt.rstrip("。；; ") for e in items) + "。\n" + "\n".join(e.cite() for e in items)
         return Result("answered", text, citations=items, evidence=items, reason="indexed")
 
+    def stats(self):
+        """Small status dict for the maintenance page (no content)."""
+        from contextlib import closing
+
+        try:
+            size = self.path.stat().st_size if self.path.exists() else 0
+        except OSError:
+            size = 0
+        counts = {}
+        try:
+            with closing(self.index.db.execute("SELECT kind, COUNT(*) n FROM catalog WHERE revoked=0 AND state!='deleted' GROUP BY kind")) as rows:
+                counts = {kind: n for kind, n in rows}
+        except Exception:
+            counts = {}
+        return {"owner": self.owner[:8], "records": sum(counts.values()), "kinds": counts, "bytes": size}
+
     def purge(self):
         """Remove this owner's index files (used when a device is unpaired).
 

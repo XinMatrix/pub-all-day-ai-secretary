@@ -1,0 +1,98 @@
+"""S15 foundation: read-only maintenance summary for the local monitor page.
+
+Combines what the maintenance page may show without exposing private text:
+archive counters (encrypted files only), per-owner persistent index stats,
+recent audit summary, and tool version/status.
+
+``summary(lab, index_dir=None, audit=None)`` returns plain JSON-serialisable
+counts; it never returns page/record content, user questions or draft bodies.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+from pathlib import Path
+
+
+def _dir_stats(path, suffix):
+    path = Path(path) if path else None
+    if not path or not path.is_dir():
+        return {"exists": False, "files": 0, "bytes": 0}
+    files = [p for p in path.rglob("*") if p.is_file() and (not suffix or p.name.endswith(suffix))]
+    return {"exists": True, "files": len(files), "bytes": sum(p.stat().st_size for p in files)}
+
+
+def _single_file(path):
+    if not path:
+        return {"exists": False, "files": 0, "bytes": 0}
+    path = Path(path)
+    if not path.is_file():
+        return {"exists": False, "files": 0, "bytes": 0}
+    return {"exists": True, "files": 1, "bytes": path.stat().st_size}
+
+
+def audit_summary(path):
+    """Count audit lines by outcome; never return raw entries."""
+    if not path:
+        return {"enabled": False}
+    path = Path(path)
+    if not path.is_file():
+        return {"enabled": True, "exists": False, "lines": 0, "outcomes": {}}
+    outcomes = {}
+    lines = 0
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            lines += 1
+            try:
+                item = json.loads(line)
+            except ValueError:
+                outcomes["invalid"] = outcomes.get("invalid", 0) + 1
+                continue
+            key = str(item.get("outcome", "unknown"))
+            outcomes[key] = outcomes.get(key, 0) + 1
+    except OSError:
+        return {"enabled": True, "exists": False, "lines": 0, "outcomes": {}}
+    return {"enabled": True, "exists": True, "lines": lines, "outcomes": outcomes}
+
+
+def index_summary(index_dir):
+    """Per-file owner prefix / size / counts, no text."""
+    if not index_dir:
+        return {"enabled": False, "files": []}
+    path = Path(index_dir)
+    if not path.is_dir():
+        return {"enabled": True, "files": []}
+    from contextlib import closing
+    import sqlite3
+
+    files = []
+    for f in sorted(path.glob("archive-*.sqlite3")):
+        row = {"name": f.name, "bytes": f.stat().st_size, "records": 0, "kinds": {}}
+        try:
+            db = sqlite3.connect(f"file:{f}?mode=ro", uri=True, timeout=1)
+            with closing(db):
+                counts = {k: n for k, n in db.execute(
+                    "SELECT kind, COUNT(*) FROM catalog WHERE revoked=0 AND state!='deleted' GROUP BY kind")}
+                row["records"] = sum(counts.values())
+                row["kinds"] = counts
+        except Exception:
+            row["error"] = "unreadable"
+        files.append(row)
+    return {"enabled": True, "files": files}
+
+
+def summary(lab, *, index_dir=None, audit=None, now=None):
+    archive = getattr(lab, "archive", None)
+    memory = getattr(lab, "memory", None)
+    day_dir = Path(archive.path) / "Daily" if archive else None
+    return {
+        "at": (now or dt.datetime.now()).isoformat(timespec="seconds"),
+        "archive_daily": _dir_stats(day_dir, ".txt"),
+        "archive_files": _dir_stats(Path(archive.path) if archive else None, None),
+        "memory_db": _single_file(memory.db if memory else None),
+        "index": index_summary(index_dir),
+        "audit": audit_summary(audit),
+    }
