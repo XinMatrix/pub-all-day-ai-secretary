@@ -486,6 +486,20 @@ class Research:
 
             if is_day_question(prompt):
                 intent = Plan("local", prompt.strip(" ，,。！?？"))
+        if self.document_dir and intent is not None and intent.kind == "local":
+            # S10: "查文档 …" / "查附件 …" explicitly asks the document pages;
+            # answer from page-level evidence first (still local, no network).
+            from web_answer import DOCUMENT
+
+            if DOCUMENT.match(prompt.strip()):
+                doc_query = DOCUMENT.sub("", prompt.strip())
+                if doc_query and not SECRET.search(doc_query):
+                    try:
+                        doc = await asyncio.wait_for(asyncio.to_thread(self.document_answer, doc_query), 8)
+                    except Exception:
+                        doc = None
+                    if doc:
+                        return result(doc[0], doc[1]), None
         if not intent:
             return (result("请输入公开搜索词或记忆关键词。") if typed else None), None
         if intent.kind == "clarify":

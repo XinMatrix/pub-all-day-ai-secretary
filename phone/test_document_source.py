@@ -127,6 +127,26 @@ class ResearchDocumentWiring(unittest.IsolatedAsyncioTestCase):
             self.assertIn("第1页", answer["sources"])
             remote.assert_not_called()
 
+    async def test_explicit_document_prefix_answers_from_pages_first(self):
+        r = research.Research(self.lab, archive_rag=True)
+        r.document_dir = self.docs
+        with patch("research.lookup", new_callable=AsyncMock) as remote:
+            for q in ("查文档 发票金额是多少", "查附件 发票金额", "查文件 发票金额"):
+                answer, _ = await r.answer(None, q, NOW, lambda *a: None, typed=True)
+                self.assertIn("三百元", answer["text"], q)
+                self.assertIn("第1页", answer["sources"], q)
+            remote.assert_not_called()
+
+    async def test_document_prefix_without_dir_falls_back_normally(self):
+        r = research.Research(self.lab, archive_rag=True)
+        self.assertIsNone(r.document_dir)
+        # No document directory: the local prefix still routes locally but has
+        # no page evidence -> the normal local judgement (no invented answer).
+        with patch("research.lookup", new_callable=AsyncMock) as remote:
+            answer, _ = await r.answer(None, "查文档 发票金额是多少", NOW, lambda *a: None, typed=True)
+            self.assertNotIn("三百元", answer.get("text", ""))
+            remote.assert_not_called()
+
     async def test_no_document_dir_keeps_old_behaviour(self):
         r = research.Research(self.lab, archive_rag=True)
         self.assertIsNone(r.document_dir)

@@ -38,6 +38,10 @@ WEB = re.compile(
 LOCAL = re.compile(
     r"^(?:帮我)?(?:查记忆|搜记忆|查一下记忆|搜索记忆|查我的记录|在记忆里找|回忆一下|查本地|查日记)[，,：: ]*"
 )
+# S10: explicit local document questions ("查文档 发票金额", "查附件 …").
+DOCUMENT = re.compile(
+    r"^(?:帮我)?(?:查文档|搜文档|查一下文档|查附件|搜附件|查文件|查资料|查一下文件)[，,：: ]*"
+)
 LIVE = re.compile(
     r"天气|气温|新闻|头条|实时|路况|油价|股价|汇率|热搜|最新|刚发布|现在.{0,12}(?:多少钱|价格|售价)|今日.{0,6}行情|最近.{0,10}(?:消息|进展|动态)|今天.{0,10}(?:发生了什么|热点)"
 )
@@ -104,6 +108,8 @@ def plan(prompt):
     deep = bool(re.search(r"深度|深入研究|交叉验证|详细调研", q))
     if LOCAL.match(q):
         return Plan("local", LOCAL.sub("", q))
+    if DOCUMENT.match(q):
+        return Plan("local", DOCUMENT.sub("", q))
     if re.search("不要联网|别联网|不用联网|禁止联网|只查本地", q):
         return Plan("local", re.sub("不要联网|别联网|不用联网|禁止联网|只查本地", "", q).strip("，, "))
     url = re.search(r"https?://[^\s，。！？、]+", q, re.I)
