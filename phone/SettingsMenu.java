@@ -13,10 +13,13 @@ final class SettingsMenu {
     private final Dialog dialog;
     private final LinearLayout list;
     private LinearLayout group;
+    private final TextView state;
+    private String rowsKey;
 
-    SettingsMenu(Main page,String connection) {
+    SettingsMenu(Main page) {
         this.page=page;
         dialog=new Dialog(page,android.R.style.Theme_Material_NoActionBar);
+        dialog.setOnDismissListener(d->page.settingsClosed(this));
         Window w=dialog.getWindow();
         w.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         w.setStatusBarColor(Color.parseColor(LocalPage.BG));
@@ -37,7 +40,7 @@ final class SettingsMenu {
         header.addView(back,dp(48),dp(48));
         TextView title=page.label(header,"设置",21);
         title.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
-        TextView state=page.label(header,connection,13);
+        state=page.label(header,"",13);
         state.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));
         ScrollView scroll=new ScrollView(page);
         scroll.setVerticalScrollBarEnabled(false);
@@ -101,9 +104,21 @@ final class SettingsMenu {
             arrow.setRotation(180);
             row.addView(arrow,dp(17),dp(17));
         }
-        row.setOnClickListener(v->{dialog.dismiss();action.run();});
+        // Keep the opaque settings window behind child activities and prompts.
+        row.setOnClickListener(v->action.run());
         group.addView(row,-1,-2);
     }
+
+    boolean needsRows(String connection,String key) {
+        if(!connection.contentEquals(state.getText())) state.setText(connection);
+        if(key.equals(rowsKey)) return false;
+        rowsKey=key;
+        list.removeAllViews();
+        return true;
+    }
+
+    boolean showing() {return dialog.isShowing();}
+    void dismiss() {dialog.dismiss();}
 
     void show() {
         dialog.show();

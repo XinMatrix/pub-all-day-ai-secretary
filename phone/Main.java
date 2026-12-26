@@ -17,6 +17,8 @@ public class Main extends LocalPage {
     private boolean headsetSelected,pendingHeadset;
     private WakeEdge edge;
     private ListView history;
+    private SettingsMenu settings;
+    private int savedFirst=-1, savedTop, savedPages;
     private final Lines lines=new Lines();
     private long displayed=-1, screen;
     private boolean loading;
@@ -80,9 +82,21 @@ public class Main extends LocalPage {
         displayed=version;
         lines.data=items;
         lines.notifyDataSetChanged();
-        if(follow && items.length()>0) history.setSelection(items.length()-1);
+        if(savedFirst>=0 && savedFirst<items.length())
+            history.setSelectionFromTop(savedFirst,savedTop);
+        else if(follow && items.length()>0) history.setSelection(items.length()-1);
         else if(items.length()-previous>=SpeechLog.LIMIT/2)
             history.setSelectionFromTop(first+items.length()-previous,top);
+        savedFirst=-1;
+        renderHistory(true,Mic.active);
+    }
+
+    private void renderHistory(boolean unlocked,boolean active) {
+        // A pending encrypted read is not an empty conversation.
+        boolean empty=unlocked && displayed==SpeechLog.revision && lines.getCount()==0 && response.length()==0;
+        light.setVisibility(empty?View.VISIBLE:View.GONE);
+        light.listening(active && empty);
+        history.setVisibility(unlocked && lines.getCount()>0?View.VISIBLE:View.GONE);
     }
 
     private void hideConversation() {
@@ -94,6 +108,7 @@ public class Main extends LocalPage {
         response.setText("");
         response.setVisibility(View.GONE);
         actions.setVisibility(View.GONE);
+        renderHistory(false,false);
         edge.awake(false);
     }
 
@@ -146,6 +161,7 @@ public class Main extends LocalPage {
         FrameLayout content=new FrameLayout(this);
         column.addView(content,new LinearLayout.LayoutParams(-1,0,1));
         light=new VoiceLight(this);
+        light.setVisibility(View.GONE);
         content.addView(light,new FrameLayout.LayoutParams(-1,dp(270),Gravity.CENTER));
         history=new ListView(this);
         history.setAdapter(lines);
@@ -262,18 +278,36 @@ public class Main extends LocalPage {
     private void askFor(EditText input,boolean web) {
         String value=input.getText().toString().trim();
         if(value.isEmpty()){toast("请先输入问题");return;}
+        closeSettings();
         Tasks.ask(getApplicationContext(),(web?"联网查 ":"查记忆 ")+value);
     }
 
     private boolean options() {
+        if(settings!=null && settings.showing()) return true;
+        settings=new SettingsMenu(this);
+        fillSettings(settings);
+        settings.show();
+        return true;
+    }
+
+    void settingsClosed(SettingsMenu menu) {
+        if(settings==menu) settings=null;
+    }
+
+    private void closeSettings() {
+        if(settings!=null) settings.dismiss();
+    }
+
+    private void fillSettings(SettingsMenu menu) {
         boolean live=Mic.active;
         String network=route.isEmpty()?"":route+" · ";
-        SettingsMenu menu=new SettingsMenu(this,network+(Mic.reconnecting?"重连中":
-            (connected || Mic.capturing)?"已连接":checking?"连接中":"未连接"));
+        String connection=network+(Mic.reconnecting?"重连中":
+            (connected || Mic.capturing)?"已连接":checking?"连接中":"未连接");
+        if(!menu.needsRows(connection,live+"/"+headsetSelected+"/"+dailyEnabled()+"/"+updateVersion)) return;
         if(live) {
             menu.section("正在聆听");
-            menu.row("pause","打断播报","",Mic::requestCut);
-            menu.row("stop","结束这轮对话","继续聆听，等待下次唤醒",Mic::requestLeave);
+            menu.row("pause","打断播报","",()->{closeSettings();Mic.requestCut();});
+            menu.row("stop","结束这轮对话","继续聆听，等待下次唤醒",()->{closeSettings();Mic.requestLeave();});
         }
         menu.section("常用");
         // 手机保持纯净：不新增按钮。日问法、周问法、查文档、找东西等一律直接说。
@@ -290,7 +324,7 @@ public class Main extends LocalPage {
             menu.row("scan","扫码连接与更新","",()->open(LinkCamera.class));
             menu.row("download","检查更新",updateVersion.isEmpty()?"当前版本 "+version:"可更新至 "+updateVersion,
                 ()->open(Updater.class));
-            menu.row("link","重新连接","",this::check);
+            menu.row("link","重新连接","",()->{closeSettings();check();});
             menu.row("retry","恢复默认连接","",this::restoreConnection);
             menu.section("日记");
             menu.row("note","后台 AI 整理",dailyEnabled()?"常驻 · 按量计费":"仅本地索引",()->consent(false));
@@ -302,8 +336,6 @@ public class Main extends LocalPage {
         }
         menu.section("数据");
         menu.row("trash","清除手机对话记录","",this::clearHistory);
-        menu.show();
-        return true;
     }
 
     private void restoreConnection() {
@@ -311,6 +343,7 @@ public class Main extends LocalPage {
             .setMessage("将使用安装包里的默认连接方式，清除扫码保存的中转地址。配对和记录会保留。")
             .setNegativeButton("取消",null).setPositiveButton("恢复",(x,w)->{
                 Peer.restoreDefault(this);
+                closeSettings();
                 connected=checked=false;
                 updateVersion=route=issue="";
                 check();
@@ -332,7 +365,7 @@ public class Main extends LocalPage {
     private void clearHistory() {
         new AlertDialog.Builder(this).setTitle("清除手机上的对话？")
             .setMessage("电脑上的加密记录和单独保存的记忆会保留。")
-            .setNegativeButton("取消",null).setPositiveButton("清除",(d,w)->SpeechLog.clear(this)).show();
+            .setNegativeButton("取消",null).setPositiveButton("清除",(d,w)->{savedFirst=-1;SpeechLog.clear(this);}).show();
     }
 
     private String audioNotice() {
@@ -427,6 +460,7 @@ public class Main extends LocalPage {
         public void run() {
             long now=SystemClock.elapsedRealtime();
             boolean active=Mic.active, online=!Mic.reconnecting && (connected || Mic.capturing);
+            if(settings!=null && settings.showing()) fillSettings(settings);
             if (!active && now>=nextCheck) check();
             boolean unlocked=Assistant.unlocked(Main.this);
             if(!unlocked) {
@@ -456,10 +490,7 @@ public class Main extends LocalPage {
                 online || checking?"":"未连接");
             status.setVisibility(status.length()>0?View.VISIBLE:View.GONE);
             status.setTextColor(Color.parseColor(!active && !updateVersion.isEmpty()?ACCENT:MUTED));
-            boolean empty=lines.getCount()==0 && answer.isEmpty();
-            light.setVisibility(empty?View.VISIBLE:View.GONE);
-            light.listening(active && empty);
-            history.setVisibility(empty || !unlocked?View.GONE:View.VISIBLE);
+            renderHistory(unlocked,active);
             edge.awake(unlocked && active && !Mic.reconnecting && (Mic.inChat || Mic.speaking));
             if (!initialized || wasActive!=active) {
                 initialized=true;
@@ -484,11 +515,22 @@ public class Main extends LocalPage {
         Assistant.visible=true;
         Journey.page=this;
         Conditions.resume(this);
+        if(settings==null || !settings.showing()) savedFirst=-1;
+        else if(savedFirst>=0) SpeechLog.requested=savedPages;
         nextCheck=0;
         refresh.run();
     }
 
     @Override protected void onPause() {
+        // Only retain a numeric viewport while navigating from Settings.
+        if(settings!=null && settings.showing() && displayed>=0 && Assistant.unlocked(this)) {
+            savedFirst=-1;
+            if(history.getChildCount()>0 && history.getLastVisiblePosition()<lines.getCount()-1) {
+                savedFirst=history.getFirstVisiblePosition();
+                savedTop=history.getChildAt(0).getTop()-history.getPaddingTop();
+                savedPages=SpeechLog.requested;
+            }
+        }
         Assistant.UI.removeCallbacks(refresh);
         phoneActions.dismiss();
         Assistant.visible=false;
@@ -503,8 +545,14 @@ public class Main extends LocalPage {
         super.onPause();
     }
 
+    @Override protected void onDestroy() {
+        closeSettings();
+        super.onDestroy();
+    }
+
     private void permit(String mode) {
         if (Mic.active) return;
+        closeSettings();
         pendingMode=mode;
         pendingHeadset=headsetSelected;
         if(pendingHeadset){
