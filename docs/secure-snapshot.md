@@ -34,3 +34,11 @@
 - 真实后台实测：`POST /snapshot-verify` 返回 `{"ok": true, "problems": [], "name": "snap-20261226-033434", "files": 187, "bytes": 5174958}`，事件「快照校验通过」。
 - 测试：`test_snapshot_service.py` 5 项（+ 校验最新快照、篡改检出、未知/非法名/空目录/缺失）；`test_snapshot_endpoint.py` 4 项（+ 校验端点、缺 header 不匹配、忙 409）。`test_snapshot_service`+`test_snapshot_endpoint` 9 项通过。
 - 仍只有「最新一个」快照校验；没有恢复按钮（恢复仍走 `secure_snapshot.restore`/CLI）；不删除旧快照、无轮转。
+
+## 追加：2026-12-26 凌晨 · 维护页快照轮转（保留最新 N 个，S9/S15）
+
+- `snapshot_service.rotate_snapshots(snapshots_dir, keep=3)`：只扫描 `<Snapshots>` 下直接子目录中含合法 `secretary-secure-snapshot/` 明文头的快照，按名称（=时间）排序，**只删最旧的超量快照目录**；普通目录、散文件、符号链接、其他 owner 数据一律不动；`keep` 只接受 1..50 的 int；返回 `{ok, removed, kept, count}`（无正文）。空/不存在的目录 `ok=false`；无超量时不删。
+- `bridge.py` 新增 `POST /snapshot-rotate`（需 `X-Snapshot-Rotate: yes`、loopback、忙/未启用 409；`X-Keep` 可选 1..50，缺省 3，非法 400）；事件「本机快照已轮转 · 保留 N 个」。`monitor.html` 新增「**轮转快照（保留最新 3 个）**」按钮（确认后调用，成功后显示删了几个、保留几个）。
+- 测试：`test_snapshot_service.py` 新增 `SnapshotRotateTest` 2 项（5 个快照 keep=3 删最旧 2 个、非快照目录/散文件不动、余下仍校验通过；无超量 noop、keep 校验、缺失/None 目录 `ok=false`）；`test_snapshot_endpoint.py` 新增 1 项（3 个快照 keep=2 删最旧 1 个、缺 header 不匹配、忙 409）。`test_snapshot_service` 7 项、`test_snapshot_endpoint` 5 项通过。
+- **真实后台实测（08:01）**：`POST /snapshot` 创建 `snap-20261226-080108`（187 文件 / 5,174,958 字节）；`POST /snapshot-rotate`（X-Keep=3）返回 `{ok:true,removed:[],kept:3,count:3}`；`POST /snapshot-verify` 返回 `ok=true, files:187, bytes:5174958`；事件依次为「本机加密快照已创建」「本机快照已轮转 · 保留 3 个」「快照校验通过」；`Snapshots` 现存 3 个（005741 / 033434 / 080108）。
+- 仍未做：自动定时轮转（只有手动按钮）、恢复按钮（仍走 `secure_snapshot.restore`/CLI）、异机演练、可移植快照对真实归档创建。
