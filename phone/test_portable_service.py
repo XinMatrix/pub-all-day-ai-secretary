@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from portable_service import (
-    create_portable, portable_status, remove_portable, verify_latest_portable,
+    create_portable, portable_status, remove_portable, restore_portable, verify_latest_portable,
 )
 from portable_snapshot import PortableSnapshotError
 
@@ -73,6 +73,34 @@ class PortableServiceTest(unittest.TestCase):
         self.assertFalse(portable_status(None)["enabled"])
         # Invalid names are refused; unknown names are a failed verification.
         self.assertFalse(verify_latest_portable(self.out, PASSWORD, "../escape")["ok"])
+
+    def test_restore_round_trip_wrong_password_and_no_partial_leftovers(self):
+        info = create_portable(self.archive, self.out, PASSWORD, now=NOW)
+        # Wrong password restores nothing and leaves no restored directory.
+        with self.assertRaises(Exception):
+            restore_portable(self.out, "wrong-password")
+        self.assertEqual(list(self.out.glob("restored-*")), [])
+        result = restore_portable(self.out, PASSWORD, now=NOW)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["restored"], 2)
+        self.assertEqual(result["bytes"], 150 + len("今天的日记：晚饭吃面。".encode("utf-8")))
+        dest = self.out / result["directory"]
+        self.assertTrue((dest / "a.s80").is_file())
+        self.assertEqual((dest / "b.txt").read_text(encoding="utf-8"), "今天的日记：晚饭吃面。")
+        self.assertEqual((dest / "a.s80").read_bytes(), b"\x01\x02\x03" * 50)
+        # Restoring again uses a new directory and never overwrites.
+        again = restore_portable(self.out, PASSWORD, now=NOW)
+        self.assertNotEqual(again["directory"], result["directory"])
+        # Explicit non-empty target is refused.
+        with self.assertRaises(Exception):
+            restore_portable(self.out, PASSWORD, restore_dir=dest)
+        # Invalid / unknown names.
+        with self.assertRaises(Exception):
+            restore_portable(self.out, PASSWORD, name="../x.s80x")
+        with self.assertRaises(Exception):
+            restore_portable(self.out, PASSWORD, name="portable-nope.s80x")
+        with self.assertRaises(Exception):
+            restore_portable(self.root / "missing", PASSWORD)
 
     def test_remove_only_named_portable_file(self):
         info = create_portable(self.archive, self.out, PASSWORD, now=NOW)

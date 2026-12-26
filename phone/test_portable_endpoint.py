@@ -117,6 +117,39 @@ class PortableEndpoint(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(portable["latest"], info["name"])  # name/timestamp only, no text
         self.assertNotIn("a.s80", json.dumps(portable, ensure_ascii=False))
 
+    async def test_restore_and_remove_endpoints(self):
+        created = json.loads((await self.lab.monitor(self.post(body={"password": PASSWORD}))).text)
+        restored = await self.lab.monitor(self.post("/portable-restore", body={"password": PASSWORD}))
+        self.assertEqual(restored.status, 200)
+        info = json.loads(restored.text)
+        self.assertTrue(info["ok"])
+        self.assertEqual(info["restored"], 1)
+        dest = self.lab.portable_dir / info["directory"]
+        self.assertTrue((dest / "a.s80").is_file())
+        self.assertEqual((dest / "a.s80").read_bytes(), b"\x01\x02" * 50)
+        self.assertTrue(any("恢复" in e for e in self.lab.events))
+        # Wrong password -> 400, no second restored directory.
+        before = sorted(self.lab.portable_dir.glob("restored-*"))
+        with self.assertRaises(web.HTTPBadRequest):
+            await self.lab.monitor(self.post("/portable-restore", body={"password": "wrong-password"}))
+        self.assertEqual(sorted(self.lab.portable_dir.glob("restored-*")), before)
+        # Remove needs no password, refuses invalid names, is idempotent.
+        with self.assertRaises(web.HTTPBadRequest):
+            await self.lab.monitor(self.post("/portable-remove", body={"name": "../x.s80x"}))
+        removed = await self.lab.monitor(self.post("/portable-remove", body={"name": created["name"]}))
+        self.assertEqual(removed.status, 200)
+        self.assertTrue(json.loads(removed.text)["removed"])
+        self.assertFalse((self.lab.portable_dir / created["name"]).exists())
+        # Restored plaintext files are not portable snapshots and are untouched.
+        self.assertTrue((dest / "a.s80").is_file())
+        again = await self.lab.monitor(self.post("/portable-remove", body={"name": created["name"]}))
+        self.assertFalse(json.loads(again.text)["removed"])
+        # /state lists names and sizes only.
+        state = json.loads((await self.lab.monitor(
+            SimpleNamespace(remote="127.0.0.1", path="/state", method="GET", headers={}, host="127.0.0.1:18445")
+        )).text)
+        self.assertEqual(state["maintenance"]["portable"]["count"], 0)
+
     async def test_create_fails_cleanly_on_duplicate_basenames(self):
         (self.archive_dir / "sub").mkdir()
         (self.archive_dir / "sub" / "a.s80").write_bytes(b"\x03" * 20)

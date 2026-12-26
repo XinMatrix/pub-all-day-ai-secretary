@@ -1379,7 +1379,8 @@ class Lab:
             self.note("MCP 只读数据集已导出")
             return web.json_response({"records": info["records"], "sources": info["sources"],
                                       "truncated": info["truncated"]}, headers=headers)
-        if (request.path in ("/portable-snapshot", "/portable-verify") and request.method == "POST"
+        if (request.path in ("/portable-snapshot", "/portable-verify", "/portable-restore", "/portable-remove")
+                and request.method == "POST"
                 and request.headers.get("X-Portable") == "yes"):
             portable_dir = getattr(self, "portable_dir", None)
             if (not portable_dir or self.busy or self.text_busy or self.sync_busy or self.updating
@@ -1392,6 +1393,19 @@ class Lab:
                 raise web.HTTPBadRequest()
             if not isinstance(body, dict):
                 raise web.HTTPBadRequest()
+            if request.path == "/portable-remove":
+                # Deleting a portable snapshot needs only its name (no password);
+                # it never touches the archive or any encrypted DPAPI snapshot.
+                try:
+                    from portable_service import remove_portable
+                    removed = await asyncio.to_thread(remove_portable, portable_dir, body.get("name"))
+                except ValueError:
+                    raise web.HTTPBadRequest()
+                except Exception:
+                    raise web.HTTPInternalServerError()
+                if removed:
+                    self.note("可移植快照已删除")
+                return web.json_response({"ok": bool(removed), "removed": bool(removed)}, headers=headers)
             password = body.get("password")
             if not isinstance(password, str) or not 4 <= len(password) <= 256:
                 raise web.HTTPBadRequest()
@@ -1404,6 +1418,12 @@ class Lab:
                                                    now=datetime.datetime.now().replace(microsecond=0))
                     self.note("可移植加密快照已创建并验证")
                     return web.json_response({"ok": True, **info}, headers=headers)
+                if request.path == "/portable-restore":
+                    from portable_service import restore_portable
+                    name = body.get("name")
+                    restored = await asyncio.to_thread(restore_portable, portable_dir, password, name=name)
+                    self.note("可移植快照已恢复到本机私有目录")
+                    return web.json_response(restored, headers=headers)
                 from portable_service import verify_latest_portable
                 name = body.get("name")
                 report = await asyncio.to_thread(verify_latest_portable, portable_dir, password, name)
@@ -1543,7 +1563,7 @@ class Lab:
         app = web.Application(client_max_size=2048)
         app.router.add_get("/{path:.*}", self.monitor)
         for path in ("renew", "link-phone", "forget-phone", "stop", "wake-mode", "rebuild-index", "snapshot", "snapshot-verify", "snapshot-rotate", "mcp-export",
-                     "portable-snapshot", "portable-verify"):
+                     "portable-snapshot", "portable-verify", "portable-restore", "portable-remove"):
             app.router.add_post("/" + path, self.monitor)
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()

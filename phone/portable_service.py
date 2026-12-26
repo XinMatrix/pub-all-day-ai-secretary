@@ -20,10 +20,11 @@ No directory scanning beyond the explicit archive/portable directories.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import re
 from pathlib import Path
 
-from portable_snapshot import PortableSnapshotError, create, verify
+from portable_snapshot import PortableSnapshotError, create, restore, verify
 
 _SAFE = re.compile(r"[^A-Za-z0-9_.-]+")
 _NAME = re.compile(r"portable-[A-Za-z0-9_-]{1,80}\.s80x")
@@ -39,10 +40,11 @@ def _files(out_dir):
 def portable_status(out_dir):
     """Counts/names of portable snapshot files (from file names, no text)."""
     if not out_dir:
-        return {"enabled": False, "count": 0, "latest": "", "bytes": 0}
+        return {"enabled": False, "count": 0, "latest": "", "bytes": 0, "items": []}
     files = _files(out_dir)
     return {"enabled": True, "count": len(files), "latest": files[-1].name if files else "",
-            "bytes": sum(p.stat().st_size for p in files)}
+            "bytes": sum(p.stat().st_size for p in files),
+            "items": [{"name": p.name, "bytes": p.stat().st_size} for p in files[-20:]]}
 
 
 def _password_ok(password):
@@ -101,8 +103,74 @@ def verify_latest_portable(out_dir, password, name=None):
         if not target.is_file():
             return {"ok": False, "problems": ["portable snapshot not found"], "name": name, "files": 0, "bytes": 0}
     ok, problems = verify(target, password)
+    files, plain_bytes = _header_counts(target)
     return {"ok": bool(ok), "problems": list(problems)[:5], "name": target.name,
-            "files": 0, "bytes": target.stat().st_size}
+            "files": files if ok else 0, "bytes": plain_bytes if ok else target.stat().st_size}
+
+
+def _header_counts(target):
+    """Read the unencrypted header line for file count and plaintext bytes."""
+    try:
+        with Path(target).open("rb") as stream:
+            first = stream.readline()
+            if not first.startswith(b"SECRETARY-PORTABLE/1"):
+                return 0, 0
+            header = json.loads(stream.readline().decode("utf-8"))
+        return int(header.get("files", 0)), int(header.get("bytes", 0))
+    except Exception:  # noqa: BLE001 - malformed header is a verification failure
+        return 0, 0
+
+
+def restore_portable(out_dir, password, *, name=None, restore_dir=None, now=None):
+    """Decrypt one portable snapshot into a NEW directory under ``out_dir``.
+
+    Never overwrites: the target must not exist (or be empty).  Returns counts
+    and the new directory name only (no record text).  A wrong password or a
+    damaged file raises ``PortableSnapshotError`` and leaves nothing behind.
+    """
+    if not _password_ok(password):
+        raise PortableSnapshotError("Password must be 4..256 characters")
+    files = _files(out_dir)
+    if not files:
+        raise PortableSnapshotError("No portable snapshot")
+    if name is None:
+        target = files[-1]
+    elif isinstance(name, str) and _NAME.fullmatch(name):
+        target = Path(out_dir) / name
+        if not target.is_file():
+            raise PortableSnapshotError("Portable snapshot not found")
+    else:
+        raise PortableSnapshotError("Invalid portable snapshot name")
+    root = Path(out_dir)
+    if restore_dir is None:
+        stamp = (now or dt.datetime.now()).replace(microsecond=0).strftime("%Y%m%d-%H%M%S")
+        dest = root / ("restored-" + stamp)
+        n = 2
+        while dest.exists():
+            dest = root / ("restored-%s-%d" % (stamp, n))
+            n += 1
+    else:
+        dest = Path(restore_dir)
+        if dest.exists() and (not dest.is_dir() or any(dest.iterdir())):
+            raise PortableSnapshotError("Restore directory is not empty")
+    before = set(dest.iterdir()) if dest.is_dir() else set()
+    try:
+        restore(target, password, dest)
+    except Exception:
+        # Leave no partial plaintext behind if we created the directory.
+        try:
+            for item in list(dest.iterdir()):
+                if item not in before and item.is_file():
+                    item.unlink()
+            if not before:
+                dest.rmdir()
+        except OSError:
+            pass
+        raise
+    written = sorted(p for p in dest.iterdir() if p.is_file())
+    return {"ok": True, "name": target.name, "restored": len(written),
+            "bytes": sum(p.stat().st_size for p in written),
+            "directory": dest.name}
 
 
 def remove_portable(out_dir, name):
