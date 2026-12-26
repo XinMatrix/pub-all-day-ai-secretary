@@ -42,3 +42,11 @@
 - 测试：`test_snapshot_service.py` 新增 `SnapshotRotateTest` 2 项（5 个快照 keep=3 删最旧 2 个、非快照目录/散文件不动、余下仍校验通过；无超量 noop、keep 校验、缺失/None 目录 `ok=false`）；`test_snapshot_endpoint.py` 新增 1 项（3 个快照 keep=2 删最旧 1 个、缺 header 不匹配、忙 409）。`test_snapshot_service` 7 项、`test_snapshot_endpoint` 5 项通过。
 - **真实后台实测（08:01）**：`POST /snapshot` 创建 `snap-20261226-080108`（187 文件 / 5,174,958 字节）；`POST /snapshot-rotate`（X-Keep=3）返回 `{ok:true,removed:[],kept:3,count:3}`；`POST /snapshot-verify` 返回 `ok=true, files:187, bytes:5174958`；事件依次为「本机加密快照已创建」「本机快照已轮转 · 保留 3 个」「快照校验通过」；`Snapshots` 现存 3 个（005741 / 033434 / 080108）。
 - 仍未做：自动定时轮转（只有手动按钮）、恢复按钮（仍走 `secure_snapshot.restore`/CLI）、异机演练、可移植快照对真实归档创建。
+
+## 追加：2026-12-26 凌晨 · 维护页可移植口令快照（S9 第三步接线）
+
+- 新增 `phone/portable_service.py`：把 `portable_snapshot.py`（scrypt+AES-256-GCM 单文件）接到维护页。`create_portable(archive_dir, out_dir, password)` 枚举归档文件（要求**基名唯一**、≤2000 个，否则拒绝以免扁平格式丢文件），写 `Portable/portable-YYYYmmdd-HHMMSS.s80x` 后**立即用同一口令验证**，失败删文件；`verify_latest_portable(out_dir, password, name=None)` 只返回 `{ok, problems, name, bytes}`；`portable_status` 只列名字/大小；`remove_portable` 只删匹配 `portable-*.s80x` 的文件。
+- `bridge.py`：`--portable-dir` 显式开启；`POST /portable-snapshot`、`POST /portable-verify`（`X-Portable: yes`、loopback、忙/未启用 409、口令缺失/过短 400、口令 4..256）；口令只从请求体读，**不写盘、不进事件、不进 `/state`**；事件「可移植加密快照已创建并验证」「可移植快照校验通过/未通过」。`maintenance.portable={enabled,count,latest,bytes}`。`monitor.html`「可移植口令快照」区：口令输入框 +「创建可移植快照」「校验最新可移植快照」，清空输入框、不保存口令。
+- 测试 `test_portable_service.py` 3 项（创建即验证、状态无正文/口令、错口令失败、重名文件唯一、重复基名/空/坏口令拒绝、只删指定可移植文件）；`test_portable_endpoint.py` 4 项（loopback/header/口令校验 400、未启用/忙 409、创建→校验→错口令→`/state` 无口令、重复基名 400 且不留文件）。`test_portable_service`+`test_snapshot_service`+`test_snapshot_endpoint` 15 项、`test_portable_endpoint` 4 项通过。
+- **真实后台实测（08:09）**：重启 PID **47112**；`POST /portable-snapshot` 用临时随机口令创建 `portable-20261226-080922.s80x`（187 文件，5,174,958 → 6,927,907 字节），`verified:true`；`/portable-verify` 正确口令 `ok:true`、错误口令 `ok:false`（Wrong password or damaged snapshot，未崩溃）；`/state` 中搜不到口令；事件 3 条正确。**测完已删除该临时可移植快照**（口令未保存，留着无法再用）；用户醒后需自行用记得的口令创建。
+- 仍无：可视化恢复按钮（恢复仍走 `portable_snapshot.py` CLI 的 `restore`）、自动轮转/定时、异机真实演练、可移植快照的列表/删除按钮（只有创建/校验；删除走 `remove_portable` API）。
