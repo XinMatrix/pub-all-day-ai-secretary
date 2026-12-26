@@ -65,7 +65,7 @@ summary{cursor:pointer;margin:22px 0}img{background:white;padding:12px;border-ra
 <small>最大收帧间隔 <span id="gap_ms">0</span> ms　·　已下发回答 <span id="replies">0</span> 次<br>间隔包含网络延迟，锁屏时间需另行核对。</small>
 <h2>最近动态</h2><div id="events" aria-live="polite"></div>
 </details></article></section>
-<footer><small id="policy">正在核对电脑记录状态</small><button id="verifySnapshot" hidden>校验最新快照</button><button id="snapshot" hidden>创建本机加密快照</button><button id="rotateSnapshots" hidden>轮转快照（保留最新 3 个）</button><button id="mcpExport" hidden>导出只读 MCP 数据集</button><button id="rebuild" hidden>重建本地索引</button><button id="stop">停止电脑服务</button></footer>
+<footer><small id="policy">正在核对电脑记录状态</small><button id="verifySnapshot" hidden>校验最新快照</button><button id="snapshot" hidden>创建本机加密快照</button><button id="rotateSnapshots" hidden>轮转快照（保留最新 3 个）</button><button id="restoreSnapshot" hidden>恢复最新快照到新目录</button><button id="mcpExport" hidden>导出只读 MCP 数据集</button><button id="rebuild" hidden>重建本地索引</button><button id="stop">停止电脑服务</button></footer>
 </main><script>
 const el=id=>document.getElementById(id);
 async function poll(){
@@ -100,6 +100,7 @@ async function poll(){
  el('snapshot').hidden=!(mnt.snapshots&&mnt.snapshots.enabled)||s.busy||s.updating;
  el('verifySnapshot').hidden=!(mnt.snapshots&&mnt.snapshots.enabled)||s.busy||s.updating;
  el('rotateSnapshots').hidden=!(mnt.snapshots&&mnt.snapshots.enabled)||s.busy||s.updating;
+ el('restoreSnapshot').hidden=!(mnt.snapshots&&mnt.snapshots.enabled&&mnt.restores&&mnt.restores.enabled)||s.busy||s.updating;
  el('portableBox').hidden=!(mnt.portable&&mnt.portable.enabled)||s.busy||s.updating;
  el('portableInfo').textContent=(mnt.portable&&mnt.portable.enabled)?('可移植快照 '+mnt.portable.count+' 个'+(mnt.portable.latest?(' · 最新 '+mnt.portable.latest):'')+' · 共 '+mnt.portable.bytes+' 字节（不含正文）'):'';
  {const sel=el('portableSelect');const items=(mnt.portable&&mnt.portable.items)||[];const prev=sel.value;
@@ -246,6 +247,15 @@ el('portableRemove').onclick=async()=>{
  try{const r=await fetch('/portable-remove',{method:'POST',headers:{'X-Portable':'yes','Content-Type':'application/json'},body:JSON.stringify({name:name})});
   const d=r.ok?await r.json():null;if(!d||!d.removed)alert('没有删除（快照可能已不存在）。');await poll();}
  finally{el('portableRemove').disabled=false;}
+};
+el('restoreSnapshot').onclick=async()=>{
+ if(!confirm('把最新的本机加密快照解密到私有恢复目录下的一个新 restored-* 目录？不会改动正在用的归档。'))return;
+ el('restoreSnapshot').disabled=true;
+ try{const r=await fetch('/snapshot-restore',{method:'POST',headers:{'X-Snapshot-Restore':'yes','Content-Type':'application/json'},body:'{}'});
+  if(r.ok){const d=await r.json();alert('已恢复 '+d.restored+' 个文件（'+d.bytes+' 字节）到：'+d.directory);}
+  else alert('现在不能恢复（可能正忙或未启用恢复目录）。');
+  await poll();}
+ finally{el('restoreSnapshot').disabled=false;}
 };
 el('mcpExport').onclick=async()=>{
  if(!confirm('导出只读 MCP 数据集？这是明文快照，会写到本机私有目录；不含其他 owner 的记录。'))return;

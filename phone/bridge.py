@@ -211,6 +211,7 @@ class Lab:
         self.relations_dir = None
         self.mcp_export_dir = None
         self.portable_dir = None
+        self.restore_dir = None
         self.day = DayBook(archive.path, self.phone.file) if self.phone and archive else None
         self.research = Research(self) if self.phone else None
         self.connection = None
@@ -1269,7 +1270,8 @@ class Lab:
                            document_dir=getattr(getattr(self, "research", None), "document_dir", None),
                            owner=owner, snapshot_dir=getattr(self, "snapshot_dir", None),
                            mcp_export_dir=getattr(self, "mcp_export_dir", None),
-                           portable_dir=getattr(self, "portable_dir", None))
+                           portable_dir=getattr(self, "portable_dir", None),
+                           restore_dir=getattr(self, "restore_dir", None))
         except Exception:
             return {"error": "unavailable"}
 
@@ -1434,6 +1436,30 @@ class Lab:
                 if isinstance(exc, PortableSnapshotError):
                     raise web.HTTPBadRequest(text=str(exc)[:300])
                 raise
+        if (request.path == "/snapshot-restore" and request.method == "POST"
+                and request.headers.get("X-Snapshot-Restore") == "yes"):
+            snapshots = getattr(self, "snapshot_dir", None)
+            restore_root = getattr(self, "restore_dir", None)
+            if (not snapshots or not restore_root or self.busy or self.text_busy or self.sync_busy
+                    or self.updating or self.recovering or (self.agent and self.agent.busy)):
+                raise web.HTTPConflict()
+            try:
+                body = await asyncio.wait_for(request.json(), 5) if getattr(request, "can_read_body", False) else {}
+            except Exception:
+                body = {}
+            name = body.get("name") if isinstance(body, dict) else None
+            try:
+                from snapshot_service import restore_snapshot
+                archive_dir = getattr(self.archive, "path", None) if self.archive else None
+                info = await asyncio.to_thread(restore_snapshot, snapshots, restore_root, name=name,
+                                               now=datetime.datetime.now().replace(microsecond=0),
+                                               archive_dir=archive_dir)
+            except ValueError:
+                raise web.HTTPBadRequest()
+            except Exception:
+                raise web.HTTPInternalServerError()
+            self.note("本机加密快照已恢复到一个新目录")
+            return web.json_response(info, headers=headers)
         if (request.path == "/snapshot-rotate" and request.method == "POST"
                 and request.headers.get("X-Snapshot-Rotate") == "yes"):
             snapshots = getattr(self, "snapshot_dir", None)
@@ -1562,7 +1588,8 @@ class Lab:
         remote = worker = None
         app = web.Application(client_max_size=2048)
         app.router.add_get("/{path:.*}", self.monitor)
-        for path in ("renew", "link-phone", "forget-phone", "stop", "wake-mode", "rebuild-index", "snapshot", "snapshot-verify", "snapshot-rotate", "mcp-export",
+        for path in ("renew", "link-phone", "forget-phone", "stop", "wake-mode", "rebuild-index", "snapshot", "snapshot-verify", "snapshot-rotate",
+                     "snapshot-restore", "mcp-export",
                      "portable-snapshot", "portable-verify", "portable-restore", "portable-remove"):
             app.router.add_post("/" + path, self.monitor)
         runner = web.AppRunner(app, access_log=None)
@@ -1645,6 +1672,8 @@ def main(meter=None):
                         help="Opt in to one-click export of the read-only MCP dataset (plaintext, private dir)")
     parser.add_argument("--portable-dir", type=Path,
                         help="Opt in to maintenance-page password-protected portable snapshots (private dir)")
+    parser.add_argument("--restore-dir", type=Path,
+                        help="Private directory where maintenance-page snapshot restores go (new subdir per restore)")
     parser.add_argument("--archive-dir", type=Path)
     parser.add_argument("--memory-dir", type=Path)
     parser.add_argument("--background", action="store_true", help="Run phone jobs for the selected profile")
@@ -1670,6 +1699,7 @@ def main(meter=None):
     lab.relations_dir = args.relations_dir
     lab.mcp_export_dir = args.mcp_export_dir
     lab.portable_dir = args.portable_dir
+    lab.restore_dir = args.restore_dir
     if lab.research:
         lab.research.document_dir = args.document_dir
         if args.relations_dir:

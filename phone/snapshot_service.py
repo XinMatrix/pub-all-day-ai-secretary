@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import re
 from pathlib import Path
 
@@ -145,6 +146,68 @@ def snapshot_status(snapshots_dir):
         "latest": items[-1]["created"] if items else "",
         "items": items[-20:],
     }
+
+
+def restore_snapshot(snapshots_dir, restore_root, *, name=None, now=None, unprotect=None,
+                     archive_dir=None):
+    """Restore the newest (or named) DPAPI snapshot into a NEW directory.
+
+    The live archive is never touched: files are decrypted into
+    ``restore_root/restored-YYYYmmdd-HHMMSS[-n]/`` after full verification.
+    Snapshots store files by basename; when ``archive_dir`` is given and each
+    restored basename maps to exactly one file in the live archive, the
+    original relative folders are recreated under the restore directory.
+    Returns counts and the new directory name only (no record text).
+    """
+    from secure_snapshot import SecureSnapshotError, restore as _restore
+
+    root = Path(snapshots_dir) if snapshots_dir else None
+    if root is None or not root.is_dir():
+        raise SecureSnapshotError("No snapshot directory")
+    items = _scan_snapshots(root)
+    if not items:
+        raise SecureSnapshotError("No snapshot")
+    if name is None:
+        chosen = items[-1]["name"]
+    else:
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", name):
+            raise SecureSnapshotError("Invalid snapshot name")
+        chosen = name
+    target = root / chosen
+    if not target.is_dir():
+        raise SecureSnapshotError("Snapshot not found")
+    out = Path(restore_root) if restore_root else None
+    if out is None or str(out).strip() in ("", "."):
+        raise SecureSnapshotError("Restore directory is not configured")
+    stamp = (now or dt.datetime.now()).replace(microsecond=0).strftime("%Y%m%d-%H%M%S")
+    dest = out / ("restored-" + stamp)
+    n = 2
+    while dest.exists():
+        dest = out / ("restored-%s-%d" % (stamp, n))
+        n += 1
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    _restore(target, dest, unprotect=unprotect)
+    structured = 0
+    if archive_dir and Path(archive_dir).is_dir():
+        # Snapshots are flat by basename; rebuild the original folder layout when
+        # the mapping is unambiguous (the real archive has unique basenames).
+        mapping = {}
+        try:
+            for p in Path(archive_dir).rglob("*"):
+                if p.is_file():
+                    mapping.setdefault(p.name, []).append(p.relative_to(archive_dir))
+        except OSError:
+            mapping = {}
+        for item in list(dest.iterdir()):
+            rels = mapping.get(item.name)
+            if item.is_file() and rels and len(rels) == 1 and len(rels[0].parts) > 1:
+                out_path = dest / rels[0]
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(item, out_path)
+                structured += 1
+    files = sorted(p for p in dest.rglob("*") if p.is_file())
+    return {"ok": True, "name": chosen, "restored": len(files), "structured": structured,
+            "bytes": sum(p.stat().st_size for p in files), "directory": dest.name}
 
 
 def rotate_snapshots(snapshots_dir, keep=3):

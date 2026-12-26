@@ -106,6 +106,41 @@ class SnapshotEndpoint(unittest.IsolatedAsyncioTestCase):
             await self.lab.monitor(rotate)
         self.lab.busy = False
 
+    async def test_snapshot_restore_endpoint(self):
+        import json
+        self.lab.restore_dir = self.root / "Restores"
+        created = await self.lab.monitor(self.request())
+        self.assertEqual(created.status, 200)
+        restore = SimpleNamespace(remote="127.0.0.1", path="/snapshot-restore", method="POST",
+                                  headers={"X-Snapshot-Restore": "yes"}, host="127.0.0.1:18445", can_read_body=False)
+        reply = await self.lab.monitor(restore)
+        self.assertEqual(reply.status, 200)
+        report = json.loads(reply.text)
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["restored"], 1)
+        dest = self.lab.restore_dir / report["directory"]
+        self.assertTrue(dest.is_dir())
+        self.assertEqual(len(list(dest.iterdir())), 1)
+        self.assertTrue(any("恢复" in e for e in self.lab.events))
+        # Without the explicit header the route does not match.
+        with self.assertRaises((web.HTTPNotFound, web.HTTPForbidden)):
+            await self.lab.monitor(SimpleNamespace(remote="127.0.0.1", path="/snapshot-restore", method="POST",
+                                                   headers={}, host="127.0.0.1:18445", can_read_body=False))
+        # Disabled restore dir or busy -> conflict.
+        saved, self.lab.restore_dir = self.lab.restore_dir, None
+        with self.assertRaises(web.HTTPConflict):
+            await self.lab.monitor(restore)
+        self.lab.restore_dir = saved
+        self.lab.busy = True
+        with self.assertRaises(web.HTTPConflict):
+            await self.lab.monitor(restore)
+        self.lab.busy = False
+        # /state reports restore counts without text.
+        state = json.loads((await self.lab.monitor(
+            SimpleNamespace(remote="127.0.0.1", path="/state", method="GET", headers={}, host="127.0.0.1:18445")
+        )).text)
+        self.assertEqual(state["maintenance"]["restores"]["count"], 1)
+
     async def test_snapshot_creates_verified_encrypted_backup(self):
         reply = await self.lab.monitor(self.request())
         self.assertEqual(reply.status, 200)

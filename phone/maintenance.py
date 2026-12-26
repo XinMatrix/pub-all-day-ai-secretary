@@ -193,7 +193,18 @@ def portable_summary(portable_dir):
         return {"enabled": True, "count": 0, "latest": "", "bytes": 0, "error": "unreadable"}
 
 
-def summary(lab, *, index_dir=None, audit=None, memory_audit=None, document_dir=None, owner=None, snapshot_dir=None, mcp_export_dir=None, portable_dir=None, now=None, deep=False):
+def restore_summary(restore_dir):
+    """Counts of snapshot restores in the private restore directory (no text)."""
+    if not restore_dir:
+        return {"enabled": False, "count": 0, "latest": ""}
+    root = Path(restore_dir)
+    if not root.is_dir():
+        return {"enabled": True, "count": 0, "latest": ""}
+    dirs = sorted(p.name for p in root.iterdir() if p.is_dir() and p.name.startswith("restored-"))
+    return {"enabled": True, "count": len(dirs), "latest": dirs[-1] if dirs else ""}
+
+
+def summary(lab, *, index_dir=None, audit=None, memory_audit=None, document_dir=None, owner=None, snapshot_dir=None, mcp_export_dir=None, portable_dir=None, restore_dir=None, now=None, deep=False):
     archive = getattr(lab, "archive", None)
     memory = getattr(lab, "memory", None)
     day_dir = Path(archive.path) / "Daily" if archive else None
@@ -210,6 +221,7 @@ def summary(lab, *, index_dir=None, audit=None, memory_audit=None, document_dir=
         "snapshots": snapshot_summary(snapshot_dir),
         "mcp_export": mcp_export_summary(mcp_export_dir),
         "portable": portable_summary(portable_dir),
+        "restores": restore_summary(restore_dir),
     }
     # A full recursive scan of the archive root is opt-in: /state is polled
     # every few seconds and the root may hold many recordings.

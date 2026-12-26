@@ -7,7 +7,8 @@ import unittest
 from pathlib import Path
 
 from secure_snapshot import SecureSnapshotError, verify
-from snapshot_service import archive_files, create_snapshot, rotate_snapshots, snapshot_status, verify_snapshot
+from snapshot_service import (archive_files, create_snapshot, restore_snapshot, rotate_snapshots,
+                              snapshot_status, verify_snapshot)
 
 NOW = dt.datetime(2032, 6, 15, 18, 0)
 
@@ -109,6 +110,58 @@ class SnapshotRotateTest(unittest.TestCase):
         for bad in (0, 51, "3", True):
             with self.assertRaises(ValueError):
                 rotate_snapshots(self.snapshots, keep=bad)
+
+
+class SnapshotRestoreTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.archive = self.root / "archive"
+        (self.archive / "Daily").mkdir(parents=True)
+        (self.archive / "Daily" / "a.txt").write_text("恢复前的日记正文。", encoding="utf-8")
+        (self.archive / "clip.s80").write_bytes(b"\x01\x02\x03" * 40)
+        self.snapshots = self.root / "snapshots"
+        self.restores = self.root / "Restores"
+
+    def test_restore_round_trip_into_new_directory(self):
+        info = create_snapshot(self.archive, self.snapshots, now=NOW)
+        result = restore_snapshot(self.snapshots, self.restores, now=NOW, archive_dir=self.archive)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["name"], info["name"])
+        self.assertEqual(result["restored"], 2)
+        dest = self.restores / result["directory"]
+        self.assertTrue(dest.is_dir())
+        # Snapshots are flat, but the original relative folder layout is rebuilt
+        # when the basename maps unambiguously in the live archive.
+        got = sorted(p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file())
+        self.assertEqual(got, ["Daily/a.txt", "clip.s80"])
+        self.assertEqual(result["structured"], 1)
+        self.assertEqual((dest / "Daily" / "a.txt").read_text(encoding="utf-8"), "恢复前的日记正文。")
+        self.assertEqual((dest / "clip.s80").read_bytes(), b"\x01\x02\x03" * 40)
+        # The live archive is untouched and a second restore uses a new dir.
+        self.assertEqual((self.archive / "Daily" / "a.txt").read_text(encoding="utf-8"), "恢复前的日记正文。")
+        again = restore_snapshot(self.snapshots, self.restores, now=NOW)
+        self.assertNotEqual(again["directory"], result["directory"])
+        self.assertTrue(dest.is_dir())
+
+    def test_restore_refuses_bad_snapshot_and_bad_name(self):
+        info = create_snapshot(self.archive, self.snapshots, now=NOW)
+        target = self.snapshots / info["name"]
+        victim = next((target / "blobs").iterdir())
+        data = bytearray(victim.read_bytes())
+        data[-1] ^= 0xFF
+        victim.write_bytes(bytes(data))
+        with self.assertRaises(Exception):
+            restore_snapshot(self.snapshots, self.restores, now=NOW)
+        self.assertEqual(list(self.restores.glob("restored-*")) if self.restores.exists() else [], [])
+        for bad in ("../escape", "", "a/b", "x" * 100):
+            with self.assertRaises(Exception):
+                restore_snapshot(self.snapshots, self.restores, name=bad)
+        with self.assertRaises(Exception):
+            restore_snapshot(self.root / "missing", self.restores)
+        with self.assertRaises(Exception):
+            restore_snapshot(self.snapshots, None)
 
 
 class SnapshotVerifyTest(unittest.TestCase):
