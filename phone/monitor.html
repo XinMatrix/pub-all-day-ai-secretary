@@ -44,6 +44,14 @@ summary{cursor:pointer;margin:22px 0}img{background:white;padding:12px;border-ra
 <p id="phone"></p>
 <button id="invite" hidden>刷新二维码</button>
 <button id="forget" hidden>更换手机</button>
+<div id="portableBox" hidden>
+<h2>可移植口令快照</h2>
+<small>把一个 scrypt+AES-256-GCM 加密文件写到本机私有目录（可复制到别的电脑，用同一口令恢复）。口令不保存、不显示、不写日志；每次创建需重新输入。</small>
+<input id="portablePassword" type="password" autocomplete="new-password" placeholder="口令（至少 4 字符）" style="width:100%;padding:10px;border-radius:10px;border:1px solid #30313b;background:#272934;color:#f4f4fa;margin:8px 0">
+<button id="portableCreate">创建可移植快照</button>
+<button id="portableVerify">校验最新可移植快照</button>
+<small id="portableInfo"></small>
+</div>
 </article><article>
 <h2>本次用量</h2><p id="totals"></p><p id="wakeInfo"></p><button id="wakeMode" hidden>切换唤醒方式</button>
 <details><summary>运行详情</summary>
@@ -89,6 +97,8 @@ async function poll(){
  el('snapshot').hidden=!(mnt.snapshots&&mnt.snapshots.enabled)||s.busy||s.updating;
  el('verifySnapshot').hidden=!(mnt.snapshots&&mnt.snapshots.enabled)||s.busy||s.updating;
  el('rotateSnapshots').hidden=!(mnt.snapshots&&mnt.snapshots.enabled)||s.busy||s.updating;
+ el('portableBox').hidden=!(mnt.portable&&mnt.portable.enabled)||s.busy||s.updating;
+ el('portableInfo').textContent=(mnt.portable&&mnt.portable.enabled)?('可移植快照 '+mnt.portable.count+' 个'+(mnt.portable.latest?(' · 最新 '+mnt.portable.latest):'')+' · 共 '+mnt.portable.bytes+' 字节（不含正文）'):'';
  el('mcpExport').hidden=!(mnt.mcp_export&&mnt.mcp_export.enabled)||s.busy||s.updating;
  if(s.updating) el('phone').textContent='手机正在下载更新，请保持连接。';
  el('policy').textContent=(s.archive?'录音加密保存 · 本轮已存 '+(s.saved||0)+' 段':s.agent?'不保存录音 · 后台运行':'短测不保存录音 · 两小时后退出')+
@@ -189,6 +199,27 @@ el('rotateSnapshots').onclick=async()=>{
   else alert('现在不能轮转快照（可能正忙或未启用）。');
   await poll();}
  finally{el('rotateSnapshots').disabled=false;}
+};
+el('portableCreate').onclick=async()=>{
+ const pw=el('portablePassword').value;
+ if(pw.length<4){alert('口令至少 4 个字符。');return;}
+ if(!confirm('把归档加密成一个可移植快照文件？文件保存在本机私有目录，口令不会保存。'))return;
+ el('portableCreate').disabled=true;
+ try{const r=await fetch('/portable-snapshot',{method:'POST',headers:{'X-Portable':'yes','Content-Type':'application/json'},body:JSON.stringify({password:pw})});
+  if(r.ok){const d=await r.json();alert('已创建并验证可移植加密快照：'+d.name+'（'+d.files+' 个文件，'+d.container_bytes+' 字节）');}
+  else{let t=await r.text();alert('现在不能创建（可能正忙或未启用）。'+(t?('\n'+t.slice(0,200)):''));}
+  await poll();}
+ finally{el('portablePassword').value='';el('portableCreate').disabled=false;}
+};
+el('portableVerify').onclick=async()=>{
+ const pw=el('portablePassword').value;
+ if(pw.length<4){alert('请输入创建时的口令（至少 4 个字符）。');return;}
+ el('portableVerify').disabled=true;
+ try{const r=await fetch('/portable-verify',{method:'POST',headers:{'X-Portable':'yes','Content-Type':'application/json'},body:JSON.stringify({password:pw})});
+  if(r.ok){const d=await r.json();alert(d.ok?('可移植快照校验通过：'+d.name):('校验未通过：'+(d.problems||[]).join('；')));}
+  else alert('现在不能校验（可能正忙或未启用）。');
+  await poll();}
+ finally{el('portablePassword').value='';el('portableVerify').disabled=false;}
 };
 el('mcpExport').onclick=async()=>{
  if(!confirm('导出只读 MCP 数据集？这是明文快照，会写到本机私有目录；不含其他 owner 的记录。'))return;

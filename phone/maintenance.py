@@ -182,7 +182,18 @@ def mcp_export_summary(export_dir):
             "bytes": path.stat().st_size}
 
 
-def summary(lab, *, index_dir=None, audit=None, memory_audit=None, document_dir=None, owner=None, snapshot_dir=None, mcp_export_dir=None, now=None, deep=False):
+def portable_summary(portable_dir):
+    """Counts of password-protected portable snapshot files (no decryption)."""
+    if not portable_dir:
+        return {"enabled": False, "count": 0, "latest": "", "bytes": 0}
+    try:
+        from portable_service import portable_status
+        return portable_status(portable_dir)
+    except Exception:
+        return {"enabled": True, "count": 0, "latest": "", "bytes": 0, "error": "unreadable"}
+
+
+def summary(lab, *, index_dir=None, audit=None, memory_audit=None, document_dir=None, owner=None, snapshot_dir=None, mcp_export_dir=None, portable_dir=None, now=None, deep=False):
     archive = getattr(lab, "archive", None)
     memory = getattr(lab, "memory", None)
     day_dir = Path(archive.path) / "Daily" if archive else None
@@ -198,6 +209,7 @@ def summary(lab, *, index_dir=None, audit=None, memory_audit=None, document_dir=
         "documents": document_summary(document_dir, owner),
         "snapshots": snapshot_summary(snapshot_dir),
         "mcp_export": mcp_export_summary(mcp_export_dir),
+        "portable": portable_summary(portable_dir),
     }
     # A full recursive scan of the archive root is opt-in: /state is polled
     # every few seconds and the root may hold many recordings.
