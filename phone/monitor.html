@@ -54,7 +54,7 @@ summary{cursor:pointer;margin:22px 0}img{background:white;padding:12px;border-ra
 <small>最大收帧间隔 <span id="gap_ms">0</span> ms　·　已下发回答 <span id="replies">0</span> 次<br>间隔包含网络延迟，锁屏时间需另行核对。</small>
 <h2>最近动态</h2><div id="events" aria-live="polite"></div>
 </details></article></section>
-<footer><small id="policy">正在核对电脑记录状态</small><button id="verifySnapshot" hidden>校验最新快照</button><button id="snapshot" hidden>创建本机加密快照</button><button id="mcpExport" hidden>导出只读 MCP 数据集</button><button id="rebuild" hidden>重建本地索引</button><button id="stop">停止电脑服务</button></footer>
+<footer><small id="policy">正在核对电脑记录状态</small><button id="verifySnapshot" hidden>校验最新快照</button><button id="snapshot" hidden>创建本机加密快照</button><button id="rotateSnapshots" hidden>轮转快照（保留最新 3 个）</button><button id="mcpExport" hidden>导出只读 MCP 数据集</button><button id="rebuild" hidden>重建本地索引</button><button id="stop">停止电脑服务</button></footer>
 </main><script>
 const el=id=>document.getElementById(id);
 async function poll(){
@@ -88,6 +88,7 @@ async function poll(){
  el('rebuild').hidden=!s.archive_index||s.busy||s.updating;
  el('snapshot').hidden=!(mnt.snapshots&&mnt.snapshots.enabled)||s.busy||s.updating;
  el('verifySnapshot').hidden=!(mnt.snapshots&&mnt.snapshots.enabled)||s.busy||s.updating;
+ el('rotateSnapshots').hidden=!(mnt.snapshots&&mnt.snapshots.enabled)||s.busy||s.updating;
  el('mcpExport').hidden=!(mnt.mcp_export&&mnt.mcp_export.enabled)||s.busy||s.updating;
  if(s.updating) el('phone').textContent='手机正在下载更新，请保持连接。';
  el('policy').textContent=(s.archive?'录音加密保存 · 本轮已存 '+(s.saved||0)+' 段':s.agent?'不保存录音 · 后台运行':'短测不保存录音 · 两小时后退出')+
@@ -179,6 +180,15 @@ el('verifySnapshot').onclick=async()=>{
   else alert('现在不能校验快照（可能正忙或未启用）。');
   await poll();}
  finally{el('verifySnapshot').disabled=false;}
+};
+el('rotateSnapshots').onclick=async()=>{
+ if(!confirm('只保留最新的 3 个本机加密快照，删除更早的快照目录？不会改动归档原文；非快照目录不会被删除。'))return;
+ el('rotateSnapshots').disabled=true;
+ try{const r=await fetch('/snapshot-rotate',{method:'POST',headers:{'X-Snapshot-Rotate':'yes','X-Keep':'3'}});
+  if(r.ok){const d=await r.json();alert('快照轮转完成：删除 '+d.removed.length+' 个旧快照，保留 '+d.kept+' 个。'+(d.removed.length?('\n已删除：'+d.removed.join('、')):''));}
+  else alert('现在不能轮转快照（可能正忙或未启用）。');
+  await poll();}
+ finally{el('rotateSnapshots').disabled=false;}
 };
 el('mcpExport').onclick=async()=>{
  if(!confirm('导出只读 MCP 数据集？这是明文快照，会写到本机私有目录；不含其他 owner 的记录。'))return;

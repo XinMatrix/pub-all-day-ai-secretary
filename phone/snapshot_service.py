@@ -106,15 +106,16 @@ def verify_snapshot(snapshots_dir, name=None, *, unprotect=None):
     }
 
 
-def snapshot_status(snapshots_dir):
-    """List snapshots by their plaintext header (no decryption, no text)."""
-    root = Path(snapshots_dir) if snapshots_dir else None
-    if root is None or not root.is_dir():
-        return {"enabled": bool(root), "count": 0, "latest": "", "items": []}
+def _scan_snapshots(root):
+    """All valid DPAPI snapshot directories under ``root``, oldest name first."""
     items = []
+    if root is None or not root.is_dir():
+        return items
     for folder in sorted(root.iterdir()):
+        if folder.is_symlink() or not folder.is_dir():
+            continue
         header_path = folder / "header.json"
-        if not folder.is_dir() or not header_path.is_file():
+        if not header_path.is_file():
             continue
         try:
             header = json.loads(header_path.read_text(encoding="utf-8"))
@@ -129,9 +130,51 @@ def snapshot_status(snapshots_dir):
             "bytes": int(header.get("bytes") or 0),
         })
     items.sort(key=lambda x: x["name"])
+    return items
+
+
+def snapshot_status(snapshots_dir):
+    """List snapshots by their plaintext header (no decryption, no text)."""
+    root = Path(snapshots_dir) if snapshots_dir else None
+    if root is None or not root.is_dir():
+        return {"enabled": bool(root), "count": 0, "latest": "", "items": []}
+    items = _scan_snapshots(root)
     return {
         "enabled": True,
         "count": len(items),
         "latest": items[-1]["created"] if items else "",
         "items": items[-20:],
     }
+
+
+def rotate_snapshots(snapshots_dir, keep=3):
+    """Keep the newest ``keep`` valid snapshots; delete older snapshot dirs only.
+
+    Only directories directly under ``snapshots_dir`` that carry a valid
+    ``secretary-secure-snapshot/`` header are candidates.  Anything else (plain
+    directories, files, symlinks, other owners' data) is left untouched.
+    Returns counts and the removed names (no record text).
+    """
+    import shutil
+
+    if type(keep) is not int or not 1 <= keep <= 50:
+        raise ValueError("keep must be an integer in 1..50")
+    root = Path(snapshots_dir) if snapshots_dir else None
+    if root is None or not root.is_dir():
+        return {"ok": False, "reason": "no_snapshot_dir", "removed": [], "kept": 0, "count": 0}
+    items = _scan_snapshots(root)
+    names = [i["name"] for i in items]
+    doomed = names[:-keep] if len(names) > keep else []
+    removed = []
+    for name in doomed:
+        folder = root / name
+        if folder.is_symlink() or not folder.is_dir():
+            continue
+        try:
+            shutil.rmtree(folder)
+            removed.append(name)
+        except OSError:
+            pass
+    remaining = _scan_snapshots(root)
+    return {"ok": not any((root / n).exists() for n in doomed), "removed": removed,
+            "kept": len(remaining), "count": len(names)}

@@ -1377,6 +1377,23 @@ class Lab:
             self.note("MCP 只读数据集已导出")
             return web.json_response({"records": info["records"], "sources": info["sources"],
                                       "truncated": info["truncated"]}, headers=headers)
+        if (request.path == "/snapshot-rotate" and request.method == "POST"
+                and request.headers.get("X-Snapshot-Rotate") == "yes"):
+            snapshots = getattr(self, "snapshot_dir", None)
+            if (not snapshots or self.busy or self.text_busy or self.sync_busy or self.updating
+                    or self.recovering or (self.agent and self.agent.busy)):
+                raise web.HTTPConflict()
+            try:
+                keep_raw = request.headers.get("X-Keep", "3")
+                keep = int(keep_raw) if str(keep_raw).isdigit() else 3
+                from snapshot_service import rotate_snapshots
+                report = await asyncio.to_thread(rotate_snapshots, snapshots, keep)
+            except ValueError:
+                raise web.HTTPBadRequest()
+            except Exception:
+                raise web.HTTPInternalServerError()
+            self.note("本机快照已轮转 · 保留 %d 个" % report.get("kept", 0))
+            return web.json_response(report, headers=headers)
         if (request.path == "/snapshot-verify" and request.method == "POST"
                 and request.headers.get("X-Snapshot-Verify") == "yes"):
             snapshots = getattr(self, "snapshot_dir", None)
@@ -1488,7 +1505,7 @@ class Lab:
         remote = worker = None
         app = web.Application(client_max_size=2048)
         app.router.add_get("/{path:.*}", self.monitor)
-        for path in ("renew", "link-phone", "forget-phone", "stop", "wake-mode", "rebuild-index", "snapshot", "snapshot-verify", "mcp-export"):
+        for path in ("renew", "link-phone", "forget-phone", "stop", "wake-mode", "rebuild-index", "snapshot", "snapshot-verify", "snapshot-rotate", "mcp-export"):
             app.router.add_post("/" + path, self.monitor)
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()

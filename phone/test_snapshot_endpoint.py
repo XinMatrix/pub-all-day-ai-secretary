@@ -79,6 +79,33 @@ class SnapshotEndpoint(unittest.IsolatedAsyncioTestCase):
             await self.lab.monitor(verify_req)
         self.lab.busy = False
 
+    async def test_snapshot_rotate_endpoint(self):
+        # Create three snapshots, then rotate keeping 2 -> oldest removed, 2 kept.
+        import json
+        names = []
+        for i in range(3):
+            reply = await self.lab.monitor(self.request())
+            self.assertEqual(reply.status, 200)
+            names.append(json.loads(reply.text)["name"])
+        rotate = SimpleNamespace(remote="127.0.0.1", path="/snapshot-rotate", method="POST",
+                                 headers={"X-Snapshot-Rotate": "yes", "X-Keep": "2"}, host="127.0.0.1:18445")
+        reply = await self.lab.monitor(rotate)
+        self.assertEqual(reply.status, 200)
+        report = json.loads(reply.text)
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["removed"], names[:1])
+        self.assertEqual(report["kept"], 2)
+        self.assertTrue(any("快照" in e for e in self.lab.events))
+        # Without the explicit header the route does not match.
+        with self.assertRaises((web.HTTPNotFound, web.HTTPForbidden)):
+            await self.lab.monitor(SimpleNamespace(remote="127.0.0.1", path="/snapshot-rotate", method="POST",
+                                                   headers={}, host="127.0.0.1:18445"))
+        # Busy -> conflict.
+        self.lab.busy = True
+        with self.assertRaises(web.HTTPConflict):
+            await self.lab.monitor(rotate)
+        self.lab.busy = False
+
     async def test_snapshot_creates_verified_encrypted_backup(self):
         reply = await self.lab.monitor(self.request())
         self.assertEqual(reply.status, 200)
