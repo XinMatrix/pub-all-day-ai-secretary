@@ -19,7 +19,7 @@ import json
 import threading
 from pathlib import Path
 
-ACTIONS = frozenset(("calculate", "storage", "draft", "confirm", "phone", "remember", "recall", "remind", "agenda", "archive"))
+ACTIONS = frozenset(("calculate", "storage", "draft", "confirm", "phone", "remember", "recall", "remind", "alarm_control", "agenda", "archive"))
 OUTCOMES = frozenset(("proposed", "saved", "expired", "uncertain", "rejected", "result"))
 
 

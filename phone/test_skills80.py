@@ -26,6 +26,33 @@ def plan(obj, passive=False, prompt="一条合成文本"):
 
 
 class PersonalTest(unittest.TestCase):
+    def test_alarm_levels_and_scope(self):
+        for level in ("normal", "important", "alarm"):
+            request = dict(action="remind", level=level, seconds=61, title="测试", repeat="daily")
+            self.assertEqual(plan(request)["level"], level)
+            with self.assertRaises(ValueError):
+                plan(request, passive=True)
+        with self.assertRaises(ValueError):
+            plan(dict(request, level="other"))
+        for op in ("ack", "snooze", "cancel"):
+            request = dict(action="alarm_control", op=op, target="测试")
+            if op == "snooze":
+                request["seconds"] = 37
+            self.assertEqual(plan(request), dict(request, requested=1800000000000))
+            with self.assertRaises(ValueError):
+                plan(request, passive=True)
+
+    def test_alarm_control_rejects_untrusted_times_and_targets(self):
+        for fields in (dict(op="cancel", target=" "), dict(op="ack", seconds=10), dict(op="delete"),
+                       dict(op="cancel", requested=123), dict(op="snooze", seconds=True),
+                       dict(op="snooze", seconds=604801), dict(op="snooze", seconds=0),
+                       dict(op="snooze", at="2027-01-16T10:00"), dict(op="snooze"),
+                       dict(op="snooze", at="2027-01-16T10:00Z", seconds=60)):
+            with self.assertRaises(ValueError):
+                plan(dict(action="alarm_control", **fields))
+        self.assertEqual(plan(dict(action="alarm_control", op="snooze",
+                                   at="2027-01-16T10:00Z"))["at"], 1800093600000)
+
     def test_handset_state_queries(self):
         for kind in ("location", "battery", "network", "phone_storage", "device", "audio"):
             obj=dict(action="phone", kind=kind, query="")

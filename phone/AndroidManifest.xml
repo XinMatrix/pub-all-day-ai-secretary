@@ -1,5 +1,8 @@
 ﻿<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="top.xinmatrix.secretarylab" android:versionCode="50" android:versionName="0.50">
+    package="top.xinmatrix.secretarylab" android:versionCode="51" android:versionName="0.51">
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
+    <uses-permission android:name="android.permission.VIBRATE"/>
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>
@@ -59,10 +62,12 @@
             android:exported="false" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
         </service>
+        <service android:name=".Reminder$Ring" android:foregroundServiceType="mediaPlayback" android:exported="false"/>
         <receiver android:name=".Reminder" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED"/>
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED"/>
             </intent-filter>
         </receiver>
         <service android:name=".Mic" android:foregroundServiceType="microphone|connectedDevice"

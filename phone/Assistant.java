@@ -117,6 +117,7 @@ final class Assistant {
 
     private static String execute(Context c, JSONObject task, boolean voice, JSONObject[] found, String[] status) throws Exception {
         String action=task.getString("action");
+        if ("alarm_control".equals(action)) return Reminder.control(c,task);
         if ("draft".equals(action)) {
             return task.optBoolean("private")?"请核对聊天对象和范围，确认后才会加密导出到电脑。":"草稿写好了，确认后才会保存。";
         }
@@ -140,9 +141,12 @@ final class Assistant {
         String text=task.getString("text").trim();
         if (text.isEmpty() || text.length()>500) return "内容长度不符合要求，未保存。";
         long at=reminder ? task.getLong("at") : 0;
+        String level=task.optString("level","normal");
         if (reminder) {
+            if (task.optBoolean("ambient") || !level.matches("normal|important|alarm")) return "未设置提醒。";
             if (at<=System.currentTimeMillis()) return "时间已过，请重新指定。";
             if (!Preflight.notifications(c,"remind")) return "通知未开启，未设置提醒。";
+            if (!Reminder.allowed(c)) return "请点手机通知，允许闹钟和提醒，再重新告诉我。这次还没设置。";
         }
         JSONObject fact=task.optJSONObject("fact");
         String repeat=task.optString("repeat");
@@ -169,6 +173,7 @@ final class Assistant {
             if (!reminder) continue;
             long other=Reminder.when(c,item.getString("id"));
             if (reminder && other>System.currentTimeMillis() &&
+                    level.equals(Reminder.level(c,item.getString("id"))) &&
                     repeat.equals(Reminder.rule(c,item.getString("id"))) &&
                     (Math.abs(other-at)<1000 || (interval>0 && interval==item.optLong("interval")
                      && Math.abs(other-at)<=30000 && Math.abs(System.currentTimeMillis()-item.optLong("confirmed"))<=30000))) {
@@ -194,10 +199,10 @@ final class Assistant {
         }
         status[0]="unknown";
         try {
-            Reminder.schedule(c,id,at,repeat);
+            Reminder.schedule(c,id,at,repeat,level);
             status[0]="scheduled";
             found[0]=row;
-            return Schedule.label(repeat)+"提醒，"+DateFormat.getDateTimeInstance(DateFormat.SHORT,
+            return Schedule.label(repeat)+Reminder.label(level)+"，"+DateFormat.getDateTimeInstance(DateFormat.SHORT,
                 DateFormat.MEDIUM).format(new Date(at))+"。";
         } catch (Exception e) {
             status[0]="failed";

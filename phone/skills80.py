@@ -32,7 +32,10 @@ RULES = """你是通用中文个人秘书。结合上下文理解最新一句的
 仅在明确委托且信息充分时可选择下列动作。不能声称已执行、已保存或已发送，不能猜测私人记忆或设备状态。
 记下一项确定的长期事实或偏好用 {"action":"remember","tags":["简短检索词"],"fact":{"kind":"person或place或preference或event","subject":"原文主体","field":"属性","value":"原文取值"}}。由本机保存原话，不编造内容。
 仅明确指定查询手机端记忆时用 {"action":"recall","terms":["核心实体","可能的同义表达"]}。从上下文补足指代，去掉问题套话，每项可独立命中。
-设一次提醒 {"action":"remind","title":"具体事项","at":"带时区的ISO8601日期时间"}。相对时长改用整数 seconds 字段替代 at。
+设一次提醒 {"action":"remind","title":"可直接朗读的具体事项","level":"normal","at":"带时区的ISO8601日期时间"}。相对时长改用整数 seconds 字段替代 at。
+按本人要求和错过的后果综合选 level。普通通知 normal，重要或需反复催促 important，明确要求叫醒或持续响铃才用 alarm。明确的级别优先。不要把时间、级别或控制命令加到事项里。
+管理已存在的秘书提醒用 {"action":"alarm_control","op":"ack"}。听到或办完当前提醒、只停止这一次用 ack；明确撤销整个提醒含重复用 cancel；延后当前这一次用 snooze，必须额外提供整数 seconds 或带时区的未来 at。推迟绝不可新建一条。
+控制当前响起的提醒时省略 target。用户指名时附 target 为事项中最有区分度的连续原词，不带时间。普通聊天应答、询问操作方法、转述和否定不执行。对象、意图或时长不明先澄清。不可操作系统时钟或第三方闹钟。
 仅有相对事件而无法确定触发时间时先澄清。当前日期和时间均按电脑所在时区。
 数学计算 {"action":"calculate","expression":"纯数字算式"}，支持四则、括号、**、sqrt、mean。
 查询秘书电脑工作盘可用空间 {"action":"storage"}。
@@ -159,7 +162,28 @@ def parse(choice, prompt, passive, now, personal=False):
         if type(obj["hours"]) is not int or not 1 <= obj["hours"] <= 168:
             raise ValueError("Invalid hours")
         return obj
-    if action == "remind" and set(obj) - {"repeat"} in ({"action", "title", "at"}, {"action", "title", "seconds"}):
+    if action == "alarm_control":
+        op = obj.get("op")
+        fields = set(obj) - {"action", "op", "target"}
+        result = dict(action=action, op=op, requested=int(now*1000))
+        if "target" in obj:
+            result["target"] = short(obj["target"], 80)
+        if op in ("ack", "cancel") and not fields:
+            return result
+        if op != "snooze" or fields not in ({"seconds"}, {"at"}):
+            raise ValueError("Invalid alarm operation")
+        if "seconds" in fields:
+            seconds = obj["seconds"]
+            if type(seconds) is not int or not 1 <= seconds <= 7*86400:
+                raise ValueError("Invalid snooze interval")
+            result["seconds"] = seconds
+        else:
+            at = dt.datetime.fromisoformat(short(obj["at"], 40))
+            if at.tzinfo is None or not now < at.timestamp() <= now+7*86400:
+                raise ValueError("Invalid snooze time")
+            result["at"] = int(at.timestamp()*1000)
+        return result
+    if action == "remind" and set(obj) - {"repeat", "level"} in ({"action", "title", "at"}, {"action", "title", "seconds"}):
         if "at" in obj:
             stamp = dt.datetime.fromisoformat(short(obj["at"], 40))
             if stamp.tzinfo is None:
@@ -173,6 +197,10 @@ def parse(choice, prompt, passive, now, personal=False):
         if not now < due < 253402300800:
             raise ValueError("Not in future")
         result = dict(action=action, text=short(obj["title"], 200), at=int(due*1000))
+        if "level" in obj:
+            if obj["level"] not in ("normal", "important", "alarm"):
+                raise ValueError("Invalid reminder level")
+            result["level"] = obj["level"]
         if "seconds" in obj:
             result["interval"] = obj["seconds"]
         if "repeat" in obj:

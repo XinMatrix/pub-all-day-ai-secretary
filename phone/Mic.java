@@ -70,11 +70,25 @@ public class Mic extends Service {
     private boolean assistantMode;
     private static volatile Mic running;
 
-    static void announceReminder() {
-        Mic service=running;
-        if (service!=null) service.ui.post(() -> {
-            if (!service.finished && service.assistantMode && !speaking && !thinking && !inChat)
-                service.speak("有一条提醒到时间了，请查看手机。");
+    static String reminderSpeech(boolean headset,String level,String text){
+        return headset ? Reminder.label(level)+"，"+text : "有一条提醒到时间了，请查看手机。";
+    }
+    static void announceReminder(String id,long fired,String level,String text){
+        Assistant.UI.post(new Runnable(){
+            int tries=0;
+            public void run(){
+                Mic service=running;
+                if(service==null || service.finished || !service.assistantMode || leaving)return;
+                if(Reminder.active(service,id)!=fired)return;
+                if(!service.ready || reconnecting || !capturing || speaking || thinking || service.cuePlaying ||
+                        (service.device!=null && service.device.playing()) || SystemClock.elapsedRealtime()<service.muteUntil){
+                    if(++tries<60)Assistant.UI.postDelayed(this,500);
+                    return;
+                }
+                boolean headset=usingHeadset && service.device!=null;
+                if(headset)service.privatePlayback=true;
+                service.speak(reminderSpeech(headset,level,text),headset && "normal".equals(level));
+            }
         });
     }
     private volatile Socket socket;
@@ -161,9 +175,12 @@ public class Mic extends Service {
         }));
     }
     private void speak(String text) {
+        speak(text,false);
+    }
+    private void speak(String text,boolean quiet) {
         if(finished || leaving || !ready || engine==null) return;
         muteUntil=SystemClock.elapsedRealtime()+1100;
-        if(device!=null ? !device.speak(engine,text) :
+        if(device!=null ? !device.speak(engine,text,quiet) :
                 engine.speak(text,TextToSpeech.QUEUE_FLUSH,null,"answer")==TextToSpeech.ERROR)
             log("本地播报不可用，请看文字");
     }

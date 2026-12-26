@@ -104,7 +104,11 @@ final class LiveHeadset extends UtteranceProgressListener implements AutoCloseab
         sound.stop();
     }
     boolean speak(TextToSpeech tts,String text){
+        return speak(tts,text,false);
+    }
+    boolean speak(TextToSpeech tts,String text,boolean quiet){
         cut();
+        sound.quiet(quiet);
         String id=UUID.randomUUID().toString();
         synchronized(this){current=id;}
         // Android opens the file descriptor synchronously. Unlink the private name

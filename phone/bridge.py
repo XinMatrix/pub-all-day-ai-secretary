@@ -409,7 +409,7 @@ class Lab:
         # S13: phone-executed intents (remember/recall/remind/phone/agenda) are
         # delegated to the handset.  Record that delegation as metadata only;
         # calculate/storage/draft are already audited inside Desk.execute.
-        if task["action"] in ("phone", "remember", "recall", "remind", "agenda"):
+        if task["action"] in ("phone", "remember", "recall", "remind", "alarm_control", "agenda"):
             if task["action"] == "remind" and getattr(self, "alarm_receipts", None):
                 try:
                     result = dict(result, delivery=self.alarm_receipts.issue(owner_id(self.phone)))

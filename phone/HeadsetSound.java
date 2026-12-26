@@ -12,13 +12,15 @@ final class HeadsetSound {
     private long tail;
     private final double multiplier;
     private boolean speaking,flush;
+    private double speechScale=1.0;
+    synchronized void quiet(boolean quiet){speechScale=quiet?0.5:1.0;}
     private long sequence,submitted;
     private boolean lastTone;
     HeadsetSound(int gain) {
         multiplier=Math.pow(10,Math.max(-12,Math.min(gain,20))/20.0);
     }
     private void put(int sample) throws IOException {
-        double v=sample*multiplier;
+        double v=sample*multiplier*speechScale;
         if(Math.abs(v)>14000)v=Math.copySign(14000+6000*Math.tanh((Math.abs(v)-14000)/6000),v);
         int value=(int)Math.round(v);
         block[used++]=(byte)value;block[used++]=(byte)(value>>8);
