@@ -241,6 +241,12 @@ class Research:
             )
             return bridge.ask(prompt, now, semantic=semantic)
 
+    def mentions_fact(self, prompt):
+        if not self.archive_rag or not self.lab.day or SECRET.search(prompt):
+            return False
+        from diary_index import DiaryIndex
+        return DiaryIndex(self.lab.day, owner_id(self.lab.phone)).mentions(prompt)
+
     def local_lookup(self, prompt, now, *, scope=None, refs=None):
         """Generic local-only lookup for an AI-chosen archive query.
 
@@ -256,6 +262,19 @@ class Research:
         from archive_request import WINDOWS
         view = scope["view"] if scope else None
         owner = owner_id(self.lab.phone)
+        if view in ("history", "facts", "items") and self.archive_rag and self.lab.day:
+            from diary_index import DiaryIndex
+            index = DiaryIndex(self.lab.day, owner)
+            store = self.relations if self.relations and self.relations.owner == owner else None
+            if view == "history":
+                entry = index.history(prompt)
+            else:
+                with self._archive_lock:
+                    entry = index.facts(prompt, scope.get("field", ""),
+                                        store.relations if store else None, items=view == "items",
+                                        encoder=self.encoder)
+            if entry or view != "items":
+                return result(*entry) if entry else None
         if view == "catalog":
             if not self.document_dir:
                 return None

@@ -27,7 +27,9 @@ from day_book import DayBook, SourceTimes
 from trusted_phone import TrustedPhone, VOICE_MODES, DAY_MODES, RESEARCH_MODES
 from research import Research, Followup, owner_id
 import web_answer
+import diary_semantics
 from voice_local_router import lookup_plan
+from diary_index import DiaryIndex
 from aiohttp import web
 from conversation import ADDRESS, Conversation, Decision, SYSTEM, SYLLABLES, wake_prompt, direct_reply
 from wake import Model, Receipts
@@ -250,6 +252,7 @@ class Lab:
             return
         epoch = self.phone.generation
         queued = time.monotonic()
+        previous = getattr(self, "_pending_annotation", None)
 
         async def run():
             self.cloud_session(True)
@@ -259,17 +262,25 @@ class Lab:
                         return
                     timeout = aiohttp.ClientTimeout(total=20, connect=5)
                     async with aiohttp.ClientSession(timeout=timeout, trust_env=False) as client:
-                        info = await skills80.organize(client, self.key, text, self.usage, token_counts)
+                        enabled = getattr(getattr(self, "research", None), "archive_rag", False)
+                        info = await skills80.organize(client, self.key, text, self.usage, token_counts,
+                                                       stamp if enabled else None)
+                    # Allow concurrent inference but commit annotations in capture order.
+                    if enabled and previous and not previous.done():
+                        await asyncio.wait({previous})
                     if info and self.phone.generation == epoch:
                         # S4: apply the late AI annotation only when it is grounded
                         # in the original text and does not override a later human
                         # plan.  The guard returns counts/reason only.
                         try:
-                            result = await asyncio.to_thread(self.day.annotate_guarded, stamp, row.uid, info)
+                            result = await asyncio.to_thread(self.day.annotate_guarded, stamp, row.uid, info[:3])
+                            if (enabled and len(info) == 4 and result.get("applied")
+                                    and self.phone.generation == epoch):
+                                index = DiaryIndex(self.day, owner_id(self.phone))
+                                await asyncio.to_thread(index.append, stamp, row.uid, text,
+                                                        plans=info[3], ambient=True)
                             if isinstance(result, dict) and result.get("reason") not in (None, "applied"):
                                 self.note("日记整理被 S4 校验拒绝 · " + str(result.get("reason")))
-                        except AttributeError:
-                            await asyncio.to_thread(self.day.annotate, stamp, row.uid, info)
                         except Exception:
                             self.note("日记整理未通过校验，保留本地索引")
             except Exception:
@@ -278,6 +289,7 @@ class Lab:
                 self.cloud_session(False)
 
         job = asyncio.create_task(run())
+        self._pending_annotation = job
         self.index_jobs.add(job)
         job.add_done_callback(self.index_jobs.discard)
 
@@ -326,7 +338,21 @@ class Lab:
                     library=self.secretary is not None, cloud=bool(self.key), dialogue=dialogue_ready, wake=ADDRESS,
                     audio=bool(self.model and self.use_audio))
 
+    async def record_plan(self, task, raw, stamp, row):
+        if not row or not self.day or not self.research or not self.research.archive_rag:
+            return web_answer.result("没有可核对的日记原话，未修改日程或提醒。")
+        try:
+            index = DiaryIndex(self.day, owner_id(self.phone))
+            text = await asyncio.to_thread(index.append, stamp, row.uid, raw, plans=task["changes"])
+            self.operations["schedule"] += 1
+            return web_answer.result(text, f"[voice/{row.uid} · {stamp:%Y-%m-%d %H:%M:%S}]")
+        except Exception:
+            self.note("日程标注未完成")
+            return web_answer.result("这次日程没有核对成功，请确认原事项和日期。没有设置提醒。")
+
     async def run_task(self, task, *, refs=None):
+        if task["action"] == "schedule":
+            return web_answer.result("没有对应的日记记录，未修改日程。")
         if task["action"] == "archive":
             # S2: the model decided this is a question about the user's own
             # records and gave a free-form query.  Answer locally (archive,
@@ -417,13 +443,18 @@ class Lab:
                                                              token_counts,typed=True)
                         writer.write((json.dumps(reply,ensure_ascii=False)+"\n").encode())
                         return
+                    request_time = datetime.datetime.now()
                     result = await skills80.reason(client, self.key,
                         [{"role": "user", "content": prompt}], False, self.usage, token_counts,
-                        personal=self.secretary is not None, archive=bool(self.research and self.research.archive_rag))
+                        personal=self.secretary is not None, archive=bool(self.research and self.research.archive_rag),
+                        stamp=request_time, mentions_fact=getattr(self.research, "mentions_fact", None))
             finally:
                 self.cloud_session(False)
             if isinstance(result, Decision):
                 task = dict(action="result", text=result.reply or "没有需要执行的操作")
+            elif result["action"] == "schedule" and self.day and self.research and self.research.archive_rag:
+                row = await asyncio.to_thread(self.day.record, prompt, prompt, True, request_time, annotated=True)
+                task = await self.record_plan(result, prompt, request_time, row)
             else:
                 task = await self.run_task(result)
             writer.write((json.dumps(task, ensure_ascii=False)+"\n").encode())
@@ -863,6 +894,7 @@ class Lab:
             await send(event)
 
         source_times = None
+        date_context = None
         clarification = Followup()
         passive_jobs = set()
 
@@ -992,7 +1024,7 @@ class Lab:
                         return Decision("reply", "已在本机处理。", "已核对资料" if task else prompt)
 
                     async def assistant(client, messages, text):
-                        nonlocal phase, source_times
+                        nonlocal phase, source_times, date_context
                         if turn != generation:
                             return None
                         if not messages:
@@ -1007,18 +1039,23 @@ class Lab:
                         phase = "秘书意图"
                         decision = None
                         confirmation = None
+                        row = None
                         try:
                             decision = await skills80.reason(client, self.key, messages, False, measured, token_counts,
                                                              personal=self.secretary is not None, voice=True,
-                                                             archive=semantic)
+                                                             archive=semantic, stamp=stamp,
+                                                             mentions_fact=getattr(research, "mentions_fact", None),
+                                                             date_context=(date_context[1] if date_context and
+                                                                           date_context[0] == chat.epoch else ""))
                         finally:
                             if pending_diary:
                                 raw, prompt = pending_diary
                                 question = (decision is None or isinstance(decision, dict) and
                                             decision.get("action") in ("archive", "agenda", "recall", "personal", "phone"))
                                 try:
+                                    marked = isinstance(decision, dict) and decision.get("action") in ("schedule", "remember")
                                     row = await asyncio.to_thread(day.record, raw, prompt, True, stamp,
-                                                                  speech_only=question)
+                                                                  speech_only=question, annotated=marked)
                                     if isinstance(decision, Decision) and decision.action == "reply":
                                         confirmation = day.confirm(row, prompt)
                                         if confirmation:
@@ -1027,6 +1064,8 @@ class Lab:
                                     self.note("日记不可用，未写入明文")
                         if turn != generation:
                             return None
+                        previous_date = date_context[1] if date_context and date_context[0] == chat.epoch else ""
+                        date_context = (chat.epoch, diary_semantics.context(decision, previous_date))
                         if confirmation:
                             await send({"assistant": web_answer.result(confirmation)})
                             self.metrics["replies"] += 1
@@ -1037,18 +1076,30 @@ class Lab:
                             return decision
                         phase = "电脑工具"
                         refs = []
-                        if decision["action"] == "archive":
+                        if decision["action"] == "schedule":
+                            result = await self.record_plan(decision, text, stamp, row)
+                        elif decision["action"] == "archive":
                             result = await self.run_task(decision, refs=refs)
                         else:
+                            if (semantic and row and decision["action"] == "remember"
+                                    and decision.get("fact") and not decision.get("ambient")):
+                                try:
+                                    index = DiaryIndex(day, owner_id(self.phone))
+                                    await asyncio.to_thread(index.append, stamp, row.uid, text, fact=decision["fact"])
+                                except Exception:
+                                    self.note("日记事实标注未完成，仍由手机处理记忆")
+                                if turn != generation:
+                                    return None
                             result = await self.run_task(decision)
                         if turn != generation:
                             return None
                         self.metrics["replies"] += 1
-                        if decision["action"] == "archive":
+                        if decision["action"] in ("archive", "schedule"):
                             source_times = refs[0] if refs else None
                             self.metrics.update(voice_status="已在本机回答", voice_error="")
                             await send({"assistant": result})
-                            return Decision("reply", "已在本机处理。", messages[-1]["content"])
+                            receipt = "已核对日程。" if decision["action"] == "schedule" else "已在本机处理。"
+                            return Decision("reply", receipt, messages[-1]["content"])
                         self.metrics.update(voice_status="已交给手机处理", voice_error="")
                         await send({"assistant": result})
                         # Do not send device search results, tool output or drafts in later prompts.

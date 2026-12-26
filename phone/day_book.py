@@ -238,13 +238,15 @@ class DayBook:
         finally:
             stage.unlink(missing_ok=True)
 
-    def record(self, raw, prompt, active, now, *, speech_only=False):
+    def record(self, raw, prompt, active, now, *, speech_only=False, annotated=False):
         with self.lock:
             path = self.path(now)
             rows, start = self.directory(path)
             stamp = now.strftime("%H:%M:%S")
             line = (stamp + "  " + json.dumps(raw, ensure_ascii=False) + "\n").encode("utf8")
-            if speech_only:
+            if annotated:
+                kind, topic, title = "日常", "原话", clean(prompt)[:18] or "语音"
+            elif speech_only:
                 kind, topic, title = "提问", "对话", clean(prompt)[:18] or "语音"
             else:
                 kind, topic, title = classify(prompt, rows, active)

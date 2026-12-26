@@ -4,7 +4,7 @@ import re
 
 
 WINDOWS = {"plans", "tasks", "speech", "activity", "diary", "meals", "promises"}
-DIRECT = {"search", "documents", "catalog", "items"}
+DIRECT = {"search", "documents", "catalog", "items", "facts", "history"}
 RULES = """
 优先区分查询已有记录、委托做事、普通聊天和引用。普通知识、建议、假设或转述不查档案。
 默认已连接本人的档案，包括日程、口述记录、电脑文档。回顾自己、询问已有安排、查阅或列出已存资料时必须用 archive，不要反问存储位置或猜测。只选择检索范围，不生成记录内容。
@@ -22,6 +22,12 @@ def filters(obj):
     if not isinstance(view, str) or view not in WINDOWS | DIRECT:
         raise ValueError("Unknown archive view")
     fields = {"action", "query", "view"}
+    option = "field" if view == "facts" else "focus" if view in ("plans", "promises") else None
+    if option and option in obj:
+        value = obj[option]
+        if not isinstance(value, str) or not value.strip() or len(value) > 48:
+            raise ValueError("Invalid qualifier")
+        fields.add(option)
     if view in WINDOWS:
         fields.update(("start", "end"))
         if view == "meals" and "slot" in obj:
@@ -31,6 +37,12 @@ def filters(obj):
     if set(obj) != fields:
         raise ValueError("Invalid archive fields")
     if view in WINDOWS:
+        if isinstance(obj["end"], str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T24:00", obj["end"]):
+            # Midnight belongs to the next date. Never accept other 24:xx clocks.
+            date = dt.date.fromisoformat(obj["end"][:10])
+            if date == dt.date.max:
+                raise ValueError("Date out of range")
+            obj = dict(obj, end=(date + dt.timedelta(days=1)).isoformat() + "T00:00")
         def local(value):
             if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}", value):
                 raise ValueError("Bad local time")

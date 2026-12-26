@@ -513,7 +513,7 @@ class ArchiveBridge:
             )
         return tuple(evidence[: self.max_evidence])
 
-    def window(self, now, view, start, end, slot=None):
+    def window(self, now, view, start, end, slot=None, focus=""):
         """Filter by validated local times, without interpreting the user's words."""
         self._now = now
         start, end = map(dt.datetime.fromisoformat, (start, end))
@@ -523,6 +523,11 @@ class ArchiveBridge:
         days = (last - dt.timedelta(days=i) for i in range((last - start.date()).days + 1))
         dates = [d for d in days if 0 <= (now.date() - d).days <= 180]
         self._records = self._load(now, only_dates=dates if view != "tasks" else [])
+        from diary_index import DiaryIndex, describe, key
+        dated, indexed = [], set()
+        if self.lab.day and view in ("plans", "promises"):
+            dated, indexed = DiaryIndex(self.lab.day, self.owner).plans(
+                start, end, promises=view == "promises", focus=focus)
         def when(r):
             return r.due if r.kind == "task" else r.at
 
@@ -530,6 +535,10 @@ class ArchiveBridge:
             if r.owner != self.owner or r.state == "deleted" or not when(r):
                 return False
             if not start <= when(r) < end:
+                return False
+            if r.kind == "voice" and r.id.rsplit("-", 1)[-1] in indexed:
+                return False
+            if focus and key(focus) not in key(r.text):
                 return False
             if view == "plans":
                 return (r.kind in ("task", "voice") and
@@ -553,12 +562,30 @@ class ArchiveBridge:
         if view not in ("plans", "tasks"):
             records.reverse()
         items = self._verify(records[:self.max_evidence], unchanged=True)
+        if dated:
+            from diary_semantics import PERIODS
+            ordered = [(e.due or e.at, e) for e in items]
+            for event in dated:
+                stamp = dt.datetime.fromisoformat(event["said"])
+                date = dt.date.fromisoformat(event["day"]) if event["day"] else stamp.date()
+                clock = event["time"]
+                local = (dt.time(PERIODS[clock][0]) if clock in PERIODS else dt.time.fromisoformat(clock))
+                evidence = EvidenceItem(ref="voice-" + stamp.strftime("%Y%m%d-") + event["uid"],
+                                        kind="voice", at=stamp, said_at=stamp, due=None,
+                                        state=event["kind"], excerpt=describe(event),
+                                        series="schedule/" + event["series"], locator="voice/" + event["uid"])
+                ordered.append((dt.datetime.combine(date, local), evidence))
+            items = tuple(e for _, e in sorted(ordered, key=lambda pair: pair[0])[:self.max_evidence])
         if not items:
             return Result("insufficient", "这个时间范围内没有查到可核对的记录。", reason=view)
         title = {"plans": "安排", "tasks": "未完成的待办", "speech": "原话", "activity": "活动记录",
                  "diary": "日记", "promises": "承诺记录", "meals": "用餐记录"}[view]
         lines = []
         for e in items:
+            if e.series.startswith("schedule/"):
+                prefix = {"add":"", "promise":"承诺，", "tentative":"待定，"}[e.state]
+                lines.append(prefix + e.excerpt)
+                continue
             at = e.due if e.kind == "task" else e.when()
             state = {"tentative": "待确认，", "open": "待办，", "cancelled": "已取消，"}.get(e.state, "")
             label = "到期" if e.kind == "task" else "记录于"
@@ -634,8 +661,12 @@ class ArchiveBridge:
         if not q:
             return None
         self._week_window = None
+        has_annotations = bool(self.lab.day and
+                               (self.lab.day.path(now).parent / "annotations.d80").is_file())
         week = _week_range(q, now)
         if week is not None:
+            if has_annotations and not any(p.match(week[3]) for p in (_AGENDA, _AGENDA_FUTURE, _DID, _SAID)):
+                return self.window(now, "plans", week[0].isoformat(), week[1].isoformat())
             return self._week_result(week, now)
         offset = 0
         future = False
@@ -670,6 +701,12 @@ class ArchiveBridge:
             label = "昨晚" if meal_dayword == "昨晚" else "今晚"
         elif meal_dayword == "今早":
             label = "今早"
+        if has_annotations and (_PLAN.match(q) or _PLAN_FUTURE.match(q) or _day_plan_alias(q) or _PROMISE.match(q)):
+            midnight = dt.datetime.combine(day, dt.time.min)
+            a, b = self._period_window or (0, 24)
+            return self.window(now, "promises" if _PROMISE.match(q) else "plans",
+                               (midnight + dt.timedelta(hours=a)).isoformat(),
+                               (midnight + dt.timedelta(hours=b)).isoformat())
         if _DIARY.match(q):
             items = self._verify(self._day_records(day, now, {"diary"}))
             return self._result(items, f"{label}的日记简介：{items[0].excerpt}" if items else "", "diary_overview")
@@ -797,11 +834,11 @@ class ArchiveBridge:
             raise ValueError("now must be a naive local datetime")
         self._now = now
         self._records = self._load(now, () if semantic else self._extra_dates(question, now))
-        if not self._records:
-            return None
         routed = None if semantic else self._route(question, now)
         if routed is not None:
             return routed
+        if not self._records:
+            return None
         grant = Grant.of(self.owner, KINDS, grant_id="archive-bridge")
         rag = ArchiveRag(
             self.owner,

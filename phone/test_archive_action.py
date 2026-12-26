@@ -157,7 +157,7 @@ class LocalLookupTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("开会", got["text"])
         self.assertIn("[voice/", got["sources"])
 
-    async def test_voice_uses_one_model_decision_and_never_sends_evidence_back(self):
+    async def voice_pair(self, words, actions):
         init(self.root, "192.168.10.20")
         lab = Lab(self.root, "fixture")
         lab.metrics = dict(frames=0, segments=0, lost=0, db=-96, gap_ms=0, replies=0, saved=0, asr_ms=0)
@@ -165,10 +165,8 @@ class LocalLookupTest(unittest.IsolatedAsyncioTestCase):
         lab.archive.save.return_value = self.root / "synthetic"
         lab.research = self.r
         lab.day = self.lab.day
-        now = dt.datetime.now()
-        self.lab.agent.plan.add("虚构的内部事项", now, self.owner)
-        date = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        words = iter(["马斯克，今天有什么安排", "那明天呢"])
+        lab.phone = self.lab.phone
+        words = iter(words)
         prompts, answers = [], []
         ready = asyncio.Event()
 
@@ -176,10 +174,7 @@ class LocalLookupTest(unittest.IsolatedAsyncioTestCase):
             if "json" not in kw:
                 return Response(dict(text=next(words)))
             prompts.append(kw["json"]["messages"])
-            start = date + dt.timedelta(days=len(prompts) - 1)
-            action = dict(action="archive", view="plans", query="查安排",
-                          start=start.isoformat(timespec="minutes"),
-                          end=(start + dt.timedelta(days=1)).isoformat(timespec="minutes"))
+            action = actions[len(prompts)-1]
             return Response(dict(choices=[choice(action)]))
 
         class Input:
@@ -209,11 +204,42 @@ class LocalLookupTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(asyncio.IncompleteReadError):
                 await lab.stream(Input(), Output(), True, time.monotonic(), True, True, True, b"assist/4")
         self.assertEqual(len(prompts), 2)
+        return lab, prompts, answers
+
+    async def test_voice_uses_one_model_decision_and_never_sends_evidence_back(self):
+        now = dt.datetime.now()
+        self.lab.agent.plan.add("虚构的内部事项", now, self.owner)
+        date = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        actions = [dict(action="archive", view="plans", query="查安排",
+                        start=(date + dt.timedelta(days=i)).isoformat(timespec="minutes"),
+                        end=(date + dt.timedelta(days=i+1)).isoformat(timespec="minutes")) for i in range(2)]
+        lab, prompts, answers = await self.voice_pair(["马斯克，今天有什么安排", "那明天呢"], actions)
         self.assertIn("虚构的内部事项", answers[0]["text"])
         self.assertNotIn("虚构的内部事项", answers[1]["text"])
         self.assertTrue(all(a["private"] for a in answers))
         self.assertNotIn("虚构的内部事项", json.dumps(prompts, ensure_ascii=False))
         self.assertEqual(lab.operations["archive"], 2)
+
+    async def test_voice_labels_and_recalls_next_day_without_reminder(self):
+        date = dt.date.today() + dt.timedelta(days=1)
+        change = dict(op="add",what="取车",day=date.isoformat(),when="明天",time="下午")
+        query = dict(action="archive",query="日程",view="plans",start=date.isoformat()+"T00:00",
+                     end=(date+dt.timedelta(days=1)).isoformat()+"T00:00")
+        lab, prompts, answers = await self.voice_pair(["马斯克，明天下午取车", "明天我有事吗"],
+                                                      [dict(action="schedule", changes=[change]),query])
+        self.assertEqual(lab.operations["schedule"], 1)
+        self.assertEqual(lab.operations["remind"], 0)
+        self.assertIn("取车", answers[1]["text"])
+        self.assertNotIn("取车", json.dumps(prompts[1], ensure_ascii=False))
+
+    async def test_voice_remembers_relationship_locally_without_replaying_value(self):
+        fact = dict(subject="小景",kind="person",field="关系",value="校友")
+        lab, prompts, answers = await self.voice_pair(
+            ["马斯克，记一下，小景是我的校友", "我的校友是谁"],
+            [dict(action="remember",tags=["校友"],fact=fact),dict(action="archive",view="facts",query="校友")])
+        self.assertEqual(answers[0]["action"],"remember")
+        self.assertIn("小景", answers[1]["text"])
+        self.assertNotIn("小景",json.dumps(prompts[1],ensure_ascii=False))
 
     async def test_document_question_falls_back_to_pages(self):
         with patch("research.lookup", new_callable=AsyncMock) as remote:
