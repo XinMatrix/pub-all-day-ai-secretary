@@ -58,3 +58,11 @@
 - 测试：`test_portable_service.py` 4 项（新增恢复往返 187 字节校验/错口令无残留/非空目标拒绝/坏名/重复恢复新目录）；`test_portable_endpoint.py` 5 项（新增恢复→校验→错口令 400 无第二个恢复目录→删除幂等→`/state` 计数）。`test_portable_endpoint` 5 项通过。
 - **真实后台实测（08:19）**：重启 PID **32184**；创建 `portable-20261226-081922.s80x`（187 文件/5,174,958 → 6,927,907 字节）→ verify ok → restore 到 `Portable/restored-20261226-081923`（187 文件/5,174,958 字节，与归档字节数一致）→ remove ok；事件依次「可移植加密快照已创建并验证」「可移植快照校验通过」「可移植快照已恢复到本机私有目录」「可移植快照已删除」；**测后已删除临时可移植快照和 restored-* 目录**（口令未保存）。
 - 仍未做：没有自动定时创建/轮转/清理 `restored-*`；恢复是「解出到新目录」而不是一键替换归档；没有真实异机演练；没有对可移植快照的密码强度限制（仅 4..256 字符）。
+
+## 追加：2026-12-26 凌晨 · 维护页「恢复最新快照到新目录」（S9，本机 DPAPI）
+
+- `snapshot_service.restore_snapshot(snapshots_dir, restore_root, name=None, archive_dir=None)`：先完整校验（`secure_snapshot.restore` 内 `verify` 失败即拒绝），再把最新（或指定名）DPAPI 快照解密到**新的** `Restores/restored-YYYYmmdd-HHMMSS[-n]/`；**不改动正在用的归档**。快照本身按 basename 扁平存储，但当 `archive_dir` 给出且每个 basename 在现归档中唯一映射时，会把原相对目录（如 `2026-12-22\23\…`、`Daily\…`）重建到恢复目录下（`structured` 计数）；映射不唯一则保留扁平文件名。
+- `bridge.py`：新增 `--restore-dir E:\Secretary80-Private\Restores`；`POST /snapshot-restore`（`X-Snapshot-Restore: yes`、仅 loopback、忙/未启用 409、可选 JSON `{name}`）。事件「本机加密快照已恢复到一个新目录」；`maintenance.restores={enabled,count,latest}`（只计 `restored-*` 目录名）；`monitor.html` 新增「**恢复最新快照到新目录**」按钮（仅当 snapshots 与 restores 都启用时显示）。
+- 测试：`test_snapshot_service.py` 新增 `SnapshotRestoreTest` 2 项（恢复 2 文件、目录结构重建、归档未变、二次恢复新目录；篡改快照拒绝且不留目录、坏名/缺失/无恢复目录拒绝）；`test_snapshot_endpoint.py` 新增 1 项（端点 200、restored=1、缺 header 不匹配、无恢复目录/忙 409、`/state restores.count=1`）；两文件 15 项通过；JS 语法检查通过。
+- **真实后台实测（08:26）**：重启 PID **31876**；`POST /snapshot-restore` 返回 `{"ok":true,"name":"snap-20261226-080108","restored":187,"structured":187,"bytes":5174958,"directory":"restored-20261226-082605"}`；`Restores\restored-20261226-082605` 下 187 个文件/5,174,958 字节、子目录 `2026-12-22…2026-12-25`、`Daily` 正确重建；**逐文件 SHA-256 与现归档 187 个文件全部一致**；`/state maintenance.restores.count=1`。**演练后已删除该恢复出的明文副本**（`restores.count` 回到 0），归档原文未动。
+- 仍未做：无一键替换/回滚现归档（只恢复到新目录，由用户决定）、无自动清理 `restored-*`、无定时任务、无真实异机（DPAPI 仅本机本账户；异机需可移植口令快照）。
