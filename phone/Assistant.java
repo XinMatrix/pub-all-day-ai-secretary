@@ -230,6 +230,11 @@ final class Assistant {
         Context c=context.getApplicationContext();
         long turn=screen;
         if ("phone".equals(task.optString("action"))) {
+            if(task.optString("kind").startsWith("trip_")){
+                if(!task.optBoolean("ambient") && live.getAsBoolean())
+                    Journey.handle(c,task.optString("kind"),turn,live,voice?speak:null);
+                return;
+            }
             if (!task.optBoolean("ambient") && live.getAsBoolean())
                 PhoneData.answer(c,task,turn,live,voice?speak:null);
             return;

@@ -444,6 +444,7 @@ public class Main extends LocalPage {
         Assistant.retryReceipts(getApplicationContext());
         FollowUp.sync(this);
         Assistant.visible=true;
+        Journey.page=this;
         Conditions.resume(this);
         nextCheck=0;
         refresh.run();
@@ -453,6 +454,7 @@ public class Main extends LocalPage {
         Assistant.UI.removeCallbacks(refresh);
         phoneActions.dismiss();
         Assistant.visible=false;
+        if(Journey.page==this)Journey.page=null;
         if(privateDialog!=null){privateDialog.dismiss();privateDialog=null;}
         Assistant.clear();
         hideConversation();

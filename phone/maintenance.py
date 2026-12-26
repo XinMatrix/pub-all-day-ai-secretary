@@ -275,6 +275,7 @@ def summary(lab, *, index_dir=None, audit=None, memory_audit=None, document_dir=
         "audit_chain": _audit_chain(audit),
         "memory_audit": audit_summary(memory_audit),
         "documents": document_summary(document_dir, owner),
+        "nightly": getattr(lab, "nightly", {}),
         "snapshots": snapshot_summary(snapshot_dir),
         "mcp_export": mcp_export_summary(mcp_export_dir),
         "portable": portable_summary(portable_dir),

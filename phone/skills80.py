@@ -60,6 +60,8 @@ PASSIVE += FACTS
 
 PHONE_KINDS = {"contacts", "notifications", "calendar", "alarm", "files", "photos", "videos",
                "location", "battery", "network", "phone_storage", "device", "audio"}
+# These local session controls and aggregates cannot become syncable phone snapshots.
+TRIP_KINDS = {"trip_start", "trip_stop", "trip_clear", "trip_today", "trip_yesterday"}
 RULES += """
 用户明确查询本机资料时可用 {"action":"phone","kind":"类别","query":"检索原词"}。
 contacts 按姓名或号码片段找联系人，必须有关键词。notifications 最近获准的新通知，
@@ -130,8 +132,10 @@ def parse(choice, prompt, passive, now, personal=False):
         return Decision.parse(choice, prompt)
     if action == "phone" and set(obj) == {"action", "kind", "query"}:
         kind, query = obj["kind"], obj["query"]
-        if type(kind) is not str or kind not in PHONE_KINDS or type(query) is not str:
+        if type(kind) is not str or kind not in PHONE_KINDS | TRIP_KINDS or type(query) is not str:
             raise ValueError("Unknown phone capability")
+        if kind in TRIP_KINDS and query:
+            raise ValueError("Trip commands take no parameters")
         if query:
             query = short(query, 64)
             if query not in prompt or any(ord(c)<32 for c in query):
@@ -289,7 +293,7 @@ async def organize(client, key, text, usage, counts, stamp=None):
 
 
 async def reason(client, key, messages, passive, usage, counts, personal=False, voice=False, archive=True,
-                 stamp=None, date_context="", mentions_fact=None):
+                 stamp=None, date_context="", mentions_fact=None, project_count=None):
     now = stamp.timestamp() if stamp is not None else time.time()
     date = dt.datetime.fromtimestamp(now).astimezone().isoformat(timespec="seconds")
     instructions = PASSIVE if passive else RULES + "\n当前时间 " + date
@@ -297,6 +301,17 @@ async def reason(client, key, messages, passive, usage, counts, personal=False, 
         instructions += PERSONAL
     if archive and not passive:
         clock = dt.datetime.fromtimestamp(now).astimezone()
+        if project_count:
+            try:
+                count = await asyncio.to_thread(project_count, messages[-1]["content"])
+            except Exception:
+                count = 0
+            if count:
+                instructions += ("\n本轮输入中有已登记的电脑项目名称。如果是在查项目，代码存放位置归 folders，"
+                                 "数字资料不属于实体物品。不要把项目查询当作普通工具或百科问题。")
+                if count >= 2:
+                    instructions += ("\n本轮有多个已登记项目。若询问彼此关系，务必用 project_links，"
+                                     "用 query 和 focus 分别保留两个项目名。related 只用于单个对象的多来源汇总。")
         instructions += archive_request.RULES + diary_semantics.ACTIVE + diary_semantics.calendar(clock) + date_context
         # A completion receipt is neither evidence nor an example answer. Keep
         # only the last topic for ellipsis. Never replay a saved fact or a result.
@@ -320,6 +335,11 @@ async def reason(client, key, messages, passive, usage, counts, personal=False, 
     if not passive:
         import reminder_plan
         instructions += reminder_plan.RULES
+        instructions += """
+仅明确要求设置本次出行轨迹采集用 {"action":"phone","kind":"trip_start","query":""}，手机还会征求本人同意。
+明确停止轨迹记录用 trip_stop，明确删除全部轨迹用 trip_clear。假设、引用、否定和询问有无此功能均不可开启。
+查本人手机实际行程、去过哪里、行车、步行、逛街或停留时长，优先用 phone 的 trip_today 或 trip_yesterday，
+query 为空。其他日期说明范围限制，不能把计划当成已发生行程。只查语音或日记时仍用 archive。"""
     if voice and not passive:
         instructions += polish.VOICE_EDIT
         instructions += '\n口语直接回答，简单问题一句话，不要括号复述。时间只用一种说法。明显没说完时返回 {"action":"wait","reply":""}，不要催促。'

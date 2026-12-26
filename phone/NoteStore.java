@@ -27,6 +27,15 @@ final class NoteStore {
         store.load(null);
     }
 
+    private NoteStore(Context context,String book) throws Exception {
+        alias="secretary."+book;
+        file=new AtomicFile(new File(context.getNoBackupFilesDir(),book));
+        store=KeyStore.getInstance("AndroidKeyStore");
+        store.load(null);
+    }
+
+    static NoteStore journeys(Context c) throws Exception {return new NoteStore(c,"journeys.v1");}
+
     static String status(Context context) throws Exception {
         NoteStore book = new NoteStore(context);
         boolean exists = book.file.getBaseFile().exists();

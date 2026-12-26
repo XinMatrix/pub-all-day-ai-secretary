@@ -28,6 +28,7 @@ summary{cursor:pointer;margin:22px 0}img{background:white;padding:12px;border-ra
 <header><strong>80 号秘书</strong><span id="status">连接中</span></header>
 <h1>电脑后台</h1>
 <p id="agent"></p><p id="voice" role="status"></p>
+<p id="nightly"></p>
 <p><strong id="address"></strong>听到两声提示音后，就可以说话了。</p>
 <section><article>
 <h2 id="mobile">手机连接与更新</h2>
@@ -73,6 +74,11 @@ async function poll(){
  const r=await fetch('/state',{cache:'no-store'});
  const s=await r.json();
  const mnt=s.maintenance||{};
+ const night=mnt.nightly||{};
+ el('nightly').textContent=night.at?
+   '本机整理 '+night.at.replace('T',' ')+' · 项目卡 '+night.cards+' · 关联 '+night.links+
+   (night.inbox?' · 私聊 '+night.messages+' 条，新增 '+night.added+'，更新 '+night.updated+'，移除 '+night.removed+'，跳过文件 '+night.skipped:' · 未接入私聊'):
+   night.status?'本机整理等待重试':'';
  el('status').textContent=s.updating?'正在更新':s.busy?(s.chat_busy?'正在思考':s.chat_active?'对话中':'聆听中'):s.linked?'已就绪':'等待手机';
  el('voice').textContent=s.voice_error||s.voice_status||'';
  el('voice').style.color=s.voice_error?'#ec8b85':'';

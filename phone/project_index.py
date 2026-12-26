@@ -15,6 +15,7 @@ import unicodedata
 from urllib.parse import unquote
 
 from pc_archive import protect, unprotect
+import project_db
 from web_answer import SECRET, UNTRUSTED
 
 LOCK = threading.RLock()
@@ -210,7 +211,7 @@ def write(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_suffix("." + secrets.token_hex(12) + ".tmp")
     try:
-        buf = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
+        buf = project_db.encode(data)
         with temp.open("xb") as f:
             f.write(protect(buf))
         if unprotect(temp.read_bytes()) != buf:
@@ -220,7 +221,7 @@ def write(path, data):
         temp.unlink(missing_ok=True)
 
 
-def load(directory, owner, configure=None, *, grant=None, readonly=False):
+def load(directory, owner, configure=None, *, grant=None, readonly=False, sql=None):
     with LOCK:
         path = location(directory, owner)
         if configure is None:
@@ -229,7 +230,8 @@ def load(directory, owner, configure=None, *, grant=None, readonly=False):
             if not regular(path) or path.stat().st_size > 32 * 1024 * 1024:
                 raise ValueError("Bad index")
             raw_state = path.read_bytes()
-            state = json.loads(unprotect(raw_state))
+            database = unprotect(raw_state)
+            state = project_db.decode(database)
             if state["owner"] != owner or state["format"] != 1:
                 raise ValueError("Project owner mismatch")
             config, old = state["config"], state["cards"]
@@ -251,8 +253,12 @@ def load(directory, owner, configure=None, *, grant=None, readonly=False):
         graph(cards)
         if configure is None and (not regular(path) or path.read_bytes() != raw_state):
             raise ValueError("Registration changed")
-        if not readonly and (configure is not None or old != cards):
+        if not readonly and (configure is not None or old != cards or state.get("legacy")):
             write(path, dict(format=1, owner=owner, config=config, cards=cards))
+            if sql is not None:
+                database = unprotect(path.read_bytes())
+        if sql is not None:
+            sql.append(database)
         return cards
 
 
@@ -260,7 +266,7 @@ def registration(directory, owner):
     path = location(directory, owner)
     if not regular(path) or path.stat().st_size > 32 * 1024 * 1024:
         raise ValueError("No project registration")
-    state = json.loads(unprotect(path.read_bytes()))
+    state = project_db.decode(unprotect(path.read_bytes()))
     if state["owner"] != owner:
         raise ValueError("Project owner mismatch")
     return state["config"]["registration"]
@@ -356,7 +362,8 @@ def route(cards, start, end):
 def answer(directory, owner, query, view="projects", focus=""):
     if not directory or not safe(query) or focus and not safe(focus):
         return None
-    cards = load(directory, owner)
+    sql = [] if view in project_db.VIEWS else None
+    cards = load(directory, owner, sql=sql)
     if not cards:
         return None
     if view == "project_list":
@@ -367,6 +374,8 @@ def answer(directory, owner, query, view="projects", focus=""):
             + "、".join(c["title"] for c in list(cards.values())[:24]),
             "\n".join("[项目/" + n + "]" for n in list(cards)[:24]),
         )
+    if view in ("active_projects", "by_tool"):
+        return project_db.query(sql[0], cards, view, query)
     hits, mode = identify(cards, query)
 
     def clarify(names):
@@ -381,6 +390,8 @@ def answer(directory, owner, query, view="projects", focus=""):
     if len(hits) > 1:
         return clarify(hits)
     name = hits[0]
+    if view in ("tools", "images", "folders"):
+        return project_db.query(sql[0], cards, view, query, name)
     c = cards[name]
     refs = ["[项目/" + name + "]"]
     lines = [(c["code"] + " " + c["title"]).strip()]

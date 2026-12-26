@@ -482,7 +482,8 @@ class Lab:
                     result = await skills80.reason(client, self.key,
                         [{"role": "user", "content": prompt}], False, self.usage, token_counts,
                         personal=self.secretary is not None, archive=bool(self.research and self.research.archive_rag),
-                        stamp=request_time, mentions_fact=getattr(self.research, "mentions_fact", None))
+                        stamp=request_time, mentions_fact=getattr(self.research, "mentions_fact", None),
+                        project_count=getattr(self.research, "project_count", None))
             finally:
                 self.cloud_session(False)
             if isinstance(result, Decision):
@@ -1114,6 +1115,7 @@ class Lab:
                                                              personal=self.secretary is not None, voice=True,
                                                              archive=semantic, stamp=stamp,
                                                              mentions_fact=getattr(research, "mentions_fact", None),
+                                                             project_count=getattr(research, "project_count", None),
                                                              date_context=(date_context[1] if date_context and
                                                                            date_context[0] == chat.epoch else ""))
                         finally:
@@ -1538,6 +1540,7 @@ class Lab:
                 except OSError:
                     self.note("旧设备提醒回执清理未完成")
             self.phone.forget()
+            self.nightly = {}
             self.desk.pending.clear()
             self.note("已解除手机关联")
             return web.Response(text="OK")
@@ -1772,7 +1775,7 @@ class Lab:
             state = "通过" if self.startup[name] else (
                 "异常" if self.startup.get(name+"_enabled", True) else "未启用")
             self.note("启动自检 · " + title + " · " + state)
-        remote = worker = None
+        remote = worker = nightly = None
         app = web.Application(client_max_size=2048)
         app.router.add_get("/{path:.*}", self.monitor)
         for path in ("renew", "link-phone", "forget-phone", "stop", "wake-mode", "rebuild-index", "snapshot", "snapshot-verify", "snapshot-rotate",
@@ -1798,6 +1801,9 @@ class Lab:
             (self.root / "download.txt").write_text(self.url, encoding="ascii")
             if self.agent:
                 worker = asyncio.create_task(self.agent.run())
+                if self.phone and getattr(self.research,"document_dir",None):
+                    from daily_work import scheduler
+                    nightly = asyncio.create_task(scheduler(self))
             self.note("服务就绪 · " + ("后台运行" if self.archive or self.agent else "两小时后自动退出"))
             try:
                 await asyncio.wait_for(asyncio.shield(lan), None if self.archive or self.agent else 7200)
@@ -1805,6 +1811,8 @@ class Lab:
                 pass
         finally:
             self.stop.set()
+            if nightly:
+                await nightly
             await asyncio.gather(lan, return_exceptions=True)
             if worker:
                 self.agent.halt.set()

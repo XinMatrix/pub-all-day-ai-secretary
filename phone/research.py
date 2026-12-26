@@ -272,6 +272,25 @@ class Research:
             return result(*answer)
         return None
 
+    def project_count(self, prompt):
+        """Count distinct, unambiguous project names in this utterance. Never expose the catalog."""
+        if not self.archive_rag or not self.document_dir or SECRET.search(prompt):
+            return 0
+        from project_index import load, key, names
+        owner = owner_id(self.lab.phone)
+        cards = load(self.document_dir, owner, readonly=True)
+        text = key(prompt)
+        hits = {}
+        for path, card in cards.items():
+            for raw in names(card):
+                term = key(raw)
+                if len(term) >= 2 and not term.isdigit() and term in text:
+                    hits.setdefault(term, set()).add(path)
+        if owner_id(self.lab.phone) != owner:
+            return 0
+        return len({next(iter(paths)) for label, paths in hits.items() if len(paths)==1
+                    and not any(label != other and label in other for other in hits)})
+
     def mentions_fact(self, prompt):
         if not self.archive_rag or not self.lab.day or SECRET.search(prompt):
             return False
@@ -293,7 +312,13 @@ class Research:
         from archive_request import WINDOWS
         view = scope["view"] if scope else None
         owner = owner_id(self.lab.phone)
-        if view in ("projects","project_links","project_list"):
+        if view == "direct_messages":
+            from daily_work import chat_lookup
+            if not self.document_dir or not self.archive_rag:
+                return None
+            hit = chat_lookup(self.document_dir, owner, prompt)
+            return result(*hit) if hit and owner_id(self.lab.phone) == owner else None
+        if view in ("projects","project_links","project_list","active_projects","by_tool","tools","images","folders"):
             hit = self.project_lookup(owner, prompt, view, scope.get("focus", ""))
             return result(*hit) if hit else None
         if view == "related":
