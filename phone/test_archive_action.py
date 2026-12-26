@@ -90,6 +90,35 @@ class LocalLookupTest(unittest.IsolatedAsyncioTestCase):
         }, ensure_ascii=False), encoding="utf-8")
         self.r.document_dir = self.docs
 
+    async def test_linked_view_rechecks_imported_people_pages_and_tasks(self):
+        from relations_source import RelationsStore
+        from diary_index import DiaryIndex
+        store = self.r.relations = RelationsStore(self.root/"links", self.owner)
+        store.add_person("海青",aliases=("小海",),note="插画师")
+        raw="海青惯用青绿色"
+        row=self.lab.day.record(raw,raw,True,NOW,annotated=True)
+        DiaryIndex(self.lab.day,self.owner).append(NOW,row.uid,raw,
+            fact=dict(subject="海青",field="配色",value="青绿色",kind="preference"))
+        self.lab.agent.plan.add("海青审插画",NOW,self.owner)
+        self.lab.agent.plan.add("海青的另一份报价",NOW,"other")
+        path=self.docs/self.owner/"price.txt"
+        path.write_text("海青设计费用为五千元",encoding="utf8")
+        ask=lambda: self.r.local_lookup("小海",NOW,scope=dict(view="related"))
+        reply=ask()
+        for word in ("海青","插画师","五千","审插画","青绿色"):
+            self.assertIn(word,reply["text"])
+        for tag in ("task/","doc/","voice/","relation/"):
+            self.assertIn(tag,reply["sources"])
+        self.assertNotIn("另一份报价",reply["text"])
+        path.write_text("海青设计费用改为九千元",encoding="utf8")
+        self.assertIn("九千",ask()["text"])
+        self.assertNotIn("五千",ask()["text"])
+        path.unlink()
+        self.assertNotIn("doc/",ask()["sources"])
+        store.path.unlink()
+        self.assertIsNone(ask())
+        self.assertIsNone(self.r.local_lookup("小海",NOW,scope=dict(view="facts")))
+
     async def test_calendar_views_ignore_wording_and_use_due_not_creation(self):
         scope = dict(view="plans", start="2032-06-15T00:00", end="2032-06-16T00:00")
         self.lab.agent.plan.add("他人事项", NOW, "another-phone")

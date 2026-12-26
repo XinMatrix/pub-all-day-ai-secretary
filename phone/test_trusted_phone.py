@@ -74,6 +74,13 @@ class AutoConnect(unittest.IsolatedAsyncioTestCase):
                     return ack
                 w.write(payload.encode() + b"\n")
                 return await asyncio.wait_for(r.read(), 5)
+            if mode == b"alarm-ack/1" and payload is not None:
+                ack = await r.readline()
+                if ack != b"READY alarm-ack/1\n":
+                    return ack
+                w.write(payload)
+                await w.drain()
+                return await asyncio.wait_for(r.readline(), 4)
             if payload is not None:
                 self.assertEqual(await r.readline(), b"READY agent/1\n")
                 w.write(json.dumps(payload).encode() + b"\n")
@@ -81,6 +88,43 @@ class AutoConnect(unittest.IsolatedAsyncioTestCase):
         finally:
             w.close()
             await w.wait_closed()
+
+    async def test_alarm_ack_retry_after_lost_response_and_restart(self):
+        from research import owner_id
+        from reminder_receipts import Receipts
+        from action_audit import AuditLog
+        self.lab.desk.audit=AuditLog(self.root/"audit.jsonl")
+        await self.request(self.first)
+        owner=owner_id(self.lab.phone)
+        task=await self.lab.run_task(dict(action="remind",text="模拟提醒标题",at=2000000000000))
+        token=task["delivery"].encode()
+        ack=token+b" scheduled\n"
+        self.assertEqual(self.lab.alarm_receipts.counts(owner)["pending"],1)
+        self.assertEqual(await self.request(self.other,b"alarm-ack/1",payload=ack),b"FAIL\n")
+        self.assertEqual(await self.request(self.first,b"alarm-ack/1",payload=ack),b"OK\n")
+        self.lab.alarm_receipts=Receipts(self.root)
+        self.assertEqual(await self.request(self.first,b"alarm-ack/1",payload=ack),b"OK\n")
+        self.assertEqual(await self.request(self.first,b"alarm-ack/1",payload=token+b" failed\n"),b"CONFLICT\n")
+        self.assertEqual(await self.request(self.first,b"alarm-ack/1",payload=token+b" fake\n"),b"INVALID\n")
+        self.assertEqual(self.lab.alarm_receipts.counts(owner)["scheduled"],1)
+        self.assertEqual(self.lab.alarm_receipts.counts("other")["scheduled"],0)
+        audit=(self.root/"audit.jsonl").read_text(encoding="utf8")
+        self.assertEqual(audit.count("phone_scheduled"),1)
+        self.assertNotIn(task["text"],audit)
+        self.assertNotIn(token.decode(),audit)
+
+    async def test_alarm_receipt_expiry_and_failure_are_not_success(self):
+        from reminder_receipts import Receipts
+        clock = [2000000000]
+        ledger = Receipts(self.root, lambda: clock[0])
+        for state in ("unknown", "failed", "existing"):
+            token = ledger.issue("device")
+            packet = (token+" "+state+"\n").encode()
+            self.assertEqual(ledger.accept("device",packet),b"OK\n")
+            self.assertEqual(ledger.counts("device")[state],1)
+        self.assertEqual(ledger.counts("device")["scheduled"],0)
+        clock[0] += 7*86400
+        self.assertEqual(ledger.accept("device",packet),b"EXPIRED\n")
 
     async def test_headset_needs_existing_binding_and_opt_in(self):
         with patch.dict("os.environ", XM80_PORT=""):

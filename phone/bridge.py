@@ -186,6 +186,8 @@ async def deepseek(client, key, pcm, emit, prior=None, usage=None, prepare=None,
 class Lab:
     def __init__(self, root, key=None, archive=None, meter=None, memory=None, personal=False):
         self.phone = TrustedPhone(root) if personal else None
+        from reminder_receipts import Receipts as AlarmReceipts
+        self.alarm_receipts = AlarmReceipts(root) if personal else None
         self.relay_address = None
         self.opus = None
         self.memory = memory
@@ -350,6 +352,21 @@ class Lab:
             self.note("日程标注未完成")
             return web_answer.result("这次日程没有核对成功，请确认原事项和日期。没有设置提醒。")
 
+    async def record_fact(self, decision, text, stamp, row):
+        """Unify active text and voice notes, and stop ambiguous writes on both ends."""
+        if not row or not decision.get("fact") or decision.get("ambient"):
+            return None
+        index = DiaryIndex(self.day, owner_id(self.phone))
+        def store():
+            with index.day.lock:
+                if index.needs_identity(decision["fact"], decision.get("correction", False)):
+                    return False
+                index.append(stamp, row.uid, text, fact=decision["fact"])
+                return True
+        if not await asyncio.to_thread(store):
+            return web_answer.result("这个姓名有歧义。请补充部门或身份，或明确更正原关系。原记忆没有改动。")
+        return None
+
     async def run_task(self, task, *, refs=None):
         if task["action"] == "schedule":
             return web_answer.result("没有对应的日记记录，未修改日程。")
@@ -393,10 +410,16 @@ class Lab:
         # delegated to the handset.  Record that delegation as metadata only;
         # calculate/storage/draft are already audited inside Desk.execute.
         if task["action"] in ("phone", "remember", "recall", "remind", "agenda"):
+            if task["action"] == "remind" and getattr(self, "alarm_receipts", None):
+                try:
+                    result = dict(result, delivery=self.alarm_receipts.issue(owner_id(self.phone)))
+                except Exception:
+                    self.note("提醒回执记录不可用")
             audit = getattr(getattr(self, "desk", None), "audit", None)
             if audit is not None:
                 try:
-                    audit.record(task["action"], "result", reason="delegated_to_phone")
+                    audit.record(task["action"], "result", reason="delegated_to_phone",
+                                 ticket=result.get("delivery") if task["action"]=="remind" else None)
                 except Exception:
                     self.note("工具审计写入失败，已继续交给手机")
         return result
@@ -455,6 +478,11 @@ class Lab:
             elif result["action"] == "schedule" and self.day and self.research and self.research.archive_rag:
                 row = await asyncio.to_thread(self.day.record, prompt, prompt, True, request_time, annotated=True)
                 task = await self.record_plan(result, prompt, request_time, row)
+            elif (result["action"] == "remember" and result.get("fact") and self.day
+                  and self.research and self.research.archive_rag):
+                row = await asyncio.to_thread(self.day.record, prompt, prompt, True, request_time, annotated=True)
+                blocked = await self.record_fact(result, prompt, request_time, row)
+                task = blocked or await self.run_task(result)
             else:
                 task = await self.run_task(result)
             writer.write((json.dumps(task, ensure_ascii=False)+"\n").encode())
@@ -693,6 +721,16 @@ class Lab:
             if self.phone and mode == b"headset/1":
                 writer.write(b"OFF\n")  # Legacy single-question client must update.
                 await writer.drain()
+                return
+            if self.phone and mode == b"alarm-ack/1":
+                owner = owner_id(self.phone)
+                generation = self.phone.generation
+                writer.write(b"READY alarm-ack/1\n")
+                await writer.drain()
+                packet = await asyncio.wait_for(reader.readline(), 6)
+                if generation == self.phone.generation and owner == owner_id(self.phone):
+                    writer.write(self.alarm_receipts.accept(owner, packet, self.desk.audit))
+                    await writer.drain()
                 return
             if self.phone and mode in (b"headset-link/1", b"headset-check/1"):
                 import headset_link
@@ -1081,16 +1119,17 @@ class Lab:
                         elif decision["action"] == "archive":
                             result = await self.run_task(decision, refs=refs)
                         else:
+                            blocked = None
                             if (semantic and row and decision["action"] == "remember"
                                     and decision.get("fact") and not decision.get("ambient")):
                                 try:
-                                    index = DiaryIndex(day, owner_id(self.phone))
-                                    await asyncio.to_thread(index.append, stamp, row.uid, text, fact=decision["fact"])
+                                    blocked = await self.record_fact(decision, text, stamp, row)
                                 except Exception:
-                                    self.note("日记事实标注未完成，仍由手机处理记忆")
+                                    self.note("日记事实标注未完成")
+                                    blocked = web_answer.result("未能核对原记忆，本次没有向手机提交更改。")
                                 if turn != generation:
                                     return None
-                            result = await self.run_task(decision)
+                            result = blocked or await self.run_task(decision)
                         if turn != generation:
                             return None
                         self.metrics["replies"] += 1
@@ -1386,7 +1425,14 @@ class Lab:
         headers = {"Cache-Control": "no-store", "X-Frame-Options": "DENY",
                    "Content-Security-Policy": "default-src 'self'; img-src 'self' blob:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"}
         if request.path == "/state":
+            counts = {}
+            if getattr(self, "alarm_receipts", None) and self.phone.file.exists():
+                try:
+                    counts = self.alarm_receipts.counts(owner_id(self.phone))
+                except Exception:
+                    counts = {"unavailable": True}
             return web.json_response({"personal": bool(self.phone), "relay": bool(self.relay_address),
+                                      "alarm_receipts": counts,
                                       "agent": self.agent.diagnostics() if self.agent else None,
                                       "version": self.release["name"] if self.release else "",
                                       "updating": self.updating, "lan": self.lan_ready, "install": time.monotonic() - self.started < 3600,
@@ -1455,6 +1501,11 @@ class Lab:
                     purge_owner_relations(self.relations_dir, old_owner)
             except Exception:
                 self.note("旧设备索引清理未完成，请检查")
+            if getattr(self, "alarm_receipts", None):
+                try:
+                    self.alarm_receipts.path.unlink(missing_ok=True)
+                except OSError:
+                    self.note("旧设备提醒回执清理未完成")
             self.phone.forget()
             self.desk.pending.clear()
             self.note("已解除手机关联")

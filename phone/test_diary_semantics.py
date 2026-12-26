@@ -166,6 +166,38 @@ class DiaryScenarios(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(new.facts("副领队", "交通工具"))
         self.assertIsNone(new.facts("领队 出生地"))
 
+    async def test_same_name_with_and_without_qualifiers(self):
+        self.fact("工厂的杨帆","关系","同事","person")
+        self.fact("乐团的杨帆","关系","同学","person")
+        self.fact("乐团的杨帆","最喜欢的乐器","吉他","preference")
+        self.fact("工厂的杨帆","乐器","贝斯","preference")
+        self.assertIn("同名", self.index.facts("杨帆","乐器")[0])
+        self.assertIn("吉他", self.index.facts("同学","乐器")[0])
+        self.assertIn("贝斯", self.index.facts("工厂的杨帆","乐器")[0])
+        self.assertIn("贝斯", self.index.facts("同事","乐器")[0])
+        self.fact("乐团的杨帆","乐器偏好","长笛","preference")
+        response=self.index.facts("乐团的杨帆","最喜欢的乐器")[0]
+        self.assertIn("长笛", response)
+        self.assertNotIn("吉他", response)
+        self.assertNotIn("贝斯", response)
+        raw="杨帆最喜欢打鼓"
+        row=self.day.record(raw,raw,True,self.now,annotated=True)
+        task=dict(action="remember",fact=dict(subject="杨帆",field="乐器",kind="preference",value="鼓"))
+        blocked=await Lab.record_fact(self.lab,task,raw,self.now,row)
+        self.assertIn("歧义",blocked["text"])
+        self.assertIn("长笛",self.index.facts("同学","乐器")[0])
+
+    async def test_relation_changes_require_explicit_correction(self):
+        self.fact("阿昌","关系","朋友","person")
+        raw="阿昌是教练"
+        task=dict(action="remember",fact=dict(subject="阿昌",field="关系",kind="person",value="教练"))
+        row=self.day.record(raw,raw,True,self.now,annotated=True)
+        self.assertIsNotNone(await Lab.record_fact(self.lab,task,raw,self.now,row))
+        self.assertIn("朋友",self.index.facts("阿昌")[0])
+        self.assertIsNone(await Lab.record_fact(self.lab,dict(task,correction=True),raw,self.now,row))
+        self.assertIsNone(self.index.facts("朋友"))
+        self.assertIn("教练",self.index.facts("阿昌")[0])
+
     def test_alias_across_confirmed_relations_and_voice(self):
         self.r.relations.add_person("苏南",aliases=("阿南",),note="合作伙伴")
         self.fact("苏南","配色","浅紫","preference")

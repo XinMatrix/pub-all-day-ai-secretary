@@ -4,12 +4,13 @@ import re
 
 
 WINDOWS = {"plans", "tasks", "speech", "activity", "diary", "meals", "promises"}
-DIRECT = {"search", "documents", "catalog", "items", "facts", "history"}
+DIRECT = {"search", "documents", "catalog", "items", "facts", "history", "related"}
 RULES = """
 优先区分查询已有记录、委托做事、普通聊天和引用。普通知识、建议、假设或转述不查档案。
 默认已连接本人的档案，包括日程、口述记录、电脑文档。回顾自己、询问已有安排、查阅或列出已存资料时必须用 archive，不要反问存储位置或猜测。只选择检索范围，不生成记录内容。
 输出 {"action":"archive","view":"范围","query":"核心检索词"}。query 必填，1到120字，保留必要实体或简短主题。
 查具体事实用 search；按页查已存文档内容用 documents，提取文档名或内容关键词；只列文档用 catalog；查物品位置或用途用 items，提取物品名或标签。
+当用户明确要求汇总同一人或项目的多类资料（包括关联文档、待办、人物记录）时，用 related，query 仅给一个具体人名、已知别名或项目名，保留区分同名的限定词。单独查询一种范围时不能扩大范围。
 按时间回顾时，view 选择 plans（日程和待办合看，包括未明确指明来源的个人时间安排）、tasks（仅未完成的待办提醒）、speech（原话）、activity（活动记录）、diary（日记概览）、meals（饮食）、promises（承诺）。
 这些时间范围必须另加 start 和 end 两个本地时间字段，格式 YYYY-MM-DDTHH:MM，含起点不含终点，整天到次日零点，周一为一周开始。未来短时安排从当前时间算起。最多31天。仅 meals 可加 slot 取早餐、午餐、晚餐。
 超范围或时间不明确且无法结合上下文确定时先澄清。只有明确指定手机提醒才用 agenda，明确指定手机记忆才用 recall。仅明确查询专门的个人资料库业务才用 personal。

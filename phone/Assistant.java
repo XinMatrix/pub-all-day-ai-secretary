@@ -51,7 +51,71 @@ final class Assistant {
         return words;
     }
 
-    private static String apply(Context c, JSONObject task, boolean voice, JSONObject[] found) throws Exception {
+    // Persist only the opaque delivery ticket and status. The computer accepts
+    // a ticket only for the paired device that received it.
+    private static final ScheduledExecutorService RECEIPTS=Executors.newSingleThreadScheduledExecutor();
+    private static final java.util.concurrent.atomic.AtomicBoolean posting=new java.util.concurrent.atomic.AtomicBoolean();
+
+    static void retryReceipts(Context c) {
+        if (c.getSharedPreferences("alarm-acks",0).getAll().isEmpty()) return;
+        if (!posting.compareAndSet(false,true)) return;
+        RECEIPTS.execute(() -> flush(c,0));
+    }
+
+    private static void flush(Context c,int attempt) {
+        android.content.SharedPreferences prefs=c.getSharedPreferences("alarm-acks",0);
+        try {
+            for (java.util.Map.Entry<String,?> row:prefs.getAll().entrySet()) {
+                String ticket=row.getKey();
+                String[] value=String.valueOf(row.getValue()).split(" ");
+                if (!ticket.matches("[0-9a-f]{48}") || value.length!=2 ||
+                        !value[0].matches("scheduled|existing|failed|unknown") ||
+                        !value[1].matches("[0-9]{13}") || System.currentTimeMillis()-Long.parseLong(value[1])>604800000L) {
+                    prefs.edit().remove(ticket).commit();
+                    continue;
+                }
+                try (javax.net.ssl.SSLSocket socket=Peer.connect(c,unused -> {})) {
+                    socket.setSoTimeout(7000);
+                    java.io.BufferedReader in=new java.io.BufferedReader(new java.io.InputStreamReader(
+                        socket.getInputStream(),java.nio.charset.StandardCharsets.US_ASCII));
+                    java.io.OutputStream out=socket.getOutputStream();
+                    if (!"READY alarm-ack/1".equals(Peer.authenticate(in,out,"alarm-ack/1"))) break;
+                    out.write((ticket+" "+value[0]+"\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                    out.flush();
+                    String ack=in.readLine();
+                    if ("OK".equals(ack) || "EXPIRED".equals(ack) || "CONFLICT".equals(ack))
+                        prefs.edit().remove(ticket).commit();
+                    else break;
+                }
+            }
+        } catch (Exception offline) {
+            // Keep the receipt, never reschedule the alarm to retry a report.
+        } finally {
+            if (attempt<3 && !prefs.getAll().isEmpty())
+                RECEIPTS.schedule(() -> flush(c,attempt+1),5L<<attempt,TimeUnit.SECONDS);
+            else {
+                posting.set(false);
+                if (attempt<3 && !prefs.getAll().isEmpty()) retryReceipts(c);
+            }
+        }
+    }
+
+    static String apply(Context c, JSONObject task, boolean voice, JSONObject[] found) throws Exception {
+        String ticket=task.optString("delivery");
+        if (!"remind".equals(task.optString("action")) || !ticket.matches("[a-f0-9]{48}"))
+            return execute(c,task,voice,found,new String[]{"failed"});
+        String[] status={"unknown"};
+        try {
+            return execute(c,task,voice,found,status);
+        } finally {
+            android.content.SharedPreferences prefs=c.getSharedPreferences("alarm-acks",0);
+            if (!prefs.contains(ticket))
+                prefs.edit().putString(ticket,status[0]+" "+System.currentTimeMillis()).commit();
+            retryReceipts(c);
+        }
+    }
+
+    private static String execute(Context c, JSONObject task, boolean voice, JSONObject[] found, String[] status) throws Exception {
         String action=task.getString("action");
         if ("draft".equals(action)) {
             return task.optBoolean("private")?"请核对聊天对象和范围，确认后才会加密导出到电脑。":"草稿写好了，确认后才会保存。";
@@ -64,6 +128,7 @@ final class Assistant {
             return Agenda.upcoming(c,task.getInt("hours"));
         }
         boolean reminder="remind".equals(action);
+        if (reminder) status[0]="failed";
         boolean recall="recall".equals(action);
         if (!reminder && !recall && !"remember".equals(action)) return "没听明白，请再说一次。";
         NoteStore store=new NoteStore(c);
@@ -91,18 +156,34 @@ final class Assistant {
             }
         }
         String source=reminder ? "reminder" : task.optBoolean("ambient") ? "auto" : voice?"voice":"text";
+        long interval=task.optLong("interval",0);
+        String delivery=task.optString("delivery");
         for (int i=0;i<notes.length();i++) {
             JSONObject item=notes.getJSONObject(i);
+            if (reminder && !delivery.isEmpty() && delivery.equals(item.optString("delivery"))) {
+                status[0]=Reminder.when(c,item.getString("id"))>0?"existing":"unknown";
+                return "已处理过这条请求，请核对本机提醒。";
+            }
             if (!Recall.key(item.getString("text")).equals(Recall.key(text))) continue;
             if (!reminder && !item.optBoolean("previous") && (fact==null || i==index)) return "这件事我已经记住了。";
+            if (!reminder) continue;
             long other=Reminder.when(c,item.getString("id"));
-            if (other>0 && Math.abs(other-at)<1000) return "相同时间已有这条提醒。";
+            if (reminder && other>System.currentTimeMillis() &&
+                    repeat.equals(Reminder.rule(c,item.getString("id"))) &&
+                    (Math.abs(other-at)<1000 || (interval>0 && interval==item.optLong("interval")
+                     && Math.abs(other-at)<=30000 && Math.abs(System.currentTimeMillis()-item.optLong("confirmed"))<=30000))) {
+                status[0]="existing";
+                found[0]=item;
+                return "已有相同提醒，保留原定时间，没有重复设置。";
+            }
         }
         if (notes.length()>=NoteStore.LIMIT) return "记忆已满，请先整理本机记录。本次未保存。";
         String id=NoteStore.newId();
         JSONObject row=new JSONObject().put("id",id).put("revision",1).put("text",text)
             .put("source",source).put("confirmed",System.currentTimeMillis());
         if (!reminder) row.put("tags",task.getJSONArray("terms"));
+        if (reminder && interval>0) row.put("interval",interval);
+        if (reminder && delivery.matches("[a-f0-9]{48}")) row.put("delivery",delivery);
         if (!reminder && fact!=null) row.put("fact",fact);
         if (fact!=null && !reminder) Memories.markPrevious(notes,fact);
         notes.put(row);
@@ -111,12 +192,15 @@ final class Assistant {
             if (!task.optBoolean("ambient")) found[0]=row;
             return "记住了。";
         }
+        status[0]="unknown";
         try {
             Reminder.schedule(c,id,at,repeat);
+            status[0]="scheduled";
             found[0]=row;
             return Schedule.label(repeat)+"提醒，"+DateFormat.getDateTimeInstance(DateFormat.SHORT,
                 DateFormat.MEDIUM).format(new Date(at))+"。";
         } catch (Exception e) {
+            status[0]="failed";
             return "记下了，但没能设置提醒。";
         }
     }

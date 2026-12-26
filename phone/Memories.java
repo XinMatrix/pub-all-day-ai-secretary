@@ -10,6 +10,11 @@ final class Memories {
         String kind=fact.optString("kind");
         // A movable object has one current location, regardless of the model's field label.
         String field="place".equals(kind) ? "" : Recall.key(fact.optString("field"));
+        if ("preference".equals(kind)) {
+            String bare=field.replaceFirst("^(?:最)?(?:喜欢|喜爱|偏好|爱好)(?:的)?","")
+                             .replaceFirst("(?:偏好|喜好)$","");
+            if (!bare.isEmpty()) field=bare;
+        }
         return kind+"\n"+Recall.key(fact.optString("subject"))+"\n"+field;
     }
 

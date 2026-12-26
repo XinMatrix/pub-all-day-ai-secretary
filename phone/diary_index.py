@@ -3,6 +3,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import secrets
 import unicodedata
 
@@ -26,6 +27,26 @@ def role_key(text):
 
 def digest(text):
     return hashlib.sha256(text.encode("utf8")).hexdigest()
+
+
+def attribute(value):
+    label = key(value)
+    basic = re.sub(r"^(?:最)?(?:喜欢|喜爱|偏好|爱好)的?", "", label)
+    return re.sub(r"(?:偏好|喜好)$", "", basic) or label
+
+
+def fact_slot(f):
+    label = key(f["field"])
+    if f["kind"] == "place":
+        label = ""
+    elif f["kind"] == "preference":
+        label = attribute(label)
+    return key(f["subject"]), f["kind"], label
+
+
+def qualified(subject, name):
+    """An explicitly spoken modifier can distinguish two identical names."""
+    return len(name) >= 2 and key(subject).endswith("的"+name)
 
 
 def matches_topic(anchor, title):
@@ -236,6 +257,30 @@ class DiaryIndex:
             lines = [r["said"] + " 说过「" + self._source(r)[:96] + "」" for r in refs]
             return "；".join(lines), "\n".join(map(citation, refs))
 
+    def current_facts(self):
+        latest = {}
+        for r in self.rows:
+            if "fact" in r:
+                latest[fact_slot(r["fact"])] = r
+        return [r for r in latest.values() if self._source(r) is not None]
+
+    def needs_identity(self, fact, correction=False):
+        if fact["kind"] not in ("person", "preference"):
+            return False
+        with self.day.lock:
+            self._load()
+            name = key(fact["subject"])
+            for r in self.current_facts():
+                f = r["fact"]
+                if f["kind"] not in ("person","preference"):
+                    continue
+                if qualified(f["subject"], name):
+                    return True
+                if (not correction and f["kind"] == fact["kind"] == "person"
+                        and key(f["subject"]) == name and role_key(f["value"]) != role_key(fact["value"])):
+                    return True
+            return False
+
     def mentions(self, text):
         """Local gate only. No match, name or source text is added to prompts."""
         with self.day.lock:
@@ -246,7 +291,7 @@ class DiaryIndex:
                 f = r.get("fact")
                 if not f:
                     continue
-                ident = (key(f["subject"]), f["kind"], key(f["field"]) if f["kind"] != "place" else "")
+                ident = fact_slot(f)
                 if ident in seen:
                     continue
                 seen.add(ident)
@@ -260,13 +305,7 @@ class DiaryIndex:
     def facts(self, subject, field="", relations=None, *, items=False, encoder=None):
         with self.day.lock:
             self._load()
-            latest = {}
-            for r in self.rows:
-                f = r.get("fact")
-                if f:
-                    label = "" if f["kind"] == "place" else key(f["field"])
-                    latest[(key(f["subject"]), f["kind"], label)] = r
-            rows = [r for r in latest.values() if self._source(r) is not None]
+            rows = self.current_facts()
             name = key(subject)
             if not name:
                 return None
@@ -289,10 +328,15 @@ class DiaryIndex:
                                and any(key(r["fact"]["field"]) == name[len(t):] for r in rows)]
                     if len(matches) == 1:
                         name, field = matches[0]
+            people = [p for p in people if name in {key(v) for v in (p.name,*p.aliases)}]
             links = [r for r in rows if r["fact"]["kind"] == "person" and role_key(r["fact"]["value"]) == name]
             names = {key(p.name) for p in people} | {key(r["fact"]["subject"]) for r in links}
             names.update(key(r["fact"]["subject"]) for r in rows if key(r["fact"]["subject"]) == name)
+            names.update(key(r["fact"]["subject"]) for r in rows if
+                         r["fact"]["kind"] in ("person","preference") and qualified(r["fact"]["subject"], name))
             if len(names) > 1:
+                if any(qualified(n, name) for n in names):
+                    return "有同名的人，请补充部门、关系或其他能区分的称呼。", ""
                 return "这个称呼对应多个人，请说全名。", ""
             person = next(iter(names), name)
             hits = [r for r in rows if key(r["fact"]["subject"]) == person and
@@ -302,6 +346,7 @@ class DiaryIndex:
                 kinds = {"person": "关系", "preference": "偏好", "event": "事件", "place": "位置"}
                 candidates = hits
                 hits = [r for r in candidates if key(field) in (r["fact"]["kind"], kinds[r["fact"]["kind"]]) or
+                        (r["fact"]["kind"] == "preference" and attribute(field) == attribute(r["fact"]["field"])) or
                         key(field) in key(r["fact"]["field"]) or key(r["fact"]["field"]) in key(field)]
                 if not hits and candidates and encoder:
                     # A related label is a reading hint only. Never rewrite or merge facts by similarity.

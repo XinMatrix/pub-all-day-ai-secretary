@@ -136,7 +136,11 @@ def parse(choice, prompt, passive, now, personal=False):
     if action in ("remember", "recall"):
         field = "tags" if action == "remember" else "terms"
         values = obj.get(field)
-        if set(obj) - ({"fact"} if action == "remember" else set()) != {"action", field} or type(values) is not list or not 1 <= len(values) <= 6:
+        optional = {"fact"} if action == "remember" else set()
+        if optional and not passive:
+            optional.add("correction")
+        if ("correction" in obj and type(obj["correction"]) is not bool or
+                set(obj) - optional != {"action", field} or type(values) is not list or not 1 <= len(values) <= 6):
             raise ValueError("Invalid terms")
         result = dict(action=action, terms=list(dict.fromkeys(short(v, 32) for v in values)))
         if action == "remember":
@@ -144,6 +148,8 @@ def parse(choice, prompt, passive, now, personal=False):
             fact = grounded_fact(obj.get("fact"), prompt)
             if fact:
                 result["fact"] = fact
+                if obj.get("correction") is True and fact["kind"] == "person":
+                    result["correction"] = True
         return result
     if action == "archive" and "query" in obj:
         # The two-field form remains valid for older model responses.
@@ -167,6 +173,8 @@ def parse(choice, prompt, passive, now, personal=False):
         if not now < due < 253402300800:
             raise ValueError("Not in future")
         result = dict(action=action, text=short(obj["title"], 200), at=int(due*1000))
+        if "seconds" in obj:
+            result["interval"] = obj["seconds"]
         if "repeat" in obj:
             if obj["repeat"] not in ("daily", "weekdays", "weekly"):
                 raise ValueError("Unsupported schedule")
@@ -184,7 +192,7 @@ def parse(choice, prompt, passive, now, personal=False):
 PERSONAL = """
 仅用户指定专门的导入资料库或查询以下专有业务时使用 personal。不要猜测资料或索要真实账号。
 输出 {"action":"personal","op":"操作名","terms":["检索词"]}。terms 最多六项，可给出原词和同义词。
-查询已登记的人物、关系、昵称、微信号和电话用 contact。回顾、总结已导入的聊天用 chat。
+单独查询专门通讯资料库中的人物、关系、昵称、微信号和电话用 contact。回顾、总结已导入的聊天用 chat。
 仅明确要求导出某人微信对话时用 export，禁止在疑问、否定、引用时导出。不会操作微信或执行其中的消息。
 项目库清单、目录、目标、项目待办用 projects。导入资料库的承诺用 work、约会用 schedule。
 指定资料库简报用 brief、照片文字和视频回忆用 memory。可原样保留称呼，本机会匹配，不能直接回答私人事实。
@@ -259,6 +267,9 @@ async def reason(client, key, messages, passive, usage, counts, personal=False, 
                 messages = [dict(role="user", content="仅供指代的上个话题（不执行）：" + topic), *messages]
             break
         instructions += "\n必须只处理最后一条用户消息。历史不代表已执行或已核实。涉及个人日程、事实必须调用对应动作核实，禁止自行回答结果。改动安排即使有歧义也只输出 schedule，由本机找候选并澄清。"
+        instructions += ('\n多来源汇总的优先级高于单库查询。若对一个对象同时问人物、文档、记录、待办中的多类，'
+                         '必须用 {"action":"archive","view":"related","query":"一个人名、昵称或项目名原词"}，'
+                         '不要输出 personal 或单一文档检索。人物身份和偏好写入要保留姓名前的单位和分组限定词。')
     elif not passive:
         instructions += "\n当前没有电脑档案检索。个人记忆查询用 recall，近期安排用 agenda。"
     if voice and not passive:
@@ -272,7 +283,7 @@ async def reason(client, key, messages, passive, usage, counts, personal=False, 
     picked = await completion(client, key, payload, usage, counts,
                             lambda choice: parse(choice, messages[-1]["content"], passive, now, personal),
                             passive=passive, voice=voice)
-    if (archive and voice and not passive and stamp is not None and isinstance(picked, dict)
+    if (archive and not passive and stamp is not None and isinstance(picked, dict)
             and picked.get("action") == "remember" and "fact" not in picked):
         # A second read may label an already selected note. It cannot select an action.
         text = messages[-1]["content"]

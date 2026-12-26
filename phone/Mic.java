@@ -234,6 +234,7 @@ public class Mic extends Service {
         try (AudioLink transport=new AudioLink(this,mode,cloud);
              LocalVoice voice=new LocalVoice(this)) {
             link=transport;
+            Assistant.retryReceipts(getApplicationContext());
             if (finished) return;
             if(device!=null)device.connect();
             if(finished)return;

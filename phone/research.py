@@ -241,6 +241,24 @@ class Research:
             )
             return bridge.ask(prompt, now, semantic=semantic)
 
+    def active_relations(self, owner):
+        store = self.relations
+        if not store or store.owner != owner:
+            return None
+        # An importer may correct or revoke a source while the server runs.
+        if getattr(store, "path", None) is not None:
+            from relations_source import RelationsStore
+            return RelationsStore(store.root, owner)
+        return store
+
+    def related(self, query, owner, now):
+        from related_records import collect
+        with self._archive_lock:
+            answer = collect(self.lab, self.active_relations(owner), self.document_dir, owner, query, now)
+        if answer and owner_id(self.lab.phone) == owner:
+            return result(*answer)
+        return None
+
     def mentions_fact(self, prompt):
         if not self.archive_rag or not self.lab.day or SECRET.search(prompt):
             return False
@@ -262,10 +280,12 @@ class Research:
         from archive_request import WINDOWS
         view = scope["view"] if scope else None
         owner = owner_id(self.lab.phone)
+        if view == "related":
+            return self.related(prompt, owner, now) if self.archive_rag else None
         if view in ("history", "facts", "items") and self.archive_rag and self.lab.day:
             from diary_index import DiaryIndex
             index = DiaryIndex(self.lab.day, owner)
-            store = self.relations if self.relations and self.relations.owner == owner else None
+            store = self.active_relations(owner)
             if view == "history":
                 entry = index.history(prompt)
             else:
@@ -284,9 +304,10 @@ class Research:
             doc = self.document_answer(prompt)
             return result(*doc) if doc else None
         if view == "items":
-            if self.relations is None or self.relations.owner != owner:
+            store = self.active_relations(owner)
+            if store is None:
                 return None
-            item = self.relations.lookup_item(prompt)
+            item = store.lookup_item(prompt)
             return result(*item) if item else None
         found = None
         if self.archive_rag:
@@ -547,7 +568,12 @@ class Research:
 
             if looks_like_question(prompt):
                 try:
-                    got = await asyncio.wait_for(asyncio.to_thread(self.relations.answer, prompt, now), 5)
+                    def from_current_owner():
+                        owner = owner_id(self.lab.phone)
+                        store = self.active_relations(owner)
+                        answer = store.answer(prompt, now) if store else None
+                        return answer if owner == owner_id(self.lab.phone) else None
+                    got = await asyncio.wait_for(asyncio.to_thread(from_current_owner), 5)
                 except Exception:
                     got = None
                 if got:

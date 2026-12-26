@@ -441,6 +441,7 @@ public class Main extends LocalPage {
 
     @Override protected void onResume() {
         super.onResume();
+        Assistant.retryReceipts(getApplicationContext());
         Assistant.visible=true;
         nextCheck=0;
         refresh.run();
