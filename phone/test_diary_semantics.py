@@ -87,6 +87,23 @@ class DiaryScenarios(unittest.IsolatedAsyncioTestCase):
         self.assertIn("取消对账", text)
         self.assertEqual(refs.count("voice/"), 3)
 
+    def test_linked_revisions_roundtrip(self):
+        import reminder_plan as rp
+        raw="下午两点审图，提前一小时提醒"
+        row=self.day.record(raw,raw,True,self.now,annotated=True)
+        event=int(self.now.replace(hour=14).timestamp()*1000)
+        req=dict(text="审图",event=event,lead=3600,level="important")
+        alarm=rp.link(self.index,self.now,row,raw,req)
+        self.assertEqual(alarm["at"],event-3600000)
+        self.assertEqual(rp.link(self.index,self.now,row,raw,req)["series"],alarm["series"])
+        self.put("审图改到下午四点",plan("move","审图","","16:00","下午四点"))
+        ids=[alarm["series"]]
+        moved=rp.patches(self.index,ids)
+        self.assertEqual(moved,[dict(series=ids[0],event=event+7200000,version=2)])
+        self.put("取消审图",plan("cancel","审图"))
+        self.assertEqual(rp.patches(self.index,ids),[dict(series=ids[0],event=0,version=3)])
+        self.assertFalse(rp.patches(self.index,["unknown"]))
+
     def test_two_similar_appointments_require_original_date(self):
         for d in (28,29):
             self.put(f"{d}号取件", plan("add","取件",f"2026-12-{d}","下午",f"{d}号"))
@@ -233,6 +250,16 @@ class DiaryScenarios(unittest.IsolatedAsyncioTestCase):
                 parse(choice(dict(action="schedule",changes=[{**base,**edit}])), "周一见面",False,NOW.timestamp())
         with self.assertRaises(ValueError):
             parse(choice(dict(action="schedule",changes=[base])), "周一见面",True,NOW.timestamp())
+
+    def test_split_date_and_time_need_ordered_evidence(self):
+        move=plan("move","审计","2026-12-29","16:20","下周二下午四点二十")
+        obj=choice(dict(action="schedule",changes=[move]))
+        ok=parse(obj,"下周二的审计换到下午四点二十",False,NOW.timestamp())
+        self.assertEqual(ok["changes"][0]["time"],"16:20")
+        for text in ("下周三的审计换到下午四点二十","下周二的审计。另一个安排下午四点二十",
+                     "下午四点二十审计，下周二","审计先定下周二，摄影课下午四点二十"):
+            with self.assertRaises(ValueError):
+                parse(obj,text,False,NOW.timestamp())
 
     def test_exclusive_midnight_and_omitted_unchanged_time(self):
         got = parse(choice(dict(action="archive", view="plans", query="行程",

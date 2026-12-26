@@ -12,6 +12,7 @@ import java.text.DateFormat;
 import java.util.*;
 
 public class Inbox extends LocalPage {
+    static volatile boolean listening;
     // Only user-selected apps, only newly posted notifications. Never fetch the system backlog.
     private static final Map<String,Entry> cache=Collections.synchronizedMap(new LinkedHashMap<>());
     private static final class Entry {
@@ -29,7 +30,7 @@ public class Inbox extends LocalPage {
         return c.getSharedPreferences("notification_sources",MODE_PRIVATE);
     }
 
-    private static Set<String> sources(Context c) {
+    static Set<String> sources(Context c) {
         return new HashSet<>(prefs(c).getStringSet("apps",Collections.emptySet()));
     }
 
@@ -41,6 +42,7 @@ public class Inbox extends LocalPage {
     }
 
     public static class Listener extends NotificationListenerService {
+        @Override public void onListenerConnected(){listening=true;}
         @Override public void onNotificationPosted(StatusBarNotification item) {
             if (item==null || item.isOngoing() || !authorized(this) ||
                 !sources(this).contains(item.getPackageName()) || item.getPackageName().equals(getPackageName()))
@@ -51,6 +53,11 @@ public class Inbox extends LocalPage {
                     return;
                 String title=String.valueOf(n.extras.getCharSequence(Notification.EXTRA_TITLE,""));
                 String body=String.valueOf(n.extras.getCharSequence(Notification.EXTRA_TEXT,""));
+                if(!title.isEmpty() && !body.isEmpty() && Notification.CATEGORY_MESSAGE.equals(n.category)){
+                    String app=item.getPackageName();
+                    long posted=item.getPostTime();
+                    NoteStore.IO.execute(()->Conditions.message(this,app,title,posted));
+                }
                 String value=(title+"\n"+body).trim();
                 if (value.isEmpty()) return;
                 Entry entry=new Entry();
@@ -68,7 +75,8 @@ public class Inbox extends LocalPage {
         @Override public void onNotificationRemoved(StatusBarNotification item) {
             if (item!=null) cache.remove(item.getKey());
         }
-        @Override public void onListenerDisconnected() { cache.clear(); }
+        @Override public void onListenerDisconnected() { listening=false;cache.clear(); }
+        @Override public void onDestroy(){listening=false;cache.clear();super.onDestroy();}
     }
 
     static void search(Context c,PhoneData.Result result,String q) throws Exception {

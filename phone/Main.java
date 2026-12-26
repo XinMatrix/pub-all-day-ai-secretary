@@ -442,7 +442,9 @@ public class Main extends LocalPage {
     @Override protected void onResume() {
         super.onResume();
         Assistant.retryReceipts(getApplicationContext());
+        FollowUp.sync(this);
         Assistant.visible=true;
+        Conditions.resume(this);
         nextCheck=0;
         refresh.run();
     }

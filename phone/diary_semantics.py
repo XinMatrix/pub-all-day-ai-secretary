@@ -71,6 +71,27 @@ def _date(value):
     return dt.date.fromisoformat(value)
 
 
+def time_evidence(text, what, when, item):
+    """Accept two exact spans around the same named event, never fuzzy substitutions."""
+    if when in text:
+        return True
+    if not what or not item["day"] or not item["time"] or item["op"] == "cancel":
+        return False
+    for cut in range(2, len(when)-1):
+        left, right = when[:cut], when[cut:]
+        start = text.find(left)
+        if start < 0 or text.count(left)!=1 or text.count(right)!=1:
+            continue
+        begin = start+len(left)
+        end = text.find(right,begin)
+        if end < begin or end-begin > 100:
+            continue
+        gap = text[begin:end]
+        if what in gap and not re.search(r"[。！？!?；;\n]",gap):
+            return True
+    return False
+
+
 def changes(data, text, now):
     if type(data) is not list or not 1 <= len(data) <= 4 or SECRET.search(text):
         raise ValueError("Invalid schedule")
@@ -89,7 +110,7 @@ def changes(data, text, now):
             raise ValueError("Invalid annotation value")
         op, what, day, time, when = (item[k] for k in ("op", "what", "day", "time", "when"))
         editing = op in ("move", "cancel")
-        if op not in OPS or what not in text or when not in text or (not editing and not what):
+        if op not in OPS or what not in text or not time_evidence(text,what,when,item) or (not editing and not what):
             raise ValueError("Missing source")
         if "from_day" in item:
             if not editing:

@@ -11,6 +11,12 @@ function Get-VoiceDependency($Name,$Url,$Hash) {
     if ((Get-FileHash $file).Hash -ne $Hash) {throw "Check hash for $Name"}
 }
 $git='https://github.com/k2-fsa/sherpa-onnx/releases/download'
+$small='sherpa-onnx-streaming-zipformer-small-ctc-zh-int8-2025-04-01'
+Get-VoiceDependency 'local-zh.tar.bz2' "$git/asr-models/$small.tar.bz2" 'B3B309F7CE4A737195FCC6963EA19B0653A7D3401580AF5AE0D3E284CBB71F0B'
+& tar.exe -xf "$Out\local-zh.tar.bz2" -C $Out
+if($LASTEXITCODE){throw 'Local Chinese ASR extraction failed'}
+New-Item -ItemType Directory -Force -Path "$Out\asr"|Out-Null
+foreach($f in 'tokens.txt','model.int8.onnx'){Copy-Item -LiteralPath "$Out\$small\$f" -Destination "$Out\asr"}
 $raw='https://raw.githubusercontent.com'
 Get-VoiceDependency 'android.tar.bz2' "$git/v1.13.8/sherpa-onnx-v1.13.8-android.tar.bz2" '2ff63469a71cb6009aa2e3ed5f4a670f8abdcbe4bb9ffd23776afc792a6b4f44'
 Get-VoiceDependency 'c-api.h' "$raw/k2-fsa/sherpa-onnx/v1.13.8/sherpa-onnx/c-api/c-api.h" '2A1B95084BE8FD1DEB3228FCAD2FD3F7F0258B64582F7402281EC174C7B7F4CE'

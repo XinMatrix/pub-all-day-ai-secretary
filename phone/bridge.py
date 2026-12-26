@@ -345,9 +345,21 @@ class Lab:
             return web_answer.result("没有可核对的日记原话，未修改日程或提醒。")
         try:
             index = DiaryIndex(self.day, owner_id(self.phone))
+            import reminder_plan
+            if task["action"] == "event_alarm":
+                if task.get("route"):
+                    import travel_time
+                    eta = await travel_time.estimate(self.root,owner_id(self.phone),task["route"])
+                    task = dict(task,lead=task["prep"]+max(eta,task["travel"]),traffic=eta)
+                request = await asyncio.to_thread(reminder_plan.link, index, stamp, row, raw, task)
+                return await self.run_task(request)
             text = await asyncio.to_thread(index.append, stamp, row.uid, raw, plans=task["changes"])
             self.operations["schedule"] += 1
-            return web_answer.result(text, f"[voice/{row.uid} · {stamp:%Y-%m-%d %H:%M:%S}]")
+            reply = web_answer.result(text, f"[voice/{row.uid} · {stamp:%Y-%m-%d %H:%M:%S}]")
+            changes = await asyncio.to_thread(reminder_plan.patches, index, uid=row.uid)
+            if changes:
+                reply["revisions"] = changes
+            return reply
         except Exception:
             self.note("日程标注未完成")
             return web_answer.result("这次日程没有核对成功，请确认原事项和日期。没有设置提醒。")
@@ -368,7 +380,7 @@ class Lab:
         return None
 
     async def run_task(self, task, *, refs=None):
-        if task["action"] == "schedule":
+        if task["action"] in ("schedule", "event_alarm"):
             return web_answer.result("没有对应的日记记录，未修改日程。")
         if task["action"] == "archive":
             # S2: the model decided this is a question about the user's own
@@ -475,7 +487,7 @@ class Lab:
                 self.cloud_session(False)
             if isinstance(result, Decision):
                 task = dict(action="result", text=result.reply or "没有需要执行的操作")
-            elif result["action"] == "schedule" and self.day and self.research and self.research.archive_rag:
+            elif result["action"] in ("schedule","event_alarm") and self.day and self.research and self.research.archive_rag:
                 row = await asyncio.to_thread(self.day.record, prompt, prompt, True, request_time, annotated=True)
                 task = await self.record_plan(result, prompt, request_time, row)
             elif (result["action"] == "remember" and result.get("fact") and self.day
@@ -721,6 +733,25 @@ class Lab:
             if self.phone and mode == b"headset/1":
                 writer.write(b"OFF\n")  # Legacy single-question client must update.
                 await writer.drain()
+                return
+            if self.phone and mode == b"alarm-revisions/1":
+                import reminder_plan
+                owner, generation = owner_id(self.phone), self.phone.generation
+                writer.write(b"READY alarm-revisions/1\n")
+                await writer.drain()
+                ids = json.loads(await asyncio.wait_for(reader.readline(),6))
+                if (self.day and isinstance(ids,dict) and 0 < len(ids) <= 48
+                        and all(len(i)==32 and isinstance(v,str) and len(v) in (0,32) for i,v in ids.items())):
+                    data = await asyncio.to_thread(reminder_plan.patches, DiaryIndex(self.day,owner), ids)
+                    import travel_time
+                    for patch in data:
+                        route = ids[patch["series"]]
+                        if route and time.time()*1000 < patch["event"] <= (time.time()+86400)*1000:
+                            patch["traffic"] = await travel_time.estimate(self.root,owner,route)
+                            patch["route"] = route
+                    if generation == self.phone.generation and owner == owner_id(self.phone):
+                        writer.write((json.dumps(data)+"\n").encode())
+                        await writer.drain()
                 return
             if self.phone and mode == b"alarm-ack/1":
                 owner = owner_id(self.phone)
@@ -1091,7 +1122,7 @@ class Lab:
                                 question = (decision is None or isinstance(decision, dict) and
                                             decision.get("action") in ("archive", "agenda", "recall", "personal", "phone"))
                                 try:
-                                    marked = isinstance(decision, dict) and decision.get("action") in ("schedule", "remember")
+                                    marked = isinstance(decision, dict) and decision.get("action") in ("schedule", "event_alarm", "remember")
                                     row = await asyncio.to_thread(day.record, raw, prompt, True, stamp,
                                                                   speech_only=question, annotated=marked)
                                     if isinstance(decision, Decision) and decision.action == "reply":
@@ -1114,7 +1145,7 @@ class Lab:
                             return decision
                         phase = "电脑工具"
                         refs = []
-                        if decision["action"] == "schedule":
+                        if decision["action"] in ("schedule","event_alarm"):
                             result = await self.record_plan(decision, text, stamp, row)
                         elif decision["action"] == "archive":
                             result = await self.run_task(decision, refs=refs)

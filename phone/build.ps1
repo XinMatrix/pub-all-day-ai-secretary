@@ -33,7 +33,7 @@ if (!(Test-Path $ks)) {
 Copy-Item -LiteralPath "$src\res" -Destination "$build\res" -Recurse
 Invoke-BuildTool "$bt\aapt2.exe" @('compile','--dir',"$build\res",'-o',"$build\resources.zip")
 Invoke-BuildTool "$bt\aapt2.exe" @('link','-o',"$build\base.apk",'-I',$platform,'--manifest',"$src\AndroidManifest.xml",'-A',"$Work\assets","$build\resources.zip")
-Invoke-BuildTool 'javac' @('-encoding','UTF-8','-classpath',"$VoiceDir\qr.jar",'-source','8','-target','8','-bootclasspath',"$bt\core-lambda-stubs.jar;$platform",'-d',"$build\classes","$src\Main.java","$src\MemoriesPage.java","$src\PcMemoriesPage.java","$src\PcDocumentsPage.java","$src\Headset.java","$src\BoardGatt.java","$src\HeadsetWire.java","$src\HeadsetCodec.java","$src\HeadsetSound.java","$src\LiveHeadset.java","$src\SettingsMenu.java","$src\Updater.java","$src\UpdateFile.java","$src\Today.java","$src\LinkCamera.java","$src\Mic.java","$src\VoiceCodec.java","$src\LocalVoice.java","$src\AudioLink.java","$src\OfflineAudio.java","$src\SpeechGate.java","$src\WakeTone.java","$src\BargeGate.java","$src\LocalPage.java","$src\Info.java","$src\ObsUpload.java","$src\ObsTransfer.java","$src\PhoneData.java","$src\PhoneActions.java","$src\DeviceData.java","$src\Notes.java","$src\NoteStore.java","$src\Peer.java","$src\RelayRoute.java","$src\Sync.java","$src\VoiceLight.java","$src\WakeEdge.java","$src\SpeechLog.java","$src\Preflight.java","$src\Reminder.java","$src\Memories.java","$src\Schedule.java","$src\Agenda.java","$src\Assistant.java","$src\Tasks.java","$src\Recall.java","$src\Inbox.java","$src\MediaGuard.java")
+Invoke-BuildTool 'javac' @('-encoding','UTF-8','-classpath',"$VoiceDir\qr.jar",'-source','8','-target','8','-bootclasspath',"$bt\core-lambda-stubs.jar;$platform",'-d',"$build\classes","$src\Main.java","$src\MemoriesPage.java","$src\PcMemoriesPage.java","$src\PcDocumentsPage.java","$src\Headset.java","$src\BoardGatt.java","$src\HeadsetWire.java","$src\HeadsetCodec.java","$src\HeadsetSound.java","$src\LiveHeadset.java","$src\SettingsMenu.java","$src\Updater.java","$src\UpdateFile.java","$src\Today.java","$src\LinkCamera.java","$src\Mic.java","$src\VoiceCodec.java","$src\LocalVoice.java","$src\AudioLink.java","$src\OfflineAudio.java","$src\SpeechGate.java","$src\WakeTone.java","$src\BargeGate.java","$src\LocalPage.java","$src\Info.java","$src\ObsUpload.java","$src\ObsTransfer.java","$src\PhoneData.java","$src\PhoneActions.java","$src\DeviceData.java","$src\Notes.java","$src\NoteStore.java","$src\Peer.java","$src\RelayRoute.java","$src\Sync.java","$src\VoiceLight.java","$src\WakeEdge.java","$src\SpeechLog.java","$src\Preflight.java","$src\Reminder.java","$src\Conditions.java","$src\FollowUp.java","$src\OfflineControl.java","$src\Memories.java","$src\Schedule.java","$src\Agenda.java","$src\Assistant.java","$src\Tasks.java","$src\Recall.java","$src\Inbox.java","$src\MediaGuard.java")
 Invoke-BuildTool 'jar' @('cf',"$build\classes.jar",'-C',"$build\classes",'.')
 Invoke-BuildTool 'java' @('-cp',"$bt\lib\d8.jar",'com.android.tools.r8.D8','--min-api','26','--lib',$platform,'--output',"$build\dex","$build\classes.jar","$VoiceDir\qr.jar")
 # Package only the pinned runtime libraries and their redistribution notice.
@@ -44,6 +44,11 @@ New-Item -ItemType Directory -Path "$build\dex\assets\models" | Out-Null
 foreach ($name in 'encoder.onnx','decoder.onnx','joiner.onnx','tokens.txt','silero_vad.onnx','keywords.txt') {
   Copy-Item -LiteralPath "$VoiceDir\models\$name" -Destination "$build\dex\assets\models"
   $files+="assets/models/$name"
+}
+New-Item -ItemType Directory -Path "$build\dex\assets\asr"|Out-Null
+foreach ($name in 'tokens.txt','model.int8.onnx') {
+  Copy-Item -LiteralPath "$VoiceDir\asr\$name" -Destination "$build\dex\assets\asr"
+  $files+="assets/asr/$name"
 }
 foreach ($name in 'SHERPA.txt','ORT.txt','ZXING.txt','SILERO.txt') {
   Copy-Item -LiteralPath "$VoiceDir\$name" -Destination "$build\dex\assets"

@@ -1,7 +1,8 @@
 ﻿<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="top.xinmatrix.secretarylab" android:versionCode="51" android:versionName="0.51">
+    package="top.xinmatrix.secretarylab" android:versionCode="52" android:versionName="0.52">
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION"/>
     <uses-permission android:name="android.permission.VIBRATE"/>
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
     <uses-permission android:name="android.permission.INTERNET"/>
@@ -52,6 +53,7 @@
         <service android:name=".Today$Updates" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE"/>
         <activity android:name=".ObsUpload" android:exported="false"/>
         <activity android:name=".Info" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".OfflineControl" android:noHistory="true" android:exported="false"/>
         <activity android:name=".Notes" android:noHistory="true" android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".MemoriesPage" android:exported="false"/>
         <activity android:name=".PcMemoriesPage" android:exported="false"/>
@@ -63,9 +65,11 @@
             <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
         </service>
         <service android:name=".Reminder$Ring" android:foregroundServiceType="mediaPlayback" android:exported="false"/>
+        <service android:name=".Conditions" android:foregroundServiceType="location" android:exported="false"/>
         <receiver android:name=".Reminder" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.TIMEZONE_CHANGED"/>
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
                 <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED"/>
             </intent-filter>

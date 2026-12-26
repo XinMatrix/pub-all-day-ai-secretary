@@ -25,6 +25,10 @@ public class Reminder extends BroadcastReceiver {
         return "alarm".equals(level)?"强制闹钟":"important".equals(level)?"重要提醒":"普通提醒";
     }
     static long active(Context c,String id){return prefs(c).getLong("active."+id,0);}
+    static boolean hasActive(Context c){
+        for(String k:prefs(c).getAll().keySet())if(k.startsWith("active."))return true;
+        return false;
+    }
     static boolean precise(Context c){
         return Build.VERSION.SDK_INT<31 || c.getSystemService(AlarmManager.class).canScheduleExactAlarms();
     }
@@ -59,6 +63,8 @@ public class Reminder extends BroadcastReceiver {
     }
 
     static synchronized void cancel(Context c,String id){
+        FollowUp.prefs(c).edit().remove("waiting."+id).remove("watch."+id).commit();
+        FollowUp.state(c,id,"cancel");
         prefs(c).edit().remove(id).remove("repeat."+id).remove("level."+id)
             .remove("base."+id).remove("active."+id).remove("retry."+id).remove("count."+id).commit();
         arm(c,id,false);
@@ -82,6 +88,7 @@ public class Reminder extends BroadcastReceiver {
         Map<String,?> old=p.getAll();
         try{
             if(!p.edit().putLong(id,at).putString("repeat."+id,repeat).putString("level."+id,level)
+                    .putString("zone."+id,java.time.ZoneId.systemDefault().getId())
                     .putLong("base."+id,base).remove("active."+id).remove("retry."+id).remove("count."+id).commit())
                 throw new IllegalStateException("Status unavailable");
             arm(c,id,false);
@@ -124,7 +131,7 @@ public class Reminder extends BroadcastReceiver {
             if(named && !Recall.key(item.getString("text")).contains(target))continue;
             if(fired>requested+1500)continue;
             boolean current=fired>0 && (named || "alarm".equals(level(c,id)) || now-fired<=600000);
-            if(!current && !(named && op.equals("cancel") && when(c,id)>now))continue;
+            if(!current && !(named && op.equals("cancel") && (when(c,id)>now || "watch".equals(FollowUp.state(c,id)))))continue;
             if(match!=null)return "有多条符合，请说清具体事项，暂时都没改。";
             match=id;
         }
@@ -143,7 +150,7 @@ public class Reminder extends BroadcastReceiver {
         return respond(c,match,active(c,match),at);
     }
 
-    private static synchronized String respond(Context c,String id,long fired,long at){
+    static synchronized String respond(Context c,String id,long fired,long at){
         if(fired<=0 || fired!=active(c,id))return "这次提醒已处理。";
         long next=when(c,id),now=System.currentTimeMillis();
         if(at!=0){
@@ -151,16 +158,22 @@ public class Reminder extends BroadcastReceiver {
                 return "请指定未来七天内、下次重复之前的时间。原提醒仍有效。";
             if(!Preflight.notifications(c,"remind") || !allowed(c))return "请检查通知和闹钟权限，原提醒仍有效。";
             replace(c,id,at,rule(c,id),level(c,id),prefs(c).getLong("base."+id,fired));
+            FollowUp.state(c,id,"snoozed");
             return "本次已推迟到"+java.text.DateFormat.getDateTimeInstance(
                 java.text.DateFormat.SHORT,java.text.DateFormat.MEDIUM).format(new Date(at))+"。";
         }
-        if(next==0)cancel(c,id);
+        if(next==0){
+            prefs(c).edit().remove(id).remove("active."+id).remove("retry."+id).remove("count."+id).commit();
+            arm(c,id,true);
+            silence(c,id);
+        }
         else{
             prefs(c).edit().remove("active."+id).remove("retry."+id).remove("count."+id).commit();
             silence(c,id);
             arm(c,id,true);
         }
-        return next==0?"已确认，停止本次提醒。":"已确认本次，后续仍按原时间提醒。";
+        FollowUp.state(c,id,"ack");
+        return next==0?"已确认收到，事项仍待完成。":"已确认本次，后续仍按原时间提醒。";
     }
     static void choose(Activity c,String id,Runnable refresh) {
         if (Build.VERSION.SDK_INT>=33 && !Preflight.granted(c,android.Manifest.permission.POST_NOTIFICATIONS)) {
@@ -204,6 +217,7 @@ public class Reminder extends BroadcastReceiver {
             try{
                 String action=i.getAction(),id=i.getStringExtra("id");
                 if(Agenda.REFRESH.equals(action))Agenda.refresh(c);
+                else if(Intent.ACTION_TIMEZONE_CHANGED.equals(action)){moveZone(c);restore(c);}
                 else if(Intent.ACTION_BOOT_COMPLETED.equals(action) || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
                         || AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED.equals(action))restore(c);
                 else if(id!=null && id.matches("[0-9a-f]{32}")){
@@ -220,6 +234,21 @@ public class Reminder extends BroadcastReceiver {
         });
     }
 
+    private static synchronized void moveZone(Context c){
+        SharedPreferences p=prefs(c);
+        for(String id:p.getAll().keySet()){
+            if(!id.matches("[0-9a-f]{32}") || when(c,id)<=0 || rule(c,id).isEmpty())continue;
+            String rule=rule(c,id);
+            if(rule.contains("|") && !rule.contains("|local|"))continue;
+            java.time.ZoneId zone=java.time.ZoneId.systemDefault();
+            java.time.ZoneId old=java.time.ZoneId.of(p.getString("zone."+id,zone.getId()));
+            if(old.equals(zone))continue;
+            long base=p.getLong("base."+id,when(c,id));
+            long local=java.time.Instant.ofEpochMilli(base).atZone(old).withZoneSameLocal(zone).toInstant().toEpochMilli();
+            long next=Schedule.next(local,System.currentTimeMillis(),rule);
+            p.edit().putLong(id,next).putLong("base."+id,local).putString("zone."+id,zone.getId()).commit();
+        }
+    }
     private static PendingIntent button(Context c,String id,long time,String op){
         Intent i=new Intent(c,Reminder.class).setAction(op).setData(Uri.parse("secretary:"+id+"/"+time+"/"+op))
             .putExtra("id",id).putExtra("time",time);
@@ -233,6 +262,7 @@ public class Reminder extends BroadcastReceiver {
             .setLocalOnly(true).setOngoing("alarm".equals(level)).setAutoCancel("normal".equals(level))
             .setVisibility(Notification.VISIBILITY_PRIVATE).setContentIntent(open(c,id))
             .addAction(new Notification.Action.Builder(null,"确认本次",button(c,id,time,"ack")).build())
+            .addAction(new Notification.Action.Builder(null,"手机离线语音",OfflineControl.open(c,id,time)).build())
             .addAction(new Notification.Action.Builder(null,"推迟十分钟",button(c,id,time,"later")).build()).build();
     }
     private static synchronized void deliver(Context c,String id,boolean restoring){
@@ -242,6 +272,8 @@ public class Reminder extends BroadcastReceiver {
         boolean strong="alarm".equals(level), important="important".equals(level);
         boolean due=at>0 && at<=now, again=retry>0 && retry<=now;
         if(due){
+            FollowUp.prefs(c).edit().remove("waiting."+id).commit();
+            FollowUp.state(c,id,"due");
             long base=p.getLong("base."+id,at);
             long next=Schedule.next(base,now,rule(c,id));
             // A snooze changes this occurrence only. Anchor the next one to the original local clock.
@@ -251,8 +283,10 @@ public class Reminder extends BroadcastReceiver {
         }
         long fired=active(c,id);
         if(fired<=0){arm(c,id,true);return;}
-        if(now-fired>86400000L && !strong || restoring && strong && now-fired>86400000L && !Ring.live){
-            respond(c,id,fired,0);return;
+        if(now-fired>86400000L && (!strong || restoring && !Ring.live)){
+            respond(c,id,fired,0);
+            FollowUp.state(c,id,"missed");
+            return;
         }
         if(!due && !again && !(restoring && strong && !Ring.live)){
             arm(c,id,true);return;

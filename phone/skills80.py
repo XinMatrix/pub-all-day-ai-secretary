@@ -34,7 +34,7 @@ RULES = """你是通用中文个人秘书。结合上下文理解最新一句的
 仅明确指定查询手机端记忆时用 {"action":"recall","terms":["核心实体","可能的同义表达"]}。从上下文补足指代，去掉问题套话，每项可独立命中。
 设一次提醒 {"action":"remind","title":"可直接朗读的具体事项","level":"normal","at":"带时区的ISO8601日期时间"}。相对时长改用整数 seconds 字段替代 at。
 按本人要求和错过的后果综合选 level。普通通知 normal，重要或需反复催促 important，明确要求叫醒或持续响铃才用 alarm。明确的级别优先。不要把时间、级别或控制命令加到事项里。
-管理已存在的秘书提醒用 {"action":"alarm_control","op":"ack"}。听到或办完当前提醒、只停止这一次用 ack；明确撤销整个提醒含重复用 cancel；延后当前这一次用 snooze，必须额外提供整数 seconds 或带时区的未来 at。推迟绝不可新建一条。
+管理已存在的秘书提醒用 {"action":"alarm_control","op":"ack"}。听到当前提醒、只停止这一次用 ack；明确撤销整个提醒含重复用 cancel；延后当前这一次用 snooze，必须额外提供整数 seconds 或带时区的未来 at。推迟绝不可新建一条。
 控制当前响起的提醒时省略 target。用户指名时附 target 为事项中最有区分度的连续原词，不带时间。普通聊天应答、询问操作方法、转述和否定不执行。对象、意图或时长不明先澄清。不可操作系统时钟或第三方闹钟。
 仅有相对事件而无法确定触发时间时先澄清。当前日期和时间均按电脑所在时区。
 数学计算 {"action":"calculate","expression":"纯数字算式"}，支持四则、括号、**、sqrt、mean。
@@ -54,7 +54,7 @@ FACTS = """\n记事若包含明确归属的单项长期事实（人物关系、�
 kind 取一个英文枚举。主体和取值必须是本句可直接截取的原词，不要推断。属性名稳定一致，包含足够限定。
 仅在同一属性可明确替代时标记，比如物品当前位置；并存的多个人物或事件、模糊偏好只加 tags。"""
 RULES += FACTS + """\n用户明确要求周期提醒时可在 remind 增加 repeat，取 daily、weekdays 或 weekly。
-给出下次将发生的具体 at，工作日指周一到周五。未要求重复时不加。
+给出下次将发生的具体 at。中国工作日和法定调休用新增的 cn_workday，从下个自然日候选开始由手机算调休。仅周一到周五用 weekdays。未要求重复时不加。周期提醒可选 exclude 为最多32个跳过日期 YYYY-MM-DD 的列表，zone 指定 local 随本地时区或固定的 IANA 时区名。固定时区时 at 必须带该地正确偏移。
 仅明确指定手机端提醒清单时返回 {"action":"agenda","hours":24}，hours 取 1 到 168，不列私人事项给模型。"""
 PASSIVE += FACTS
 
@@ -111,6 +111,9 @@ def parse(choice, prompt, passive, now, personal=False):
     action = obj.get("action")
     if passive and action not in ("remember", "ignore"):
         raise ValueError("Ambient action rejected")
+    if action in ("event_alarm","task_state","departure","arrival","save_place","no_reply"):
+        import reminder_plan
+        return reminder_plan.parse(obj,prompt,now)
     if action == "schedule" and set(obj) == {"action","changes"}:
         return dict(action=action, changes=diary_semantics.changes(
             obj["changes"], prompt, dt.datetime.fromtimestamp(now)))
@@ -183,7 +186,9 @@ def parse(choice, prompt, passive, now, personal=False):
                 raise ValueError("Invalid snooze time")
             result["at"] = int(at.timestamp()*1000)
         return result
-    if action == "remind" and set(obj) - {"repeat", "level"} in ({"action", "title", "at"}, {"action", "title", "seconds"}):
+    if action == "remind" and set(obj) - {"repeat", "level","exclude","zone"} in ({"action", "title", "at"}, {"action", "title", "seconds"}):
+        if ("exclude" in obj or "zone" in obj) and "repeat" not in obj:
+            raise ValueError("Missing repeat")
         if "at" in obj:
             stamp = dt.datetime.fromisoformat(short(obj["at"], 40))
             if stamp.tzinfo is None:
@@ -204,9 +209,21 @@ def parse(choice, prompt, passive, now, personal=False):
         if "seconds" in obj:
             result["interval"] = obj["seconds"]
         if "repeat" in obj:
-            if obj["repeat"] not in ("daily", "weekdays", "weekly"):
+            if obj["repeat"] not in ("daily", "weekdays", "weekly","cn_workday"):
                 raise ValueError("Unsupported schedule")
             result["repeat"] = obj["repeat"]
+            zone = obj.get("zone","Asia/Shanghai" if obj["repeat"]=="cn_workday" else "local")
+            skip = obj.get("exclude",[])
+            if not isinstance(skip,list) or len(skip)>32 or any(dt.date.fromisoformat(short(v,10)).isoformat()!=v for v in skip):
+                raise ValueError("Invalid exceptions")
+            if zone!="local":
+                from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+                try:
+                    ZoneInfo(short(zone,48))
+                except ZoneInfoNotFoundError as exc:
+                    raise ValueError("Unknown time zone") from exc
+            if zone!="local" or skip:
+                result["repeat"] += "|"+zone+"|"+",".join(sorted(set(skip)))
         return result
     if action == "calculate" and set(obj) == {"action", "expression"}:
         return dict(action=action, expression=short(obj["expression"], 300))
@@ -300,6 +317,9 @@ async def reason(client, key, messages, passive, usage, counts, personal=False, 
                          '不要输出 personal 或单一文档检索。人物身份和偏好写入要保留姓名前的单位和分组限定词。')
     elif not passive:
         instructions += "\n当前没有电脑档案检索。个人记忆查询用 recall，近期安排用 agenda。"
+    if not passive:
+        import reminder_plan
+        instructions += reminder_plan.RULES
     if voice and not passive:
         instructions += polish.VOICE_EDIT
         instructions += '\n口语直接回答，简单问题一句话，不要括号复述。时间只用一种说法。明显没说完时返回 {"action":"wait","reply":""}，不要催促。'

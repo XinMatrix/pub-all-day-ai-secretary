@@ -117,6 +117,12 @@ final class Assistant {
 
     private static String execute(Context c, JSONObject task, boolean voice, JSONObject[] found, String[] status) throws Exception {
         String action=task.getString("action");
+        if ("save_place".equals(action) || "arrival".equals(action)) return Conditions.place(c,task);
+        if ("task_state".equals(action)) return FollowUp.task(c,task);
+        if ("result".equals(action) && task.has("revisions") && !task.optBoolean("ambient")){
+            String changes=FollowUp.update(c,task.getJSONArray("revisions"));
+            return changes.isEmpty()?task.getString("text"):task.getString("text").replace("没有设置或更改提醒。","")+changes;
+        }
         if ("alarm_control".equals(action)) return Reminder.control(c,task);
         if ("draft".equals(action)) {
             return task.optBoolean("private")?"请核对聊天对象和范围，确认后才会加密导出到电脑。":"草稿写好了，确认后才会保存。";
@@ -142,6 +148,9 @@ final class Assistant {
         if (text.isEmpty() || text.length()>500) return "内容长度不符合要求，未保存。";
         long at=reminder ? task.getLong("at") : 0;
         String level=task.optString("level","normal");
+        String app=reminder && task.has("sender")?Conditions.resolve(c,task.optString("app")):"";
+        if(app==null)return "请先授权通知并选择一个应用，或明确说出已选的应用名称。还没有设置。";
+        if(task.has("sender") && !Inbox.listening)return "通知监听尚未连接，请稍后重新设置。";
         if (reminder) {
             if (task.optBoolean("ambient") || !level.matches("normal|important|alarm")) return "未设置提醒。";
             if (at<=System.currentTimeMillis()) return "时间已过，请重新指定。";
@@ -173,6 +182,8 @@ final class Assistant {
             if (!reminder) continue;
             long other=Reminder.when(c,item.getString("id"));
             if (reminder && other>System.currentTimeMillis() &&
+                    task.optString("sender").equals(item.optString("waitFor")) && app.equals(item.optString("waitApp")) &&
+                    task.optString("series").equals(FollowUp.prefs(c).getString("series."+item.getString("id"),"")) &&
                     level.equals(Reminder.level(c,item.getString("id"))) &&
                     repeat.equals(Reminder.rule(c,item.getString("id"))) &&
                     (Math.abs(other-at)<1000 || (interval>0 && interval==item.optLong("interval")
@@ -188,6 +199,7 @@ final class Assistant {
             .put("source",source).put("confirmed",System.currentTimeMillis());
         if (!reminder) row.put("tags",task.getJSONArray("terms"));
         if (reminder && interval>0) row.put("interval",interval);
+        if(reminder && task.has("sender"))row.put("waitFor",task.getString("sender")).put("waitApp",app);
         if (reminder && delivery.matches("[a-f0-9]{48}")) row.put("delivery",delivery);
         if (!reminder && fact!=null) row.put("fact",fact);
         if (fact!=null && !reminder) Memories.markPrevious(notes,fact);
@@ -200,9 +212,12 @@ final class Assistant {
         status[0]="unknown";
         try {
             Reminder.schedule(c,id,at,repeat,level);
+            FollowUp.attach(c,id,task);
+            if(task.has("sender"))FollowUp.prefs(c).edit().putBoolean("waiting."+id,true).commit();
             status[0]="scheduled";
             found[0]=row;
-            return Schedule.label(repeat)+Reminder.label(level)+"，"+DateFormat.getDateTimeInstance(DateFormat.SHORT,
+            String prep=task.has("travel")?(task.optLong("traffic")>0?"已核对路况，按较长用时倒推。":"按你给的路程和准备时间倒推。"):"";
+            return (task.has("sender")?"没有观察到相应新消息才会提醒。":"")+prep+Schedule.label(repeat)+Reminder.label(level)+"，"+DateFormat.getDateTimeInstance(DateFormat.SHORT,
                 DateFormat.MEDIUM).format(new Date(at))+"。";
         } catch (Exception e) {
             status[0]="failed";

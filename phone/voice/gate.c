@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <string.h>
 #include "c-api.h"
 
 typedef struct {
@@ -96,4 +97,52 @@ JNIEXPORT jint JNICALL Java_top_xinmatrix_secretarylab_LocalVoice_feed(
 JNIEXPORT void JNICALL Java_top_xinmatrix_secretarylab_LocalVoice_destroy(
         JNIEnv *env,jclass type,jlong handle) {
     release((Gate *)(intptr_t)handle);
+}
+
+// One bounded, explicitly activated utterance. Never send PCM to the network.
+JNIEXPORT jbyteArray JNICALL Java_top_xinmatrix_secretarylab_OfflineControl_decode(
+        JNIEnv *env,jclass type,jstring folder,jbyteArray data) {
+    int n=(*env)->GetArrayLength(env,data)/2;
+    if(n<1600 || n>16000*12)return NULL;
+    const char *base=(*env)->GetStringUTFChars(env,folder,NULL);
+    if(!base)return NULL;
+    char model[1024],tokens[1024];
+    snprintf(model,sizeof(model),"%s/model.int8.onnx",base);
+    snprintf(tokens,sizeof(tokens),"%s/tokens.txt",base);
+    (*env)->ReleaseStringUTFChars(env,folder,base);
+    SherpaOnnxOnlineRecognizerConfig cfg={0};
+    cfg.feat_config.sample_rate=16000;
+    cfg.feat_config.feature_dim=80;
+    cfg.model_config.zipformer2_ctc.model=model;
+    cfg.model_config.tokens=tokens;
+    cfg.model_config.num_threads=2;
+    cfg.model_config.provider="cpu";
+    cfg.decoding_method="greedy_search";
+    const SherpaOnnxOnlineRecognizer *rec=SherpaOnnxCreateOnlineRecognizer(&cfg);
+    if(!rec)return NULL;
+    const SherpaOnnxOnlineStream *stream=SherpaOnnxCreateOnlineStream(rec);
+    float *pcm=calloc(n+12800,sizeof(float));
+    jbyteArray answer=NULL;
+    if(stream && pcm){
+        int16_t block[1600];
+        for(int i=0;i<n;i+=1600){
+            int take=n-i>1600?1600:n-i;
+            (*env)->GetByteArrayRegion(env,data,i*2,take*2,(jbyte *)block);
+            for(int j=0;j<take;j++)pcm[i+j]=block[j]/32768.f;
+        }
+        SherpaOnnxOnlineStreamAcceptWaveform(stream,16000,pcm,n+12800);
+        SherpaOnnxOnlineStreamInputFinished(stream);
+        while(SherpaOnnxIsOnlineStreamReady(rec,stream))SherpaOnnxDecodeOnlineStream(rec,stream);
+        const SherpaOnnxOnlineRecognizerResult *r=SherpaOnnxGetOnlineStreamResult(rec,stream);
+        if(r && r->text){
+            int len=strlen(r->text);
+            answer=(*env)->NewByteArray(env,len);
+            if(answer)(*env)->SetByteArrayRegion(env,answer,0,len,(const jbyte*)r->text);
+        }
+        if(r)SherpaOnnxDestroyOnlineRecognizerResult(r);
+    }
+    free(pcm);
+    if(stream)SherpaOnnxDestroyOnlineStream(stream);
+    SherpaOnnxDestroyOnlineRecognizer(rec);
+    return answer;
 }

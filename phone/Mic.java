@@ -174,6 +174,7 @@ public class Mic extends Service {
             log(ready?"本地中文播报就绪":"未找到离线中文语音，使用文字回复");
         }));
     }
+    void localReply(String text){if(running==this && !finished)speak(text);}
     private void speak(String text) {
         speak(text,false);
     }
@@ -301,6 +302,7 @@ public class Mic extends Service {
             transport.start();
             BargeGate gate=new BargeGate();
             SpeechGate filter=new SpeechGate(transport);
+            OfflineControl.Window local=new OfflineControl.Window();
             BargeGate.Sink send=(pcm,cut)->{
                 int flags=cut ? 0x80000000 : (speaking ? 0x40000000 : 0);
                 if(leaveRequested){
@@ -314,6 +316,10 @@ public class Mic extends Service {
                 if(mediaHeld) detection=MediaGuard.apply(detection,true);
                 if(device!=null && keyWake.getAndSet(false) && !inChat && !speaking && !leaving)detection|=4;
                 if (!cloud || speaking || leaving || inChat) detection &= 1;
+                if(assistantMode && local.feed(this,pcm,detection,reconnecting)){
+                    filter.feed(new byte[3200],flags,0);
+                    return;
+                }
                 filter.feed(pcm,flags,detection);
             };
             boolean stopping=false;

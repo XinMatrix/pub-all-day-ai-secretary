@@ -94,6 +94,7 @@ public final class Today extends LocalPage {
         long now=SystemClock.elapsedRealtime();
         if(last!=0 && now-last<25000) return;
         last=now;
+        FollowUp.sync(context);
         IO.execute(()->{
             try {
                 JobScheduler js=c.getSystemService(JobScheduler.class);
@@ -111,7 +112,7 @@ public final class Today extends LocalPage {
         public boolean onStartJob(JobParameters job) {
             active=job;
             IO.execute(()->{
-                if(active==job) notifyIfNeeded(this);
+                if(active==job){FollowUp.sync(this);notifyIfNeeded(this);}
                 if(active==job) jobFinished(job,false);
             });
             return true;
@@ -196,16 +197,18 @@ public final class Today extends LocalPage {
                         JSONObject row=notes.optJSONObject(i);
                         String id=row.optString("id");
                         long at=Reminder.when(this,id);
-                        if(at<=0) continue;
+                        if(at<=0 && !FollowUp.pending(this,id)) continue;
                         if(first){ label(phone,"手机提醒",18);first=false; }
                         String repeat=Reminder.rule(this,id);
-                        label(phone,Schedule.label(repeat)+" "+java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(at)),14);
+                        label(phone,(FollowUp.pending(this,id)?FollowUp.label(FollowUp.state(this,id))+"　":"")+
+                            (at>0?Schedule.label(repeat)+" "+java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(at)):""),14);
                         label(phone,row.optString("text"),17);
                         if(repeat.isEmpty()) button(phone,"改期",v->Reminder.choose(this,id,()->load("today",null)));
                         button(phone,repeat.isEmpty()?"完成":"停止重复提醒",v->
-                            new AlertDialog.Builder(this).setMessage("取消这条手机提醒？原记录仍保留在手机。")
+                            new AlertDialog.Builder(this).setMessage(repeat.isEmpty()?"完成事项并停止提醒？":"停止重复提醒？原记录仍保留。")
                             .setNegativeButton("返回",null).setPositiveButton("确认",(d,w)->{
-                                Reminder.cancel(this,id); load("today",null);
+                                if(repeat.isEmpty())FollowUp.finish(this,id);else Reminder.cancel(this,id);
+                                load("today",null);
                             }).show());
                     }
                 });
@@ -246,11 +249,13 @@ public final class Today extends LocalPage {
                     JSONObject item=notes.optJSONObject(i);
                     String id=item.optString("id");
                     long at=Reminder.when(this,id);
-                    if(at<=now) continue;
+                    boolean pending=FollowUp.pending(this,id);
+                    if(at<=now && !pending) continue;
+                    if(pending)at=FollowUp.prefs(this).getLong("updated."+id,now);
                     phoneRows.put(new JSONObject().put("id",id).put("text",item.optString("text"))
                         .put("due",java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(at),
                             java.time.ZoneId.systemDefault()).withNano(0).toString())
-                        .put("done",false).put("repeat",Reminder.rule(this,id)));
+                        .put("done",false).put("repeat",pending?FollowUp.label(FollowUp.state(this,id)):Schedule.kind(Reminder.rule(this,id))));
                 }
                 JSONObject msg=call(this,new JSONObject().put("op","unified").put("phone",phoneRows));
                 runOnUiThread(()->{
@@ -292,7 +297,9 @@ public final class Today extends LocalPage {
                 button(body,"完成（取消提醒）",v->new AlertDialog.Builder(this)
                     .setMessage("取消这条手机提醒？原记录仍保留在手机。")
                     .setNegativeButton("返回",null).setPositiveButton("确认",(d,w)->{
-                        Reminder.cancel(this,noteId); unifiedView();
+                        if(Reminder.rule(this,noteId).isEmpty() || FollowUp.pending(this,noteId))FollowUp.finish(this,noteId);
+                        else Reminder.cancel(this,noteId);
+                        unifiedView();
                     }).show());
             }
         }
