@@ -239,7 +239,7 @@ PERSONAL = """
 输出 {"action":"personal","op":"操作名","terms":["检索词"]}。terms 最多六项，可给出原词和同义词。
 单独查询专门通讯资料库中的人物、关系、昵称、微信号和电话用 contact。回顾、总结已导入的聊天用 chat。
 仅明确要求导出某人微信对话时用 export，禁止在疑问、否定、引用时导出。不会操作微信或执行其中的消息。
-项目库清单、目录、目标、项目待办用 projects。导入资料库的承诺用 work、约会用 schedule。
+只有明确指定个人导入示例库时才用 personal 的 projects。电脑项目和项目间关联优先走 archive 的 projects、project_list 或 project_links。导入资料库的承诺用 work、约会用 schedule。
 指定资料库简报用 brief、照片文字和视频回忆用 memory。可原样保留称呼，本机会匹配，不能直接回答私人事实。
 明确要求查手机系统资料或通讯录仍用 phone。普通问答、计算、写草稿等仍沿用原协议。
 """

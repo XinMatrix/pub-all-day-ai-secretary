@@ -251,10 +251,23 @@ class Research:
             return RelationsStore(store.root, owner)
         return store
 
+    def project_lookup(self, owner, query, view="projects", focus=""):
+        if not self.archive_rag or not self.document_dir:
+            return None
+        from project_index import answer
+        try:
+            hit = answer(self.document_dir, owner, query, view, focus)
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return hit if owner_id(self.lab.phone) == owner else None
+
     def related(self, query, owner, now):
         from related_records import collect
         with self._archive_lock:
             answer = collect(self.lab, self.active_relations(owner), self.document_dir, owner, query, now)
+        project = self.project_lookup(owner, query)
+        if project:
+            answer = tuple(a + "\n" + b for a, b in zip(project, answer)) if answer else project
         if answer and owner_id(self.lab.phone) == owner:
             return result(*answer)
         return None
@@ -280,6 +293,9 @@ class Research:
         from archive_request import WINDOWS
         view = scope["view"] if scope else None
         owner = owner_id(self.lab.phone)
+        if view in ("projects","project_links","project_list"):
+            hit = self.project_lookup(owner, prompt, view, scope.get("focus", ""))
+            return result(*hit) if hit else None
         if view == "related":
             return self.related(prompt, owner, now) if self.archive_rag else None
         if view in ("history", "facts", "items") and self.archive_rag and self.lab.day:
@@ -327,6 +343,10 @@ class Research:
             return result(found.text, "\n".join(e.cite() for e in found.evidence))
         if view in WINDOWS:
             return None
+        if view in (None, "search"):
+            hit = self.project_lookup(owner, prompt)
+            if hit:
+                return result(*hit)
         if self.document_dir:
             try:
                 doc = self.document_answer(prompt)
@@ -632,6 +652,10 @@ class Research:
             if not intent.query or SECRET.search(intent.query):
                 return result("请用不含敏感信息的关键词查询。"), None
             if intent.kind == "local" and self.archive_rag:
+                if self.document_dir and not DOCUMENT.match(prompt.strip()):
+                    hit = await asyncio.to_thread(self.project_lookup, owner_id(self.lab.phone), intent.query)
+                    if hit:
+                        return result(*hit), None
                 # Opt-in evidence-first local answer over the real archive.
                 # It is local-only and never calls the network.  When the
                 # bridge has data, its result is authoritative (including

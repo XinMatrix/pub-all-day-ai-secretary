@@ -18,8 +18,8 @@ from relations_source import RelationsStore
 from web_answer import SECRET
 
 MAGIC = "secretary-scoped-access/1"
-GROUPS = ("document", "person", "item", "subject", "task")
-ROOTS = dict(document="documents", person="relations", item="relations", subject="audio", task="plans")
+GROUPS = ("document", "person", "item", "subject", "task", "project")
+ROOTS = dict(document="documents", project="documents", person="relations", item="relations", subject="audio", task="plans")
 
 
 def identity(file):
@@ -65,6 +65,9 @@ def issue(path, phone, **selection):
             grant[root] = str(base)
     if not any(grant[g] for g in GROUPS):
         raise ValueError("Select individual records first")
+    if grant["project"]:
+        from project_index import registration
+        grant["registration"] = registration(grant["documents"], owner)
     rows = list(records(grant, strict=True))
     if not rows:
         raise ValueError("No allowed records")
@@ -99,6 +102,21 @@ def records(g, strict=False):
     def missing():
         if strict:
             raise ValueError("A selected record is unavailable")
+    if g.get("project"):
+        from project_index import load
+        cards = load(g["documents"], owner, grant=g["registration"], readonly=True)
+        for name in g["project"]:
+            if name not in cards:
+                missing()
+                continue
+            c=cards[name]
+            prefix=" ".join([c["title"],c["code"],*c["aliases"]])[:450]
+            for n,line in c["body"] or [(1,"")]:
+                yield ("project",name+"#"+str(n),created,f"{prefix} {line} [{name}#L{n}]",None)
+            for src,dst,label,n in c["edges"]:
+                if src==name and dst in g["project"]:
+                    yield ("project",name+"#edge"+str(n)+dst,created,
+                           f"{prefix} {label} {cards[dst]['title']} [{name}#L{n}]",None)
     for name in g["document"]:
         base = Path(g["documents"])/owner
         path = base/name
@@ -189,7 +207,7 @@ class LiveArchive(Archive):
         kinds = set()
         if grant["task"]:
             kinds.add("task")
-        if any(grant[key] for key in GROUPS if key!="task"):
+        if any(grant.get(key) for key in GROUPS if key!="task"):
             kinds.add("memory")
         super().__init__(Path(path),grant["owner"],frozenset(kinds))
 
