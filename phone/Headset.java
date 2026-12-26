@@ -25,7 +25,7 @@ public final class Headset extends LocalPage {
         super.onCreate(bundle);
         label(column,"耳麦中继",26);
         label(column,"主板通过蓝牙连接手机，测试时用 USB 连着电脑。",14);
-        LinearLayout box=card("选择收音和播放设备","选择后回到主页，用原来的「开始聆听」。只在本次打开应用期间有效。");
+        LinearLayout box=card("选择收音和播放设备","选择后返回设置，退出设置再点「开始聆听」。只在本次打开应用期间有效。");
         state=label(box,"选择设备不会开麦",16);
         ask=button(box,"使用蓝牙耳麦板",v->begin(true));
         tint(ask,ACCENT,DARK);
@@ -36,6 +36,9 @@ public final class Headset extends LocalPage {
         LinearLayout audio=card("耳机音量","控制下一次聆听的双响和回答，不改变麦克风收音。硬件保持原档。");
         level=label(audio,"",16);
         gain=new SeekBar(this);
+        android.content.res.ColorStateList color=android.content.res.ColorStateList.valueOf(android.graphics.Color.parseColor(ACCENT));
+        gain.setProgressTintList(color);
+        gain.setThumbTintList(color);
         gain.setMax(32);
         audio.addView(gain,-1,dp(48));
         gain.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){

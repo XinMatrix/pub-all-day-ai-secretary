@@ -122,13 +122,13 @@ public final class Today extends LocalPage {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        label(column,"今天",27);
+        label(column,"今天与提醒",27);
         status=label(column,"正在连接电脑…",14);
         button(column,"刷新",v->load("today",null));
         button(column,"按日期查语音日记",v->{
             java.time.LocalDate now=java.time.LocalDate.now();
-            new DatePickerDialog(this,(p,y,m,d)->journal(java.time.LocalDate.of(y,m+1,d).toString(),"",""),
-                now.getYear(),now.getMonthValue()-1,now.getDayOfMonth()).show();
+            showPicker(new DatePickerDialog(this,(p,y,m,d)->journal(java.time.LocalDate.of(y,m+1,d).toString(),"",""),
+                now.getYear(),now.getMonthValue()-1,now.getDayOfMonth()));
         });
         button(column,"新建提醒",v->add(""));
         button(column,"统一清单（电脑待办 + 手机提醒）",v->unifiedView());
@@ -159,7 +159,7 @@ public final class Today extends LocalPage {
                     if(turn!=generation || !visible || !Assistant.unlocked(this)) return;
                     status.setText(date+" · 语音日记");
                     if(!uid.isEmpty()){
-                        new AlertDialog.Builder(this).setTitle(msg.optString("time")+" · 原始转写")
+                        prompt("note",msg.optString("time")+" · 原始转写")
                             .setMessage(msg.optString("raw")).setPositiveButton("返回目录",null).show();
                         return;
                     }
@@ -205,7 +205,7 @@ public final class Today extends LocalPage {
                         label(phone,row.optString("text"),17);
                         if(repeat.isEmpty()) button(phone,"改期",v->Reminder.choose(this,id,()->load("today",null)));
                         button(phone,repeat.isEmpty()?"完成":"停止重复提醒",v->
-                            new AlertDialog.Builder(this).setMessage(repeat.isEmpty()?"完成事项并停止提醒？":"停止重复提醒？原记录仍保留。")
+                            prompt("calendar","更新提醒").setMessage(repeat.isEmpty()?"完成事项并停止提醒？":"停止重复提醒？原记录仍保留。")
                             .setNegativeButton("返回",null).setPositiveButton("确认",(d,w)->{
                                 if(repeat.isEmpty())FollowUp.finish(this,id);else Reminder.cancel(this,id);
                                 load("today",null);
@@ -223,16 +223,17 @@ public final class Today extends LocalPage {
         EditText text=new EditText(this);
         text.setHint("提醒我做什么");
         text.setText(suggestion);
-        new AlertDialog.Builder(this).setTitle("新建提醒").setView(text)
+        inputStyle(text);
+        prompt("calendar","新建提醒").setView(inset(text))
             .setPositiveButton("选择日期",(d,i)->{
                 String value=text.getText().toString().trim();
                 if(value.isEmpty()||value.length()>300){status.setText("请输入 1 到 300 字。");return;}
-                new DatePickerDialog(this,(p,y,m,day)->new TimePickerDialog(this,(clock,h,min)->{
+                showPicker(new DatePickerDialog(this,(p,y,m,day)->showPicker(new TimePickerDialog(this,(clock,h,min)->{
                     LocalDateTime when=LocalDateTime.of(y,m+1,day,h,min);
                     if(!when.isAfter(LocalDateTime.now())){status.setText("请选择未来的时间。");return;}
                     load("add",new String[]{value,when.toString()});
-                },now.getHour(),now.getMinute(),true).show(),now.getYear(),now.getMonthValue()-1,
-                    now.getDayOfMonth()).show();
+                },now.getHour(),now.getMinute(),true)),now.getYear(),now.getMonthValue()-1,
+                    now.getDayOfMonth()));
             }).setNegativeButton("取消",null).show();
     }
 
@@ -294,7 +295,7 @@ public final class Today extends LocalPage {
                 String raw=r.optString("id");
                 final String noteId=raw.startsWith("phone-")?raw.substring("phone-".length()):raw;
                 button(body,"改期",v->Reminder.choose(this,noteId,()->unifiedView()));
-                button(body,"完成（取消提醒）",v->new AlertDialog.Builder(this)
+                button(body,"完成（取消提醒）",v->prompt("calendar","完成提醒")
                     .setMessage("取消这条手机提醒？原记录仍保留在手机。")
                     .setNegativeButton("返回",null).setPositiveButton("确认",(d,w)->{
                         if(Reminder.rule(this,noteId).isEmpty() || FollowUp.pending(this,noteId))FollowUp.finish(this,noteId);

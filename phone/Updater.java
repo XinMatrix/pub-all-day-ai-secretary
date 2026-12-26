@@ -39,13 +39,14 @@ public final class Updater extends LocalPage {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         label(column,"应用更新",27);
-        status=label(column,getIntent().getBooleanExtra("linked",false)?"已连接电脑，正在检查版本…":"正在检查版本…",16);
+        LinearLayout box=card("检查更新","");
+        status=label(box,getIntent().getBooleanExtra("linked",false)?"已连接电脑，正在检查版本…":"正在检查版本…",16);
         bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
-        column.addView(bar,-1,-2);
+        box.addView(bar,-1,-2);
         bar.setVisibility(View.GONE);
-        action=button(column,"检查更新",v->check());
+        action=button(box,"检查更新",v->check());
         action.setVisibility(View.GONE);
-        alternate=button(column,"使用另一种安装方式",v->request(true));
+        alternate=button(box,"使用另一种安装方式",v->request(true));
         alternate.setVisibility(View.GONE);
         label(column,"从已连接的电脑获取安装包。更新会保留配对和手机里的记录。",14);
         if(pending<0) check();

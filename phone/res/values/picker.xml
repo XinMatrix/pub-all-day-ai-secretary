@@ -1,0 +1,19 @@
+<resources>
+    <!-- Limit picker colours to Today and its reminder forms. -->
+    <style name="SecretaryToday" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:datePickerDialogTheme">@style/SecretaryPicker</item>
+        <item name="android:timePickerDialogTheme">@style/SecretaryPicker</item>
+    </style>
+    <style name="SecretaryPicker" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#C4B6FF</item>
+        <item name="android:colorControlActivated">#C4B6FF</item>
+        <item name="android:datePickerStyle">@style/SecretaryDate</item>
+        <item name="android:timePickerStyle">@style/SecretaryTime</item>
+    </style>
+    <style name="SecretaryDate" parent="@android:style/Widget.Material.DatePicker">
+        <item name="android:headerBackground">@android:color/transparent</item>
+    </style>
+    <style name="SecretaryTime" parent="@android:style/Widget.Material.TimePicker">
+        <item name="android:headerBackground">@android:color/transparent</item>
+    </style>
+</resources>

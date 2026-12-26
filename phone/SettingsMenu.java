@@ -75,18 +75,19 @@ final class SettingsMenu {
             View line=new View(page);
             line.setBackgroundColor(0x18ffffff);
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,1);
-            lp.leftMargin=dp(51);
+            lp.leftMargin=dp(57);
             group.addView(line,lp);
         }
         LinearLayout row=new LinearLayout(page);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(dp(55));
+        row.setMinimumHeight(dp(60));
         row.setPadding(dp(15),dp(7),dp(13),dp(7));
         row.setFocusable(true);
         row.setBackground(ripple());
         ImageView lead=new ImageView(page);
         lead.setImageDrawable(page.icon(symbol,tint));
-        row.addView(lead,dp(22),dp(22));
+        lead.setScaleType(ImageView.ScaleType.FIT_XY);
+        row.addView(lead,dp(28),dp(28));
         LinearLayout text=new LinearLayout(page);
         text.setOrientation(LinearLayout.VERTICAL);
         text.setPadding(dp(14),0,dp(8),0);
@@ -98,7 +99,7 @@ final class SettingsMenu {
             TextView sub=page.label(text,detail,13);
             sub.setPadding(0,dp(3),0,0);
         }
-        if(!destructive) {
+        if(!destructive && !"link".equals(symbol) && !"pause".equals(symbol) && !"stop".equals(symbol)) {
             ImageView arrow=new ImageView(page);
             arrow.setImageDrawable(page.icon("back","#838797"));
             arrow.setRotation(180);

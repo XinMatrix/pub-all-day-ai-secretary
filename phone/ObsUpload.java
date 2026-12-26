@@ -66,7 +66,7 @@ public final class ObsUpload extends LocalPage {
             if(batch==null || trusted==null || image==null || clip==null) {
                 state.setText("请先确认 Wi-Fi、连接电脑并选齐两个文件。");return;
             }
-            new AlertDialog.Builder(this).setTitle("上传这两个文件？")
+            prompt("link","上传这两个文件？")
                 .setMessage("请核对云端存储桶\n"+batch.bucket+"\n\n会产生云服务费用。请保持本页打开。")
                 .setPositiveButton("开始",(d,w)->{queued=true;attempts=0;refresh();resume();})
                 .setNegativeButton("取消",null).show();
@@ -87,7 +87,7 @@ public final class ObsUpload extends LocalPage {
             input.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO);
             form.addView(input);
         }
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("开启一小时接收")
+        AlertDialog dialog=prompt("link","开启一小时接收")
             .setMessage("现在会访问付费云存储。还没有传照片和视频。续传请用相同密码。")
             .setView(form).setNegativeButton("取消",null).setPositiveButton("同意并连接",(d,w)->{
                 String value=password.getText().toString();
@@ -178,7 +178,7 @@ public final class ObsUpload extends LocalPage {
             return;
         }
         String name=id.substring(0,id.lastIndexOf('\n'));
-        new AlertDialog.Builder(this).setTitle("这是你的 Wi-Fi 吗？").setMessage(name+"\n仅允许这个接入点。")
+        prompt("link","这是你的 Wi-Fi 吗？").setMessage(name+"\n仅允许这个接入点。")
             .setPositiveButton("是",(d,w)->{trusted=id;network.setText("已确认  "+name);})
             .setNegativeButton("取消",null).show();
     }

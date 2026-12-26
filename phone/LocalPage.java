@@ -1,6 +1,7 @@
 package top.xinmatrix.secretarylab;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.*;
 import android.graphics.drawable.*;
@@ -95,6 +96,90 @@ abstract class LocalPage extends Activity {
         return b;
     }
 
+    // Use the platform dialog for keyboard, accessibility and back handling.
+    // The app owns the header, surface, scrolling content and action colours.
+    AlertDialog.Builder prompt(String symbol,String title) {
+        boolean danger="trash".equals(symbol);
+        String accent=danger?"#FF9B9F":ACCENT;
+        LinearLayout header=new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(22),dp(23),dp(22),dp(12));
+        ImageView image=new ImageView(this);
+        image.setImageDrawable(icon(symbol,accent));
+        image.setScaleType(ImageView.ScaleType.FIT_XY);
+        image.setPadding(dp(9),dp(9),dp(9),dp(9));
+        image.setBackground(surface(danger?"#40232F":"#322C4A",16));
+        header.addView(image,dp(48),dp(48));
+        TextView heading=label(header,title,19);
+        heading.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+        heading.setTextColor(Color.parseColor(accent));
+        heading.setPadding(dp(13),0,0,0);
+        AlertDialog.Builder builder=new AlertDialog.Builder(this,android.R.style.Theme_Material_Dialog_Alert) {
+            @Override public AlertDialog create() {
+                AlertDialog dialog=super.create();
+                Window win=dialog.getWindow();
+                win.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                win.setBackgroundDrawable(new InsetDrawable(surface(PANEL,28),dp(10)));
+                win.setDimAmount(.64f);
+                win.getDecorView().setPadding(dp(10),dp(10),dp(10),dp(19));
+                dialog.setOnShowListener(unused->{
+                    int width=Math.min(dp(460),getResources().getDisplayMetrics().widthPixels-dp(18));
+                    win.setLayout(width,WindowManager.LayoutParams.WRAP_CONTENT);
+                    TextView body=dialog.findViewById(android.R.id.message);
+                    if(body!=null) {
+                        body.setTextColor(Color.parseColor("#D5D6E3"));
+                        body.setTextSize(15);
+                        body.setLineSpacing(dp(5),1);
+                    }
+                    if(dialog.getListView()!=null) {
+                        dialog.getListView().setVerticalScrollBarEnabled(false);
+                        dialog.getListView().setDivider(null);
+                    }
+                    for(int id:new int[]{AlertDialog.BUTTON_NEGATIVE,AlertDialog.BUTTON_NEUTRAL,AlertDialog.BUTTON_POSITIVE}) {
+                        Button b=dialog.getButton(id);
+                        if(b==null || b.getVisibility()!=View.VISIBLE)continue;
+                        boolean primary=id==AlertDialog.BUTTON_POSITIVE;
+                        tint(b,primary?(danger?"#492833":"#383152"):PANEL,primary?accent:id==AlertDialog.BUTTON_NEUTRAL?ACCENT:INK);
+                        b.setAllCaps(false);
+                        b.setMinWidth(dp(64));
+                        b.setMinHeight(dp(46));
+                        b.setTextSize(15);
+                        b.setPadding(dp(13),0,dp(13),0);
+                    }
+                });
+                return dialog;
+            }
+        };
+        return builder.setCustomTitle(header);
+    }
+
+    void showPicker(AlertDialog picker) {
+        Window window=picker.getWindow();
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        window.setBackgroundDrawable(new InsetDrawable(surface(PANEL,24),dp(10)));
+        window.setDimAmount(.64f);
+        picker.show();
+        for(int id:new int[]{AlertDialog.BUTTON_POSITIVE,AlertDialog.BUTTON_NEGATIVE}) {
+            Button button=picker.getButton(id);
+            if(button!=null) button.setTextColor(Color.parseColor(ACCENT));
+        }
+    }
+
+    View inset(View content) {
+        FrameLayout box=new FrameLayout(this);
+        box.setPadding(dp(20),dp(4),dp(20),dp(12));
+        box.addView(content,-1,-2);
+        return box;
+    }
+
+    void inputStyle(EditText text) {
+        text.setTextColor(Color.parseColor(INK));
+        text.setHintTextColor(Color.parseColor(MUTED));
+        text.setBackground(surface(BG,15));
+        text.setTextSize(16);
+        text.setPadding(dp(14),dp(14),dp(14),dp(14));
+    }
+
     Drawable icon(String kind,String color) {
         return new Drawable() {
             public int getIntrinsicWidth(){ return dp(22); }
@@ -115,6 +200,28 @@ abstract class LocalPage extends Activity {
                 c.translate(bounds.left,bounds.top);
                 c.scale(bounds.width()/24f,bounds.height()/24f);
                 switch(kind){
+                    case "search":
+                        c.drawCircle(10.5f,10.5f,7,p);
+                        c.drawLine(16,16,21,21,p);break;
+                    case "person":
+                        c.drawCircle(12,7.5f,4,p);
+                        path.moveTo(4,21);path.cubicTo(4,11,20,11,20,21);break;
+                    case "pin":
+                        c.drawCircle(12,10,2.6f,p);
+                        path.moveTo(12,22);path.cubicTo(-11,-3,35,-3,12,22);break;
+                    case "bell":
+                        path.moveTo(4,17);path.lineTo(20,17);path.quadTo(18,15,18,10);
+                        path.cubicTo(18,1,6,1,6,10);path.quadTo(6,15,4,17);
+                        c.drawArc(10,18,14,22,0,180,false,p);break;
+                    case "folder":
+                        path.moveTo(3,5);path.lineTo(9,5);path.lineTo(12,8);
+                        path.lineTo(21,8);path.lineTo(21,19);path.lineTo(3,19);path.close();break;
+                    case "camera":
+                        c.drawRoundRect(2,6,22,20,4,4,p);c.drawCircle(12,13,4,p);
+                        c.drawLine(9,3,15,3,p);break;
+                    case "bluetooth":
+                        path.moveTo(5,6);path.lineTo(18,17);path.lineTo(12,22);
+                        path.lineTo(12,2);path.lineTo(18,7);path.lineTo(5,18);break;
                     case "gear":
                         p.setStrokeWidth(1.7f);
                         for(int i=0;i<8;i++) {

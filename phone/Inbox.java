@@ -138,7 +138,7 @@ public class Inbox extends LocalPage {
             checked[i]=selected.contains(apps[i]);
             names[i]=labels.get(apps[i]);
         }
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("仅查看勾选应用的新通知")
+        AlertDialog dialog=prompt("bell","选择通知来源")
             .setMultiChoiceItems(names,checked,(d,index,on) -> checked[index]=on)
             .setNegativeButton("取消",null)
             .setPositiveButton("确认范围",(d,w) -> {

@@ -252,32 +252,38 @@ public class Main extends LocalPage {
         text.setPadding(dp(22),dp(12),dp(22),dp(16));
         ScrollView page=new ScrollView(this);
         page.addView(text);
-        privateDialog=new AlertDialog.Builder(this).setTitle("回答详情").setView(page)
+        privateDialog=prompt("note","回答详情").setView(page)
             .setPositiveButton("关闭",null).create();
         privateDialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         privateDialog.show();
     }
 
     private void ask() {
-        if(!ready() || !Assistant.unlocked(this)) return;
+        if(!Assistant.unlocked(this)) return;
         if(Assistant.sending || Assistant.draft!=null){toast("请先处理当前任务");return;}
         EditText input=new EditText(this);
         input.setHint("查记忆、搜新闻或粘贴公开网址");
         input.setMaxLines(5);
         input.setSaveEnabled(false);
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(480)});
-        privateDialog=new AlertDialog.Builder(this).setTitle("搜索与记忆")
-            .setMessage("问题、回答及出处保存在本机加密聊天记录中。“查记忆”只查本机。“联网查”会把搜索词或公开链接发给 DeepSeek，按量计费。请勿输入密钥、私人链接或隐私资料。")
-            .setView(input).setNegativeButton("取消",null)
-            .setNeutralButton("查记忆",(d,w)->askFor(input,false))
-            .setPositiveButton("联网查",(d,w)->askFor(input,true)).create();
-        privateDialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        inputStyle(input);
+        privateDialog=prompt("search","搜索与记忆")
+            .setMessage("查记忆仅在本地检索。联网查会将搜索词或公开链接发给 DeepSeek，按量计费。勿输入密钥或隐私。问答和出处在手机加密保存。")
+            .setView(inset(input)).setNegativeButton("取消",null)
+            .setNeutralButton("查记忆",null)
+            .setPositiveButton("联网查",null).create();
         privateDialog.show();
+        // Do not let the framework dismiss an unfinished question on failure.
+        privateDialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->askFor(input,false));
+        privateDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->askFor(input,true));
     }
 
     private void askFor(EditText input,boolean web) {
         String value=input.getText().toString().trim();
         if(value.isEmpty()){toast("请先输入问题");return;}
+        if(!ready() || !Assistant.unlocked(this)) return;
+        if(Assistant.sending || Assistant.draft!=null){toast("请先处理当前任务");return;}
+        privateDialog.dismiss();
         closeSettings();
         Tasks.ask(getApplicationContext(),(web?"联网查 ":"查记忆 ")+value);
     }
@@ -306,44 +312,50 @@ public class Main extends LocalPage {
         if(!menu.needsRows(connection,live+"/"+headsetSelected+"/"+dailyEnabled()+"/"+updateVersion)) return;
         if(live) {
             menu.section("正在聆听");
-            menu.row("pause","打断播报","",()->{closeSettings();Mic.requestCut();});
-            menu.row("stop","结束这轮对话","继续聆听，等待下次唤醒",()->{closeSettings();Mic.requestLeave();});
+            menu.row("pause","打断播报","",Mic::requestCut);
+            menu.row("stop","结束这轮对话","继续聆听，等待下次唤醒",Mic::requestLeave);
         }
         menu.section("常用");
-        // 手机保持纯净：不新增按钮。日问法、周问法、查文档、找东西等一律直接说。
-        menu.row("note","搜索与记忆","联网搜索、查记录、读公开链接",this::ask);
-        if(!live)menu.row("wave","耳麦中继",headsetSelected?"已选耳麦板 · 切换声源":"切换到蓝牙耳麦板",
-            ()->startActivityForResult(new Intent(this,Headset.class),81));
+        menu.row("search","搜索与记忆","",this::ask);
         menu.row("calendar","今天与提醒","",()->open(Today.class));
         menu.row("shield","管理权限","",()->open(Info.class));
         if(!live) {
+            menu.section("电脑连接");
+            menu.row("link","重新连接","断线时重试，不改地址",()->{
+                if(checking) toast("正在连接电脑");
+                else {connected=false;check();}
+            });
+            menu.row("scan","扫码配对电脑","首次使用或更换电脑时扫码",()->open(LinkCamera.class));
+            menu.row("retry","恢复默认连接","移除扫码保存的中转地址",this::restoreConnection);
             String version="";
             try {version=getPackageManager().getPackageInfo(getPackageName(),0).versionName;}
             catch(PackageManager.NameNotFoundException ignored) {}
-            menu.section("连接与更新");
-            menu.row("scan","扫码连接与更新","",()->open(LinkCamera.class));
+            menu.section("应用更新");
             menu.row("download","检查更新",updateVersion.isEmpty()?"当前版本 "+version:"可更新至 "+updateVersion,
                 ()->open(Updater.class));
-            menu.row("link","重新连接","",()->{closeSettings();check();});
-            menu.row("retry","恢复默认连接","",this::restoreConnection);
-            menu.section("日记");
-            menu.row("note","后台 AI 整理",dailyEnabled()?"常驻 · 按量计费":"仅本地索引",()->consent(false));
-            menu.section("其他聆听方式");
-            menu.row("note","筛选日常记忆","仅本次聆听生效",()->modePrompt(5));
-            menu.row("clock","临时语音对话","不保存录音",()->modePrompt(6));
-            menu.row("wave","只测声音","",()->modePrompt(7));
-            menu.row("record","仅在电脑保存录音","",()->modePrompt(8));
+            menu.section("耳麦与日记");
+            menu.row("wave","耳麦中继",headsetSelected?"已选蓝牙耳麦板":"当前使用手机",
+                ()->startActivityForResult(new Intent(this,Headset.class),81));
+            menu.row("note","后台 AI 整理",dailyEnabled()?"已开启 · 按量计费":"仅本地索引",()->consent(false));
+            menu.section("本次聆听方式");
+            for(int i=0;i<MODE_NAMES.length;i++) {
+                final int index=i;
+                menu.row(MODE_ICONS[i],MODE_NAMES[i],"",()->modePrompt(index));
+            }
         }
-        menu.section("数据");
+        menu.section("本机数据");
         menu.row("trash","清除手机对话记录","",this::clearHistory);
     }
 
+    private static final String[] MODE_NAMES={"筛选日常记忆","临时语音对话","只测声音","仅在电脑保存录音"};
+    private static final String[] MODE_ICONS={"note","clock","wave","record"};
+
     private void restoreConnection() {
-        new AlertDialog.Builder(this).setTitle("恢复默认连接？")
-            .setMessage("将使用安装包里的默认连接方式，清除扫码保存的中转地址。配对和记录会保留。")
+        prompt("retry","恢复默认连接？")
+            .setMessage("移除扫码保存的中转地址，改用应用自带的连接方式。电脑配对和聊天记录都会保留。")
             .setNegativeButton("取消",null).setPositiveButton("恢复",(x,w)->{
                 Peer.restoreDefault(this);
-                closeSettings();
+                toast("已恢复默认连接");
                 connected=checked=false;
                 updateVersion=route=issue="";
                 check();
@@ -351,19 +363,18 @@ public class Main extends LocalPage {
     }
 
     private void modePrompt(int i) {
-        if(!ready()) return;
-        String mode=new String[]{dailyEnabled()?"assist-both/3":"assist-auto/3","cloud-barge-chat","local","record"}[i-5];
-        String message=i<=6 ? audioNotice()+(i==5 ?
+        String mode=new String[]{dailyEnabled()?"assist-both/3":"assist-auto/3","cloud-barge-chat","local","record"}[i];
+        String message=i<=1 ? audioNotice()+(i==0 ?
             "本次还会筛选长期记忆，可能记下旁人的话，额外计费。电脑归档时生成加密日记。"+
             (dailyEnabled()?"后台 AI 整理已开启，日常转写会另发给 DeepSeek 提取主题，单独计费。":"日记仅用本地索引。") :
             "本轮不保存录音，文字仅在前台临时显示，最多 10 分钟。")
-            : "请先征得在场的人同意。声音只传到电脑，"+(i==7?"不保存，最多 10 分钟。":"加密保存，断网时手机暂存后补传，最长 24 小时。");
-        new AlertDialog.Builder(this).setMessage(message).setNegativeButton("取消",null)
-            .setPositiveButton("同意并开始",(x,w)->permit(mode)).show();
+            : "请先征得在场的人同意。声音只传到电脑，"+(i==2?"不保存，最多 10 分钟。":"加密保存，断网时手机暂存后补传，最长 24 小时。");
+        prompt(MODE_ICONS[i],MODE_NAMES[i]).setMessage(message).setNegativeButton("取消",null)
+            .setPositiveButton("同意并开始",(x,w)->{if(ready() && Assistant.unlocked(this))permit(mode);}).show();
     }
 
     private void clearHistory() {
-        new AlertDialog.Builder(this).setTitle("清除手机上的对话？")
+        prompt("trash","清除手机对话记录？")
             .setMessage("电脑上的加密记录和单独保存的记忆会保留。")
             .setNegativeButton("取消",null).setPositiveButton("清除",(d,w)->{savedFirst=-1;SpeechLog.clear(this);}).show();
     }
@@ -410,12 +421,17 @@ public class Main extends LocalPage {
         CheckBox ai=new CheckBox(this);
         ai.setText("常驻 AI 整理日记（额外计费）");
         ai.setChecked(dailyEnabled());
-        new AlertDialog.Builder(this).setTitle(start?"开始聆听？":"后台 AI 整理")
-            .setMessage((start && headsetSelected?"将持续使用耳麦板收音和播报，退出此页后仍会聆听，点停止聆听才会结束。":"")+audioNotice()+"电脑开启归档时，加密保存录音、文字和按天索引，未唤醒的话也能跨轮查询，可能包含旁人的话。手机加密保存日常转写、问答和出处，跨轮保留直到你清除聊天记录。上滑查看历史，点回答查看详情。离线只补存录音。\n\n默认开启并记住选择。未唤醒的转写会另发给 DeepSeek 提取主题和待确认事项。退出对话后继续整理，停止聆听后只处理已排队的片段。关闭后使用本地索引。")
-            .setView(ai).setNeutralButton("权限",(d,w) -> open(Info.class)).setNegativeButton("取消",null)
+        ai.setButtonTintList(android.content.res.ColorStateList.valueOf(Color.parseColor(ACCENT)));
+        ai.setTextColor(Color.parseColor(INK));
+        prompt(start?"mic":"note",start?"开始聆听？":"后台 AI 整理")
+            .setMessage(!start?
+                "开启后，未唤醒时的转写也会另发给 DeepSeek，提取主题和待确认事项，按量计费。请先征得在场人同意。\n\n退出对话后继续整理，停止聆听后只处理已排队的片段。关闭后仅在本地建索引，语音转写仍使用云端。":
+                (headsetSelected?"将持续使用耳麦板收音和播报，退出此页后仍会聆听，点停止聆听才会结束。":"")+audioNotice()+"电脑开启归档时，加密保存录音、文字和按天索引，未唤醒的话也能跨轮查询，可能包含旁人的话。手机加密保存日常转写、问答和出处，跨轮保留直到你清除聊天记录。上滑查看历史，点回答查看详情。离线只补存录音。\n\n默认开启并记住选择。未唤醒的转写会另发给 DeepSeek 提取主题和待确认事项。退出对话后继续整理，停止聆听后只处理已排队的片段。关闭后使用本地索引。")
+            .setView(inset(ai)).setNeutralButton("权限",(d,w) -> open(Info.class)).setNegativeButton("取消",null)
             .setPositiveButton(start?"同意并开始":"保存",(d,w) -> {
                 choices.edit().putBoolean("dailyAI30",ai.isChecked()).putBoolean("voice54",start || choices.getBoolean("voice54",false)).apply();
                 if(start) permit(defaultMode());
+                else toast("已保存整理偏好");
             }).show();
     }
 
@@ -552,7 +568,6 @@ public class Main extends LocalPage {
 
     private void permit(String mode) {
         if (Mic.active) return;
-        closeSettings();
         pendingMode=mode;
         pendingHeadset=headsetSelected;
         if(pendingHeadset){
@@ -591,7 +606,7 @@ public class Main extends LocalPage {
         Intent i=new Intent(this,Mic.class)
             .putExtra("mode",pendingMode).putExtra("headset",pendingHeadset);
         pendingMode=null;
-        try { startForegroundService(i); }
+        try { startForegroundService(i); closeSettings(); }
         catch (IllegalStateException | SecurityException e) {
             Toast.makeText(this, "启动失败，请在前台确认权限后重试", Toast.LENGTH_LONG).show();
         }

@@ -344,13 +344,23 @@ class BridgeTest(unittest.TestCase):
     def test_explicit_date_questions_route_to_that_date(self):
         from archive_bridge import is_day_question
 
+        # The router and the fixture must agree on what counts as "future".
+        now = dt.datetime(2026, 12, 26, 18, 0)
+        class FixtureDate(dt.date):
+            @classmethod
+            def today(cls):
+                return now.date()
+
+        clock = SimpleNamespace(**vars(dt))
+        clock.date = FixtureDate
+        self.enterContext(patch("archive_bridge.dt", clock))
+
         friday = dt.datetime(2026, 12, 18, 15, 0)
         wednesday = dt.datetime(2026, 12, 16, 10, 0)
         this_wednesday = dt.datetime(2026, 12, 23, 9, 0)
         self.lab.day.record("下午三点开会。", "下午三点开会。", True, friday)
         self.lab.day.record("去海边捡贝壳。", "去海边捡贝壳。", True, wednesday)
         self.lab.day.record("上午去医院复查。", "上午去医院复查。", True, this_wednesday)
-        now = dt.datetime(2026, 12, 26, 18, 0)
         bridge = ArchiveBridge(self.lab, self.owner, days=7)
         # 8 days back is outside the 7-day window; the explicit date loads it.
         for q in ("上周五有什么安排", "12月18日有什么安排", "2026年12月18日有什么安排", "上周五说了什么"):

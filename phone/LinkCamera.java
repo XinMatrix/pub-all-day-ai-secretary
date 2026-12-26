@@ -1,7 +1,6 @@
 package top.xinmatrix.secretarylab;
 
 import android.Manifest;
-import android.app.Activity;
 import android.content.pm.PackageManager;
 import android.graphics.ImageFormat;
 import android.hardware.Camera;
@@ -15,7 +14,7 @@ import java.util.List;
 
 /** Local one-shot QR scanner. No camera frame or invitation is persisted. */
 @SuppressWarnings("deprecation")
-public class LinkCamera extends Activity implements SurfaceHolder.Callback {
+public class LinkCamera extends LocalPage implements SurfaceHolder.Callback {
     private SurfaceView surface;
     private TextView hint;
     private Camera camera;
@@ -34,15 +33,14 @@ public class LinkCamera extends Activity implements SurfaceHolder.Callback {
         hint.setTextColor(0xffefedff);
         hint.setGravity(Gravity.CENTER);
         hint.setPadding(32,60,32,40);
-        hint.setText(getIntent().getBooleanExtra("obs",false)?"对准电脑上的 OBS 接收码":"扫描电脑上的二维码，连接并检查更新");
+        hint.setText(getIntent().getBooleanExtra("obs",false)?"对准电脑上的 OBS 接收码":"扫描电脑配对码，配对后自动检查版本");
         screen.addView(hint,-1,-2);
         surface=new SurfaceView(this);
         surface.getHolder().addCallback(this);
         screen.addView(surface,new LinearLayout.LayoutParams(-1,0,1));
-        Button cancel=new Button(this);
-        cancel.setText("返回");
-        cancel.setOnClickListener(v->finish());
-        screen.addView(cancel,-1,-2);
+        Button cancel=button(screen,"返回",v->finish());
+        LinearLayout.LayoutParams lp=(LinearLayout.LayoutParams)cancel.getLayoutParams();
+        lp.setMargins(dp(20),dp(16),dp(20),dp(20));
         setContentView(screen);
     }
 
