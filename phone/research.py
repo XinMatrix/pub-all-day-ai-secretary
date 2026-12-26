@@ -18,6 +18,15 @@ def owner_id(phone):
     return hashlib.sha256(phone.file.read_bytes()).hexdigest()[:24]
 
 
+def archive_result(found, query):
+    from conversation_reply import digest
+    reply = result(found.text, "\n".join(e.cite() for e in found.evidence))
+    short = digest(found, query)
+    if short:
+        reply["brief"] = short
+    return reply
+
+
 class Encoder:
     """Only cache embeddings and digest keys. Rebuild source metadata at every query."""
 
@@ -297,6 +306,46 @@ class Research:
         from diary_index import DiaryIndex
         return DiaryIndex(self.lab.day, owner_id(self.lab.phone)).mentions(prompt)
 
+    def ambient_match(self, owner, subject, field, items, now, refs):
+        """Read-only hint after structured lookup misses. Do not promote ambient speech to facts."""
+        from conversation_reply import ambient_topic, ambient_clause, spoken_clause, finish, UNCERTAIN
+        day = self.lab.day
+        topic = ambient_topic(subject, field, items)
+        if not self.archive_rag or not day or len(topic) < 2 or SECRET.search(field):
+            return None
+        found = self.archive_answer(topic, now, semantic=True)
+        if not found or found.status != "answered" or found.conflict:
+            return None
+        matches = {}
+        with day.lock:
+            for e in found.evidence:
+                if e.kind != "voice" or e.role != "support" or e.state != "observed":
+                    continue
+                path = day.path(e.at.date())
+                if path.parent.name != owner:
+                    return None
+                rows, start = day.directory(path)
+                row = next((r for r in rows if e.ref == f"voice-{e.at:%Y%m%d}-{r.uid}"), None)
+                if not row or row.source not in ("听到", "AI") or row.kind != "日常" or row.title == "未提取":
+                    continue
+                raw = day.original(path, start, row)
+                fragment = ambient_clause(raw, topic, field, items)
+                if fragment:
+                    matches[fragment] = e
+        if not matches or owner_id(self.lab.phone) != owner:
+            return None
+        if len(matches) > 1:
+            return result(UNCERTAIN, "\n".join(e.cite() for e in matches.values()))
+        fragment, evidence = next(iter(matches.items()))
+        if refs is not None:
+            refs.append(SourceTimes(evidence.when(), evidence.when(), now))
+        answer = result(fragment, evidence.cite())
+        short = spoken_clause(fragment, observed=True)
+        if not short.startswith(("提到的是", "之前听到的是")):
+            short = "之前提到，" + short
+        answer["brief"] = finish(short)
+        return answer
+
     def local_lookup(self, prompt, now, *, scope=None, refs=None):
         """Generic local-only lookup for an AI-chosen archive query.
 
@@ -334,8 +383,10 @@ class Research:
                     entry = index.facts(prompt, scope.get("field", ""),
                                         store.relations if store else None, items=view == "items",
                                         encoder=self.encoder)
-            if entry or view != "items":
+            if entry or view == "history":
                 return result(*entry) if entry else None
+            if view == "facts":
+                return self.ambient_match(owner, prompt, scope.get("field", ""), False, now, refs)
         if view == "catalog":
             if not self.document_dir:
                 return None
@@ -346,10 +397,8 @@ class Research:
             return result(*doc) if doc else None
         if view == "items":
             store = self.active_relations(owner)
-            if store is None:
-                return None
-            item = store.lookup_item(prompt)
-            return result(*item) if item else None
+            item = store.lookup_item(prompt) if store else None
+            return result(*item) if item else self.ambient_match(owner, prompt, "", True, now, refs)
         found = None
         if self.archive_rag:
             try:
@@ -365,7 +414,7 @@ class Research:
             if refs is not None and len(found.evidence) == 1 and found.evidence[0].kind == "voice":
                 at = found.evidence[0].when()
                 refs.append(SourceTimes(at, at, now))
-            return result(found.text, "\n".join(e.cite() for e in found.evidence))
+            return archive_result(found, prompt)
         if view in WINDOWS:
             return None
         if view in (None, "search"):
@@ -703,7 +752,7 @@ class Research:
                             doc = None
                         if doc:
                             return result(doc[0], doc[1]), None
-                    reply = result(found.text, "\n".join(e.cite() for e in found.evidence))
+                    reply = archive_result(found, intent.query)
                     return reply, None
                 if self.document_dir:
                     try:

@@ -162,14 +162,29 @@ public class Mic extends Service {
         return START_NOT_STICKY;
     }
 
+    static List<Voice> voiceOrder(Set<Voice> voices,String preferred,String system){
+        ArrayList<Voice> local=new ArrayList<>();
+        if(voices!=null)for(Voice v:voices)
+            if(!v.isNetworkConnectionRequired() && "zh".equals(v.getLocale().getLanguage()))local.add(v);
+        local.sort(Comparator.comparingInt((Voice v)->v.getName().equals(preferred)?0:
+                v.getName().equals(system)?1:"CN".equals(v.getLocale().getCountry())?2:3)
+            .thenComparing(Voice::getName));
+        return local;
+    }
     private void setupVoice() {
         engine=new TextToSpeech(this,status->ui.post(()->{
             if(finished || engine==null || status!=TextToSpeech.SUCCESS) return;
             if(device!=null)engine.setOnUtteranceProgressListener(device);
-            Set<Voice> voices=engine.getVoices();
-            if(voices!=null) for(Voice v:voices){
-                if(!v.isNetworkConnectionRequired() && "zh".equals(v.getLocale().getLanguage())
-                   && engine.setVoice(v)==TextToSpeech.SUCCESS){ready=true;break;}
+            android.content.SharedPreferences prefs=getSharedPreferences("local-voice",MODE_PRIVATE);
+            String previous=prefs.getString("speaker","");
+            Voice system=engine.getDefaultVoice();
+            for(Voice v:voiceOrder(engine.getVoices(),previous,system==null?"":system.getName())){
+                if(engine.setVoice(v)==TextToSpeech.SUCCESS){
+                    ready=true;
+                    if(previous.isEmpty())prefs.edit().putString("speaker",v.getName()).apply();
+                    else if(!previous.equals(v.getName()))log("上次音色不可用，本次使用备用中文语音");
+                    break;
+                }
             }
             log(ready?"本地中文播报就绪":"未找到离线中文语音，使用文字回复");
         }));
@@ -491,7 +506,7 @@ public class Mic extends Service {
                     }
                     if(event.has("spoken") || event.has("revise")) {
                         int clip=event.optInt("clip_id",-1);
-                        if(clip>=0 && clip<lastWake) continue;
+                        if(clip>=0 && clip<lastWake && !recordMode) continue;
                         if(event.has("spoken")) {
                             String caption=event.optString("display",event.getString("spoken"));
                             SpeechLog.append(this,false,caption,recordMode,clip>0?session+clip:null);

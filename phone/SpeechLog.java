@@ -4,21 +4,24 @@ import android.content.Context;
 import android.widget.Toast;
 import org.json.*;
 
-/** A bounded display history, independent of memory retrieval and phone sync. */
+/** Phone-only history. A small hot page and immutable, encrypted older pages. */
 final class SpeechLog {
     static final int LIMIT=200;
     static volatile long revision=1;
     private static JSONArray transientRows=new JSONArray();
     private static boolean warned,temporaryRound;
+    static volatile int olderPages;
+    static volatile int requested;
 
     // The same serial executor orders the wake boundary before its first transcript.
-    // Keep the encrypted rows for the existing retention period, but only show this round.
+    // Boundaries stop late edits, never hide earlier rounds.
     static void beginRound(Context context,boolean keep) {
         Context c=context.getApplicationContext();
         NoteStore.IO.execute(()->{
             try {
                 transientRows=new JSONArray();
                 temporaryRound=!keep;
+                requested=0;
                 if(keep) {
                     NoteStore store=new NoteStore(c,true);
                     JSONArray saved=store.load();
@@ -46,6 +49,14 @@ final class SpeechLog {
     }
 
     static void append(Context context,boolean answer,String text,boolean keep,String key) {
+        write(context,answer,text,keep,key,"","");
+    }
+
+    static void reply(Context context,String summary,boolean keep,String full,String sources){
+        write(context,true,summary,keep,null,full.equals(summary)?"":full,sources);
+    }
+
+    private static void write(Context context,boolean answer,String text,boolean keep,String key,String detail,String sources) {
         if(text.trim().isEmpty()) return;
         Context c=context.getApplicationContext();
         if(!keep && (!Assistant.visible || !Assistant.unlocked(c))) return;
@@ -55,8 +66,22 @@ final class SpeechLog {
                 if(!keep && (!Assistant.visible || screen!=Assistant.screen || !Assistant.unlocked(c))) return;
                 NoteStore store=keep?new NoteStore(c,true):null;
                 JSONArray rows=keep?store.load():transientRows;
-                while(rows.length()>=LIMIT) rows.remove(0);
-                rows.put(new JSONObject().put("answer",answer).put("text",text).put("caption",key));
+                if(keep && rows.length()>=LIMIT){
+                    int page=rows.getJSONObject(0).optInt("older")+1;
+                    JSONArray prior=new JSONArray(),tail=new JSONArray();
+                    for(int i=0;i<rows.length();i++)(i<LIMIT/2?prior:tail).put(rows.get(i));
+                    // Commit older rows before moving the pointer in the live page.
+                    NoteStore.speechPage(c,page).save(prior);
+                    tail.getJSONObject(0).put("older",page);
+                    rows=tail;
+                    if(requested>0)requested++;
+                }
+                if(!keep)while(rows.length()>=LIMIT)rows.remove(0);
+                JSONObject row=new JSONObject().put("answer",answer).put("text",text).put("caption",key)
+                    .put("at",System.currentTimeMillis());
+                if(!detail.isEmpty())row.put("detail",detail);
+                if(!sources.isEmpty())row.put("sources",sources);
+                rows.put(row);
                 if(keep) store.save(rows);
                 warned=false;
                 revision++;
@@ -93,7 +118,12 @@ final class SpeechLog {
                 new NoteStore(c,true).save(new JSONArray());
                 transientRows=new JSONArray();
                 temporaryRound=false;
+                requested=olderPages=0;
                 revision++;
+                java.io.File[] files=c.getNoBackupFilesDir().listFiles();
+                if(files==null)throw new java.io.IOException();
+                for(java.io.File f:files)if(f.getName().matches("speech[.]v1[.]page[.][0-9]+([.](bak|new))?")
+                        && !f.delete())throw new java.io.IOException();
             } catch(Exception e) {failed(c);}
         });
     }
@@ -108,11 +138,14 @@ final class SpeechLog {
             JSONArray items=new JSONArray();
             try {
                 JSONArray saved=temporaryRound?new JSONArray():new NoteStore(c,true).load();
-                int first=saved.length();
-                while(first>0 && !saved.getJSONObject(first-1).optBoolean("endOfRound")) first--;
-                first=Math.max(first,saved.length()+transientRows.length()-LIMIT);
-                for(int i=first;i<saved.length();i++)
-                    items.put(saved.get(i));
+                int last=saved.length()>0?saved.getJSONObject(0).optInt("older"):0;
+                int count=Math.min(requested,last);
+                olderPages=last-count;
+                for(int pageId=last-count+1;pageId<=last;pageId++){
+                    JSONArray old=NoteStore.speechPage(c,pageId).load();
+                    for(int i=0;i<old.length();i++)items.put(old.get(i));
+                }
+                for(int i=0;i<saved.length();i++)items.put(saved.get(i));
                 for(int i=0;i<transientRows.length();i++) items.put(transientRows.get(i));
             } catch(Exception e) {failed(c);}
             Assistant.UI.post(()->page.present(screen,version,items));

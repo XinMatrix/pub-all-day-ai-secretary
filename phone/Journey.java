@@ -33,6 +33,8 @@ public final class Journey extends Service implements LocationListener, SensorEv
                 boolean stopped=c.stopService(new Intent(c,Journey.class));
                 String message=stopped?"已停止行程记录。":"没有正在运行的行程记录。";
                 Assistant.display(turn,message,null);
+                SpeechLog.append(c,true,message,true);
+                Assistant.inHistory=true;
                 if(speak!=null)speak.accept(message);
                 return;
             }
@@ -69,6 +71,7 @@ public final class Journey extends Service implements LocationListener, SensorEv
                           }).show();
                     }).show();
                 if(speak!=null)speak.accept("请在手机上选择间隔并确认。");
+                SpeechLog.append(c,true,"请在手机上选择间隔并确认。",true);
                 return;
             }
             if("trip_clear".equals(kind)){
@@ -100,6 +103,7 @@ public final class Journey extends Service implements LocationListener, SensorEv
                     Assistant.UI.post(()->{
                         if(!live.getAsBoolean() || turn!=Assistant.screen || page!=a || !Assistant.unlocked(c))return;
                         Assistant.display(turn,out[0]+out[1],null);
+                        SpeechLog.append(c,true,out[0],true);
                         if(speak!=null)speak.accept(out[0]);
                     });
                 }catch(Exception err){toast(c,"行程数据无法读取。");}

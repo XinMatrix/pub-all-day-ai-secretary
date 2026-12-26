@@ -9,13 +9,14 @@ import java.util.concurrent.*;
 import java.util.function.*;
 import org.json.*;
 
-/** Personal results stay on the handset. Never put them into audio chat history. */
+/** Local display history stays on the handset, separate from model conversation context. */
 final class Assistant {
     static final ExecutorService NETWORK=Executors.newSingleThreadExecutor();
     static final Handler UI=new Handler(Looper.getMainLooper());
     static volatile String last="",sources="";
     static volatile long screen;
     static volatile boolean visible;
+    static volatile boolean inHistory;
     static volatile JSONObject selected;
     static volatile PhoneData.Result reading;
     static volatile long until;
@@ -23,6 +24,7 @@ final class Assistant {
     static void clear() {
         screen++;
         last=sources="";
+        inHistory=false;
         selected=null;
         reading=null;
         draft=null;
@@ -33,6 +35,7 @@ final class Assistant {
         reading=null;
         selected=match;
         sources="";
+        inHistory=false;
         last=reply;
         until=SystemClock.elapsedRealtime()+60000;
     }
@@ -229,6 +232,7 @@ final class Assistant {
                        Consumer<String> speak) {
         Context c=context.getApplicationContext();
         long turn=screen;
+        final boolean keep=!voice || Mic.recordMode;
         if ("phone".equals(task.optString("action"))) {
             if(task.optString("kind").startsWith("trip_")){
                 if(!task.optBoolean("ambient") && live.getAsBoolean())
@@ -250,6 +254,7 @@ final class Assistant {
             UI.post(() -> {
                 if (quiet || !live.getAsBoolean()) return;
                 if (task.optBoolean("private") && (!visible || turn!=screen || !unlocked(c))) {
+                    SpeechLog.append(c,true,"请解锁并打开秘书，再查询个人资料。",keep);
                     if (voice && speak!=null) speak.accept("请解锁并打开秘书，再查询个人资料。");
                     return;
                 }
@@ -258,18 +263,30 @@ final class Assistant {
                     if (voice && speak!=null) speak.accept("请打开手机上的秘书，再让我写一次草稿。");
                     return;
                 }
+                String shortReply=reply;
+                String refs="";
+                boolean result="result".equals(task.optString("action"));
+                if(result && !task.has("revisions")){
+                    String brief=task.optString("brief").trim();
+                    if(!brief.isEmpty())shortReply=brief;
+                    refs=task.optString("sources");
+                }
+                if("recall".equals(task.optString("action")) && found[0]!=null){
+                    JSONObject fact=found[0].optJSONObject("fact");
+                    if(fact!=null && !fact.optString("value").isEmpty())
+                        shortReply=fact.optString("subject")+"的"+fact.optString("field")+"是"+fact.optString("value")+"。";
+                    else if(reply.length()>80)shortReply="找到了这条记忆，完整内容在手机上。";
+                }
+                SpeechLog.reply(c,shortReply,keep,reply,refs);
                 if (turn==screen && visible && unlocked(c)) {
                     if ("draft".equals(task.optString("action"))) {
                         expiry=SystemClock.elapsedRealtime()+180000;
                         draft=task;
                     }
-                    display(turn,reply,found[0]);
-                    if("result".equals(task.optString("action")) && task.has("sources")){
-                        sources=task.optString("sources");
-                        if(!sources.isEmpty()) last=reply+"\n\n查看出处  ›";
-                    }
+                    display(turn,shortReply,found[0]);
+                    inHistory=found[0]==null && draft==null;
                 }
-                if (voice && speak!=null) speak.accept(reply);
+                if (voice && speak!=null) speak.accept(shortReply);
             });
         });
     }

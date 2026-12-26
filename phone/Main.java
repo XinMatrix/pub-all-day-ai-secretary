@@ -54,7 +54,18 @@ public class Main extends LocalPage {
             text.setLayoutParams(style);
             text.setBackground(answer?null:surface("#29283A",19));
             text.setPadding(dp(answer?3:16),dp(11),dp(answer?3:16),dp(11));
-            text.setText(entry.optString("text"));
+            boolean details=entry.has("sources") || entry.has("detail");
+            String stamp=entry.has("at")?new java.text.SimpleDateFormat("MM-dd HH:mm",java.util.Locale.CHINA)
+                .format(new java.util.Date(entry.optLong("at"))):"";
+            String body=entry.optString("text");
+            String footer=stamp+(details?(entry.has("sources")?"    查看详情与出处  ›":"    展开全文  ›"):"");
+            SpannableString msg=new SpannableString(footer.isEmpty()?body:body+"\n"+footer);
+            if(!footer.isEmpty()){
+                msg.setSpan(new android.text.style.RelativeSizeSpan(0.72f),body.length()+1,msg.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                msg.setSpan(new android.text.style.ForegroundColorSpan(Color.parseColor(details?ACCENT:MUTED)),
+                    body.length()+1,msg.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            text.setText(msg);
             return row;
         }
     }
@@ -64,10 +75,14 @@ public class Main extends LocalPage {
         loading=false;
         if(version!=SpeechLog.revision || !Assistant.visible || !Assistant.unlocked(this)) return;
         boolean follow=lines.getCount()==0 || history.getLastVisiblePosition()>=lines.getCount()-1;
+        int previous=lines.getCount(),first=history.getFirstVisiblePosition();
+        int top=history.getChildCount()==0?0:history.getChildAt(0).getTop()-history.getPaddingTop();
         displayed=version;
         lines.data=items;
         lines.notifyDataSetChanged();
         if(follow && items.length()>0) history.setSelection(items.length()-1);
+        else if(items.length()-previous>=SpeechLog.LIMIT/2)
+            history.setSelectionFromTop(first+items.length()-previous,top);
     }
 
     private void hideConversation() {
@@ -134,6 +149,29 @@ public class Main extends LocalPage {
         content.addView(light,new FrameLayout.LayoutParams(-1,dp(270),Gravity.CENTER));
         history=new ListView(this);
         history.setAdapter(lines);
+        history.setOnItemClickListener((p,v,i,id)->{
+            org.json.JSONObject row=lines.data.optJSONObject(i);
+            if(row==null || !Assistant.visible || !Assistant.unlocked(this))return;
+            if(row.has("detail") || row.has("sources")){
+                String full=row.optString("detail",row.optString("text"));
+                String sources=row.optString("sources");
+                showSources(full+(sources.isEmpty()?"":"\n\n出处\n"+sources));
+            }
+        });
+        history.setOnScrollListener(new AbsListView.OnScrollListener(){
+            boolean browsing;
+            public void onScrollStateChanged(AbsListView v,int state){
+                browsing=state!=SCROLL_STATE_IDLE;
+                if(browsing)onScroll(v,history.getFirstVisiblePosition(),0,lines.getCount());
+            }
+            public void onScroll(AbsListView v,int first,int count,int total){
+                if(browsing && first<=1 && total>0 && !loading && displayed==SpeechLog.revision
+                        && SpeechLog.olderPages>0 && Assistant.visible && Assistant.unlocked(Main.this)){
+                    SpeechLog.requested++;
+                    SpeechLog.revision++;
+                }
+            }
+        });
         history.setDivider(null);
         history.setSelector(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
         history.setVerticalScrollBarEnabled(false);
@@ -198,7 +236,7 @@ public class Main extends LocalPage {
         text.setPadding(dp(22),dp(12),dp(22),dp(16));
         ScrollView page=new ScrollView(this);
         page.addView(text);
-        privateDialog=new AlertDialog.Builder(this).setTitle("回答出处").setView(page)
+        privateDialog=new AlertDialog.Builder(this).setTitle("回答详情").setView(page)
             .setPositiveButton("关闭",null).create();
         privateDialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         privateDialog.show();
@@ -213,7 +251,7 @@ public class Main extends LocalPage {
         input.setSaveEnabled(false);
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(480)});
         privateDialog=new AlertDialog.Builder(this).setTitle("搜索与记忆")
-            .setMessage("“查记忆”只查本机。“联网查”会把搜索词或公开链接发给 DeepSeek，按量计费。请勿输入密钥、私人链接或隐私资料。")
+            .setMessage("问题、回答及出处保存在本机加密聊天记录中。“查记忆”只查本机。“联网查”会把搜索词或公开链接发给 DeepSeek，按量计费。请勿输入密钥、私人链接或隐私资料。")
             .setView(input).setNegativeButton("取消",null)
             .setNeutralButton("查记忆",(d,w)->askFor(input,false))
             .setPositiveButton("联网查",(d,w)->askFor(input,true)).create();
@@ -322,7 +360,7 @@ public class Main extends LocalPage {
         if (!ready()) return;
         Assistant.clear();
         if(headsetSelected){consent(true);return;}
-        if (choices.getBoolean("voice32",false)) { permit(defaultMode()); return; }
+        if (choices.getBoolean("voice54",false)) { permit(defaultMode()); return; }
         consent(true);
     }
 
@@ -340,10 +378,10 @@ public class Main extends LocalPage {
         ai.setText("常驻 AI 整理日记（额外计费）");
         ai.setChecked(dailyEnabled());
         new AlertDialog.Builder(this).setTitle(start?"开始聆听？":"后台 AI 整理")
-            .setMessage((start && headsetSelected?"将持续使用耳麦板收音和播报，退出此页后仍会聆听，点停止聆听才会结束。":"")+audioNotice()+"电脑开启归档时，加密保存录音、文字和按天索引，未唤醒的话也能跨轮查询，可能包含旁人的话。手机加密保留最近 200 条转写和普通回答。离线只补存录音。\n\n默认开启并记住选择。未唤醒的转写会另发给 DeepSeek 提取主题和待确认事项。退出对话后继续整理，停止聆听后只处理已排队的片段。关闭后使用本地索引。")
+            .setMessage((start && headsetSelected?"将持续使用耳麦板收音和播报，退出此页后仍会聆听，点停止聆听才会结束。":"")+audioNotice()+"电脑开启归档时，加密保存录音、文字和按天索引，未唤醒的话也能跨轮查询，可能包含旁人的话。手机加密保存日常转写、问答和出处，跨轮保留直到你清除聊天记录。上滑查看历史，点回答查看详情。离线只补存录音。\n\n默认开启并记住选择。未唤醒的转写会另发给 DeepSeek 提取主题和待确认事项。退出对话后继续整理，停止聆听后只处理已排队的片段。关闭后使用本地索引。")
             .setView(ai).setNeutralButton("权限",(d,w) -> open(Info.class)).setNegativeButton("取消",null)
             .setPositiveButton(start?"同意并开始":"保存",(d,w) -> {
-                choices.edit().putBoolean("dailyAI30",ai.isChecked()).putBoolean("voice32",start || choices.getBoolean("voice32",false)).apply();
+                choices.edit().putBoolean("dailyAI30",ai.isChecked()).putBoolean("voice54",start || choices.getBoolean("voice54",false)).apply();
                 if(start) permit(defaultMode());
             }).show();
     }
@@ -402,7 +440,7 @@ public class Main extends LocalPage {
                     !Assistant.last.isEmpty() && now>=Assistant.until) Assistant.clear();
             phoneActions.expire();
             shown=Assistant.draft;
-            String answer=unlocked?Assistant.last:"";
+            String answer=unlocked && !Assistant.inHistory?Assistant.last:"";
             if(unlocked && shown!=null) answer+="\n"+shown.optString("body");
             update(response,answer);
             response.setVisibility(answer.isEmpty()?View.GONE:View.VISIBLE);
@@ -459,6 +497,7 @@ public class Main extends LocalPage {
         Assistant.clear();
         hideConversation();
         SpeechLog.clearTemporary();
+        SpeechLog.requested=0;
         shown=null;
         actions.setVisibility(View.GONE);
         super.onPause();

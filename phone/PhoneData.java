@@ -205,7 +205,9 @@ final class PhoneData {
                 boolean selectable=valid && "ok".equals(result.status) && !"notifications".equals(kind);
                 Assistant.display(turn,valid?result.render()+(selectable?"\n\n轻点选择操作":""):"查询已过期，请重试。",null);
                 if (selectable) Assistant.reading=result;
-                if (speak!=null) speak.accept(valid && "ok".equals(result.status)?"结果已显示在手机上。":"请查看手机提示。");
+                String notice=valid && "ok".equals(result.status)?"结果已显示在手机上。":"请查看手机提示。";
+                SpeechLog.append(c,true,notice,true);
+                if (speak!=null) speak.accept(notice);
             });
         });
     }

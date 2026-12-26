@@ -28,6 +28,7 @@ from trusted_phone import TrustedPhone, VOICE_MODES, DAY_MODES, RESEARCH_MODES
 from research import Research, Followup, owner_id
 import web_answer
 import diary_semantics
+from conversation_reply import present
 from voice_local_router import lookup_plan
 from diary_index import DiaryIndex
 from aiohttp import web
@@ -412,7 +413,7 @@ class Lab:
                     audit.record("archive", "result", reason="local_search")
                 except Exception:
                     self.note("工具审计写入失败，已继续")
-            return reply
+            return present(reply,task.get("focus") or task.get("query",""),task.get("view",""))
         if task["action"] == "personal" and self.secretary:
             result = await self.secretary.mobile(task, self.desk)
         else:
@@ -476,6 +477,7 @@ class Lab:
                         # A signed read-only question never falls through to the tool dispatcher.
                         reply,_ = await self.research.answer(client,prompt,datetime.datetime.now(),
                                                              token_counts,typed=True)
+                        reply = present(reply,prompt)
                         writer.write((json.dumps(reply,ensure_ascii=False)+"\n").encode())
                         return
                     request_time = datetime.datetime.now()
@@ -498,7 +500,7 @@ class Lab:
                 task = blocked or await self.run_task(result)
             else:
                 task = await self.run_task(result)
-            writer.write((json.dumps(task, ensure_ascii=False)+"\n").encode())
+            writer.write((json.dumps(present(task,prompt), ensure_ascii=False)+"\n").encode())
         except (aiohttp.ClientError, asyncio.TimeoutError) as err:
             self.note("文字请求失败 · " + cloud_link.diagnostic(err))
             message = cloud_link.failure(err, "文字请求").replace("语音服务", "问答服务")
@@ -932,6 +934,8 @@ class Lab:
                 writer.write((json.dumps(msg, ensure_ascii=False) + "\n").encode())
 
         async def send(obj):
+            if "assistant" in obj:
+                obj = dict(obj, assistant=present(obj["assistant"]))
             writer.write((json.dumps(obj, ensure_ascii=False) + "\n").encode())
             await asyncio.wait_for(writer.drain(), 3)
 

@@ -19,6 +19,7 @@ final class Tasks {
         long turn=Assistant.screen;
         Assistant.sending=true;
         String mode=readOnly?"ask/1":selected==null?"text/1":"confirm/1";
+        SpeechLog.append(c,false,selected==null?text:"确认保存草稿",true);
         if(readOnly) Assistant.display(turn,"正在查找资料…",null);
         Assistant.NETWORK.execute(() -> {
             try (SSLSocket socket=Peer.connect(c,unused -> {})) {
@@ -27,7 +28,7 @@ final class Tasks {
                 BufferedReader in=new BufferedReader(new InputStreamReader(socket.getInputStream(),StandardCharsets.UTF_8));
                 String ack=Peer.authenticate(in,out,mode);
                 if (!("READY "+mode).equals(ack)) {
-                    show(turn,"BUSY".equals(ack)?"电脑正忙，请稍后再试。":"电脑还没准备好，请检查连接。");
+                    show(c,turn,"BUSY".equals(ack)?"电脑正忙，请稍后再试。":"电脑还没准备好，请检查连接。");
                     return;
                 }
                 JSONObject request=selected==null?new JSONObject().put("text",text):
@@ -44,12 +45,14 @@ final class Tasks {
                     Assistant.UI.post(() -> {
                         if (selected!=Assistant.draft) return;
                         Assistant.draft=null;
+                        SpeechLog.append(c,true,receipt,true);
                         Assistant.display(turn,receipt,null);
+                        Assistant.inHistory=true;
                     });
                 } else if (turn==Assistant.screen) {
                     Assistant.accept(c,new JSONObject(response),false,() -> turn==Assistant.screen,null);
                 }
-            } catch (Exception e) { show(turn,"暂时联系不上电脑，请稍后再试。"); }
+            } catch (Exception e) { show(c,turn,"暂时联系不上电脑，请稍后再试。"); }
             finally { Assistant.sending=false; }
         });
     }
@@ -65,7 +68,13 @@ final class Tasks {
         } catch (Exception e) { return "（不可用）"; }
     }
 
-    private static void show(long turn,String message) {
-        Assistant.UI.post(() -> Assistant.display(turn,message,null));
+    private static void show(android.content.Context c,long turn,String message) {
+        SpeechLog.append(c,true,message,true);
+        Assistant.UI.post(() -> {
+            if(turn==Assistant.screen){
+                Assistant.display(turn,message,null);
+                Assistant.inHistory=true;
+            }
+        });
     }
 }

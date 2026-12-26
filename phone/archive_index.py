@@ -128,7 +128,7 @@ class ArchiveIndex:
             if routed is not None:
                 return routed
         self.sync(now)
-        from archive_rag import EvidenceItem, Result
+        from archive_rag import EvidenceItem, Result, _snippet, _tokens
 
         hits = self.index.search(self.scope, question, mode="hybrid", limit=self.max_evidence)
         if not hits:
@@ -141,7 +141,7 @@ class ArchiveIndex:
                 said_at=e.record.at if e.record.kind == "voice" else None,
                 due=e.record.due,
                 state=e.record.state,
-                excerpt=" ".join(e.record.text.split())[:120],
+                excerpt=_snippet(e.record.text, _tokens(question), cap=120),
                 role="support",
                 revision=e.record.revision,
             )
