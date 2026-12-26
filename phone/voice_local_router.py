@@ -51,6 +51,13 @@ def local_intent(prompt, *, relations=False):
         return None
     if is_day_question(q):
         return q
+    # "电脑里有哪些文档" / "文档列表": a local list of page titles only.
+    try:
+        from web_answer import DOC_LIST
+        if DOC_LIST.match(q):
+            return q
+    except Exception:
+        pass
     if relations and _relation_question(q):
         return q
     # "查记忆 今天有什么安排" / "只查本地，今天日记简介": the local prefix itself

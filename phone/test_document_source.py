@@ -147,6 +147,33 @@ class ResearchDocumentWiring(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("三百元", answer.get("text", ""))
             remote.assert_not_called()
 
+    async def test_voice_document_list_questions_answer_titles_only(self):
+        r = research.Research(self.lab, archive_rag=True)
+        r.document_dir = self.docs
+        with patch("research.lookup", new_callable=AsyncMock) as remote:
+            for q in ("电脑里有哪些文档", "我有哪些文档", "文档列表", "电脑上存了哪些文件",
+                      "查记忆 电脑里有哪些文档", "查文档 电脑里有哪些文档", "电脑里有哪些文档？"):
+                answer, _ = await r.answer(None, q, NOW, lambda *a: None, typed=True)
+                self.assertIn("样品发票", answer["text"], q)
+                self.assertIn("1 页", answer["text"], q)
+                self.assertNotIn("三百元", answer["text"], q)   # titles only, not page text
+                self.assertIn("doc/invoice", answer["sources"], q)
+            remote.assert_not_called()
+        # Empty documents dir -> says so rather than inventing.
+        empty = self.root / "empty-docs"
+        empty.mkdir()
+        r2 = research.Research(self.lab, archive_rag=True)
+        r2.document_dir = empty
+        with patch("research.lookup", new_callable=AsyncMock) as remote:
+            answer, _ = await r2.answer(None, "电脑里有哪些文档", NOW, lambda *a: None, typed=True)
+            self.assertIn("还没有", answer["text"])
+            remote.assert_not_called()
+        # Another owner sees nothing of this owner's documents.
+        from document_source import document_list_answer
+        text, cites = document_list_answer(self.docs, "another-owner")
+        self.assertIn("还没有", text)
+        self.assertEqual(cites, "")
+
     async def test_no_document_dir_keeps_old_behaviour(self):
         r = research.Research(self.lab, archive_rag=True)
         self.assertIsNone(r.document_dir)

@@ -111,6 +111,20 @@ def list_documents(documents_dir, owner, *, limit=50):
             "errors": stats["errors"], "documents": ordered}
 
 
+def document_list_answer(documents_dir, owner, limit=20):
+    """Voice/typed answer to "电脑里有哪些文档": titles/pages/dates only."""
+    info = list_documents(documents_dir, owner, limit=limit)
+    docs = info["documents"]
+    if not docs:
+        return "电脑上还没有当前手机可查的文档。把文件转进文档目录后再问我。", ""
+    shown = docs[:limit]
+    parts = [f"《{d['title']}》{d['pages']} 页" for d in shown]
+    more = f"（还有 {len(docs) - len(shown)} 份未列出）" if len(docs) > len(shown) else ""
+    text = f"电脑上有 {len(docs)} 份可查的文档：{'；'.join(parts)}{more}。要问内容可以说「查文档 关键词」。"
+    cites = "\n".join(f"[doc/{d['doc_id']} · {d['title']} · {d['at'][:10]}]" for d in shown)
+    return text, cites
+
+
 def purge_owner_documents(documents_dir, owner):
     """Remove one owner's extracted document pages after unpairing.
 

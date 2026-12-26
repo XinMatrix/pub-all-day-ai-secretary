@@ -478,6 +478,28 @@ class Research:
                     got = None
                 if got:
                     return result(got[0], got[1]), None
+        if self.document_dir:
+            # "电脑里有哪些文档" / "文档列表": answer with titles/pages/dates only
+            # (no page text, current owner only), before any archive/web route.
+            from web_answer import DOC_LIST, LOCAL, DOCUMENT
+            from document_source import document_list_answer
+
+            list_q = prompt.strip()
+            for prefix in (LOCAL, DOCUMENT):
+                candidate = prefix.sub("", list_q)
+                if candidate != list_q:
+                    list_q = candidate
+                    break
+            list_q = list_q.strip(" ，,。！？!?")
+            if DOC_LIST.match(prompt.strip()) or DOC_LIST.match(list_q):
+                try:
+                    listed = await asyncio.wait_for(
+                        asyncio.to_thread(document_list_answer, self.document_dir, owner_id(self.lab.phone)), 8
+                    )
+                except Exception:
+                    listed = None
+                if listed:
+                    return result(listed[0], listed[1]), None
         intent = plan(prompt)
         if not intent and self.archive_rag:
             # Opt-in: natural day-plan/diary/said/task questions are local
