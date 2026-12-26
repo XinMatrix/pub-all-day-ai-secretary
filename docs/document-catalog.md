@@ -110,3 +110,11 @@
 - `documents_cli.py` 新增 `list_owner_documents(documents_dir, owner)`（只读复用 `document_source.list_documents`，只标题/页数/日期，不含正文）与 `remove_document(documents_dir, owner, doc_id)`（只删 `<dir>/<owner>/<doc_id>.json`，owner 与 doc_id 白名单校验，拒绝 `../`/斜杠/超长；不存在返回 None）。
 - CLI 新增 `--list`（打印当前 owner 文档清单：id/页数/时间/标题）与 `--remove <doc_id>`；`--file` 仍是转换。实测转换 → `--list` 1 份/2 页 → `--remove` → `--list` 0 份。
 - 测试 `test_documents_cli.py` 新增 `test_list_and_remove_owner_documents`（另一 owner 不能列/删；坏 id/穿越被拒；删除幂等）。**注意**：移除只删已抽取的 JSON 文档页（`Documents/<owner>/` 下），不删原始 PDF/Word 源文件，也不动档案/记忆。
+
+## 追加：2026-12-26 早晨 · 语音问「电脑里有哪些文档」（S2/S10，手机不加按钮）
+
+- 0.49 手机菜单恢复纯净后，「电脑文档」清单页没有入口了。为了让这件事仍能直接用嘴问，新增本地意图 `DOC_LIST`（`web_answer.py`）：`电脑里有哪些文档`、`我有哪些文档`、`电脑上存了哪些文件`、`文档列表`、`文档清单`、`电脑文档`（以及前面带「查记忆 / 查文档 / 帮我」的变体）。
+- `document_source.document_list_answer(dir, owner)` 只返回当前 owner 的**标题/页数/日期**（用 `list_documents`），不返回正文；空目录时明确说「电脑上还没有当前手机可查的文档。把文件转进文档目录后再问我。」；`Research.answer` 在任何档案/网页路径之前处理它（本地、不调 `lookup`、不调模型）；`voice_local_router` 也把它当本地意图，语音路径不因 `plan()` 返回 None 而漏掉。
+- 测试：`test_document_source.py` 新增 `test_voice_document_list_questions_answer_titles_only`（7 种问法、只含标题不含正文、来源含 `doc/invoice`、空目录说还没有、另一 owner 看不到）；`test_voice_local_router.py` 增「电脑里有哪些文档」「文档列表」2 例；相关 62 项通过。
+- **真实后台**（08:50:08 重启 PID 9644）：Documents 目录当前为空，`电脑里有哪些文档`/`我有哪些文档`/`文档列表` 均本地回答「电脑上还没有当前手机可查的文档。把文件转进文档目录后再问我。」，`lookup` 未被调用；临时合成文档里回答过「电脑上有 1 份可查的文档：《预算表》1 页」。
+- 仍未做：语音「删除某份文档」、语音改名；文档清单一次最多列 20 份（其余提示还有 N 份）。
