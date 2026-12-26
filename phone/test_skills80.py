@@ -48,6 +48,21 @@ class PersonalTest(unittest.TestCase):
                 plan({**obj, **patch})
         self.assertEqual(plan(dict(action="phone", kind="alarm", query=""))["kind"], "alarm")
 
+    def test_archive_action_carries_freeform_query(self):
+        # The model may decide any wording is about the user's own records and
+        # hand over a free-form query; no fixed phrase list is involved.
+        for q in ("今天要干啥", "一会要干嘛", "那份合同里写了什么", "我之前说过什么"):
+            got = plan(dict(action="archive", query=q), prompt=q)
+            self.assertEqual(got, {"action": "archive", "query": q})
+        for bad in (dict(action="archive", query=""), dict(action="archive"),
+                    dict(action="archive", query=123), dict(action="archive", query="x", terms=["a"]),
+                    dict(action="archive", query="x" * 500)):
+            with self.assertRaises(ValueError):
+                plan(bad)
+        # Passive/ambient extraction must never use it.
+        with self.assertRaises(ValueError):
+            plan(dict(action="archive", query="今天要干啥"), True, "今天要干啥")
+
     def test_facts_grounded_in_original_words(self):
         fact = dict(kind="place", subject="box", field="location", value="attic")
         obj = dict(action="remember", tags=["box"], fact=fact)

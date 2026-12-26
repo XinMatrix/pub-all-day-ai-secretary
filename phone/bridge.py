@@ -326,6 +326,31 @@ class Lab:
                     audio=bool(self.model and self.use_audio))
 
     async def run_task(self, task):
+        if task["action"] == "archive":
+            # S2: the model decided this is a question about the user's own
+            # records and gave a free-form query.  Answer locally (archive,
+            # documents) — no network, no extra model call.  Results are marked
+            # private so the phone only shows them when unlocked.
+            reply = None
+            if self.research is not None:
+                try:
+                    reply = await asyncio.to_thread(
+                        self.research.local_lookup, str(task.get("query", "")),
+                        datetime.datetime.now())
+                except Exception:
+                    reply = None
+            if reply is None:
+                reply = {"action": "result", "private": True,
+                         "text": "在获准的本地资料里没有查到可核对的记录，不能据此推测。",
+                         "sources": ""}
+            self.operations["archive"] += 1
+            audit = getattr(getattr(self, "desk", None), "audit", None)
+            if audit is not None:
+                try:
+                    audit.record("archive", "result", reason="local_search")
+                except Exception:
+                    self.note("工具审计写入失败，已继续")
+            return reply
         if task["action"] == "personal" and self.secretary:
             result = await self.secretary.mobile(task, self.desk)
         else:

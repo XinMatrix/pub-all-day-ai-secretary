@@ -241,6 +241,45 @@ class Research:
             )
             return bridge.ask(prompt, now)
 
+    def local_lookup(self, prompt, now):
+        """Generic local-only lookup for an AI-chosen archive query.
+
+        The model decides that the user's own wording ("今天要干啥", "一会
+        要干嘛", "之前那份合同里写了什么") means a personal-record question
+        and returns an ``archive`` action with a query.  This runs the same
+        local archive/documents retrieval as the typed paths (no network, no
+        model) and returns a ``result`` dict or None.  No fixed phrasing list.
+        """
+        if not isinstance(prompt, str) or not prompt.strip():
+            return None
+        prompt = prompt.strip()
+        if SECRET.search(prompt):
+            return None
+        found = None
+        if self.archive_rag:
+            try:
+                found = self.archive_answer(prompt, now)
+            except Exception:
+                found = None
+        if found is not None and found.status == "answered":
+            return result(found.text, "\n".join(e.cite() for e in found.evidence))
+        if self.document_dir:
+            try:
+                doc = self.document_answer(prompt)
+            except Exception:
+                doc = None
+            if doc:
+                return result(doc[0], doc[1])
+            if any(word in prompt for word in ("文档", "文件", "附件", "资料", "清单", "列表")):
+                try:
+                    from document_source import document_list_answer
+                    text, cites = document_list_answer(self.document_dir, owner_id(self.lab.phone))
+                except Exception:
+                    text, cites = "", ""
+                if text:
+                    return result(text, cites)
+        return None
+
     def document_answer(self, prompt):
         """Answer from explicitly extracted document pages for the paired owner.
 
