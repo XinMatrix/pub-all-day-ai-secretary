@@ -27,6 +27,7 @@ from day_book import DayBook, SourceTimes
 from trusted_phone import TrustedPhone, VOICE_MODES, DAY_MODES, RESEARCH_MODES
 from research import Research, Followup, owner_id
 import web_answer
+from voice_local_router import lookup_plan
 from aiohttp import web
 from conversation import ADDRESS, Conversation, Decision, SYSTEM, SYLLABLES, wake_prompt, direct_reply
 from wake import Model, Receipts
@@ -325,7 +326,7 @@ class Lab:
                     library=self.secretary is not None, cloud=bool(self.key), dialogue=dialogue_ready, wake=ADDRESS,
                     audio=bool(self.model and self.use_audio))
 
-    async def run_task(self, task):
+    async def run_task(self, task, *, refs=None):
         if task["action"] == "archive":
             # S2: the model decided this is a question about the user's own
             # records and gave a free-form query.  Answer locally (archive,
@@ -334,9 +335,15 @@ class Lab:
             reply = None
             if self.research is not None:
                 try:
+                    options = {}
+                    if "view" in task:
+                        from archive_request import filters
+                        options["scope"] = filters(task)
+                    if refs is not None:
+                        options["refs"] = refs
                     reply = await asyncio.to_thread(
                         self.research.local_lookup, str(task.get("query", "")),
-                        datetime.datetime.now())
+                        datetime.datetime.now(), **options)
                 except Exception:
                     reply = None
             if reply is None:
@@ -399,7 +406,12 @@ class Lab:
             self.cloud_session(True)
             try:
                 async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20, connect=5), trust_env=False) as client:
-                    if mode==b"ask/1":
+                    explicit = lookup_plan(prompt) if self.research and self.research.archive_rag else None
+                    if explicit and explicit.kind == "clarify":
+                        reply = web_answer.result(explicit.query)
+                        writer.write((json.dumps(reply,ensure_ascii=False)+"\n").encode())
+                        return
+                    if mode==b"ask/1" or (explicit and explicit.kind == "local"):
                         # A signed read-only question never falls through to the tool dispatcher.
                         reply,_ = await self.research.answer(client,prompt,datetime.datetime.now(),
                                                              token_counts,typed=True)
@@ -407,7 +419,7 @@ class Lab:
                         return
                     result = await skills80.reason(client, self.key,
                         [{"role": "user", "content": prompt}], False, self.usage, token_counts,
-                        personal=self.secretary is not None)
+                        personal=self.secretary is not None, archive=bool(self.research and self.research.archive_rag))
             finally:
                 self.cloud_session(False)
             if isinstance(result, Decision):
@@ -912,48 +924,27 @@ class Lab:
 
                     stamp = datetime.datetime.now() - datetime.timedelta(seconds=ts-closed)
 
+                    semantic = bool(research and getattr(research, "archive_rag", False))
+                    pending_diary = None
+
                     async def daily(prompt, raw):
-                        nonlocal source_times
+                        nonlocal source_times, pending_diary
                         if turn != generation:
                             return None
                         sources = []
                         followup = SourceTimes.followup(prompt, stamp, source_times)
                         reply = followup
                         task = None
-                        local_task = None
-                        if not reply and research and getattr(research, "archive_rag", False):
-                            # S2: short local questions ("今天有什么安排" and close
-                            # variants) are answered from the user's own archive
-                            # without a model call or a web search.  The answer
-                            # still falls through to diary recording and the
-                            # normal reply path below (no early return here).
-                            from voice_local_router import local_intent
-                            local_q = local_intent(prompt, relations=bool(getattr(research, "relations", None)))
-                            if local_q and turn == generation and not web_answer.plan(prompt):
-                                self.metrics.update(voice_status="正在核对本地资料", voice_error="")
-                                try:
-                                    local_task, _ = await research.answer(
-                                        client, local_q, stamp, token_counts, live=lambda: turn == generation
-                                    )
-                                except Exception:
-                                    local_task = None
-                                if local_task and turn == generation:
-                                    task = local_task
-                                    reply = local_task["text"]
                         if research:
-                            prompt=clarification.resolve(prompt,stamp)
-                        lookup = web_answer.plan(prompt) if research else None
-                        if not lookup and research and getattr(research, "archive_rag", False):
-                            # Opt-in: natural day-plan/diary/said/task questions
-                            # are local intents; archive_bridge answers them.
-                            from archive_bridge import is_day_question
-                            if is_day_question(prompt):
-                                lookup = web_answer.Plan("local", prompt.strip(" ，,。！?？"))
-                        archive_local = bool(
-                            research and getattr(research, "archive_rag", False)
-                            and lookup and lookup.kind == "local"
-                        )
-                        if not reply and day and not archive_local and (
+                            prompt = clarification.resolve(prompt, stamp)
+                        lookup = None
+                        if research:
+                            lookup = lookup_plan(prompt) if semantic else web_answer.plan(prompt)
+                        if not reply and semantic and lookup and lookup.kind == "clarify":
+                            task = web_answer.result(lookup.query)
+                            clarification.remember(task, prompt, stamp)
+                            reply = task["text"]
+                        if not reply and day and not semantic and (
                                 not lookup or lookup.kind=="local" and
                                 not web_answer.LOCAL.match(prompt)):
                             try:
@@ -969,11 +960,16 @@ class Lab:
                                     sources.append(ref)
                             except Exception:
                                 task=web_answer.result("暂时无法核实资料，请稍后再试。")
+                            if not task and lookup.kind == "local":
+                                task = web_answer.result("本地没有可核对的记录。")
                             if task:
                                 if turn==generation:
                                     clarification.remember(task,prompt,stamp)
                                 reply=task["text"]
-                        if day:
+                        if day and semantic and not reply and not lookup and not corrected:
+                            # Do not index the question as its own evidence while the model decides.
+                            pending_diary = (raw, prompt)
+                        elif day:
                             try:
                                 row = await asyncio.to_thread(day.record, raw, prompt, True, stamp,
                                                               speech_only=bool(reply or lookup))
@@ -996,7 +992,7 @@ class Lab:
                         return Decision("reply", "已在本机处理。", "已核对资料" if task else prompt)
 
                     async def assistant(client, messages, text):
-                        nonlocal phase
+                        nonlocal phase, source_times
                         if turn != generation:
                             return None
                         if not messages:
@@ -1009,19 +1005,50 @@ class Lab:
                                     self.note("记忆筛选繁忙，本段跳过")
                             return None
                         phase = "秘书意图"
-                        decision = await skills80.reason(client, self.key, messages, False, measured, token_counts,
-                                                         personal=self.secretary is not None, voice=True)
+                        decision = None
+                        confirmation = None
+                        try:
+                            decision = await skills80.reason(client, self.key, messages, False, measured, token_counts,
+                                                             personal=self.secretary is not None, voice=True,
+                                                             archive=semantic)
+                        finally:
+                            if pending_diary:
+                                raw, prompt = pending_diary
+                                question = (decision is None or isinstance(decision, dict) and
+                                            decision.get("action") in ("archive", "agenda", "recall", "personal", "phone"))
+                                try:
+                                    row = await asyncio.to_thread(day.record, raw, prompt, True, stamp,
+                                                                  speech_only=question)
+                                    if isinstance(decision, Decision) and decision.action == "reply":
+                                        confirmation = day.confirm(row, prompt)
+                                        if confirmation:
+                                            source_times = SourceTimes.from_rows(stamp.date(), [row], stamp)
+                                except Exception:
+                                    self.note("日记不可用，未写入明文")
                         if turn != generation:
                             return None
+                        if confirmation:
+                            await send({"assistant": web_answer.result(confirmation)})
+                            self.metrics["replies"] += 1
+                            return Decision("reply", "已在本机处理。", "已核对资料")
                         if isinstance(decision, Decision):
                             if decision.action == "reply":
                                 await deliver("回答 · " + decision.reply, decision.reply)
                             return decision
                         phase = "电脑工具"
-                        result = await self.run_task(decision)
+                        refs = []
+                        if decision["action"] == "archive":
+                            result = await self.run_task(decision, refs=refs)
+                        else:
+                            result = await self.run_task(decision)
                         if turn != generation:
                             return None
                         self.metrics["replies"] += 1
+                        if decision["action"] == "archive":
+                            source_times = refs[0] if refs else None
+                            self.metrics.update(voice_status="已在本机回答", voice_error="")
+                            await send({"assistant": result})
+                            return Decision("reply", "已在本机处理。", messages[-1]["content"])
                         self.metrics.update(voice_status="已交给手机处理", voice_error="")
                         await send({"assistant": result})
                         # Do not send device search results, tool output or drafts in later prompts.

@@ -111,7 +111,7 @@ class ArchiveIndex:
         self.bridge._now = now
         return self.index.search(self.scope, question, mode=mode, limit=limit, start=start, end=end, due=due, status=status)
 
-    def ask(self, question, now):
+    def ask(self, question, now, *, semantic=False):
         """Answer like ``ArchiveBridge.ask`` but keep the persistent index in sync.
 
         Day-plan/diary/tasks phrasings use the bridge's deterministic router
@@ -122,10 +122,11 @@ class ArchiveIndex:
         self.bridge._now = now
         # Explicit dated questions ("上周五…", "12月18日…") may reach one date
         # outside the normal lookback window; load it exactly like the bridge.
-        self.bridge._records = self.bridge._load(now, self.bridge._extra_dates(question, now))
-        routed = self.bridge._route(question, now)
-        if routed is not None:
-            return routed
+        if not semantic:
+            self.bridge._records = self.bridge._load(now, self.bridge._extra_dates(question, now))
+            routed = self.bridge._route(question, now)
+            if routed is not None:
+                return routed
         self.sync(now)
         from archive_rag import EvidenceItem, Result
 

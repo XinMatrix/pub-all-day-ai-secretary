@@ -164,6 +164,10 @@ class RelationsStore:
         name = item_name(prompt)
         if not name:
             return None
+        return self.lookup_item(name)
+
+    def lookup_item(self, name):
+        """Search an extracted item name, alias or tag, with no sentence matcher."""
         items = self.relations.find_items(name)
         # Exact name first, then alias/tag matches.
         exact = [i for i in items if i.name == name]

@@ -10,11 +10,8 @@ The production default is unchanged: ``Research`` only calls this bridge when
 deliberately small: it re-builds a bounded in-memory snapshot per question and
 uses the same second-read fingerprint check as ``archive_rag``.
 
-A small, explicit query router handles the natural ways people ask for the
-day's plan, diary overview, what they said, or today's reminders.  It returns
-real ArchiveRecords (never model-written text) and still passes them through
-the same owner check, second read and fingerprint check as every other answer.
-Anything it does not recognise goes to the normal RAG.
+Structured requests use window() or semantic search. The phrase router
+remains available for explicit offline commands and legacy queries.
 """
 
 from __future__ import annotations
@@ -355,12 +352,13 @@ class ArchiveBridge:
             pass
         return []
 
-    def _load(self, now, extra_dates=()):
+    def _load(self, now, extra_dates=(), *, only_dates=None):
         records = {}
         day = self.lab.day
         if day:
             remaining = 240
-            dates = [now.date() - dt.timedelta(days=i) for i in range(self.days)]
+            dates = ([now.date() - dt.timedelta(days=i) for i in range(self.days)]
+                     if only_dates is None else only_dates)
             # An explicit dated question ("上周五…", "12月18日…") may reach one
             # day outside the normal lookback window; load at most that one day.
             for extra in extra_dates:
@@ -492,11 +490,11 @@ class ArchiveBridge:
             found = _limit_period(found, window)
         return found
 
-    def _verify(self, records):
+    def _verify(self, records, *, unchanged=False):
         evidence = []
         for r in records:
             fresh = self._read(self.owner, r.id)
-            if fresh is None:
+            if fresh is None or (unchanged and fresh != r):
                 continue
             evidence.append(
                 EvidenceItem(
@@ -514,6 +512,58 @@ class ArchiveBridge:
                 )
             )
         return tuple(evidence[: self.max_evidence])
+
+    def window(self, now, view, start, end, slot=None):
+        """Filter by validated local times, without interpreting the user's words."""
+        self._now = now
+        start, end = map(dt.datetime.fromisoformat, (start, end))
+        if not dt.timedelta() < end - start <= dt.timedelta(days=31):
+            raise ValueError("Invalid archive interval")
+        last = (end - dt.timedelta(microseconds=1)).date()
+        days = (last - dt.timedelta(days=i) for i in range((last - start.date()).days + 1))
+        dates = [d for d in days if 0 <= (now.date() - d).days <= 180]
+        self._records = self._load(now, only_dates=dates if view != "tasks" else [])
+        def when(r):
+            return r.due if r.kind == "task" else r.at
+
+        def matches(r):
+            if r.owner != self.owner or r.state == "deleted" or not when(r):
+                return False
+            if not start <= when(r) < end:
+                return False
+            if view == "plans":
+                return (r.kind in ("task", "voice") and
+                        r.state in ("open", "confirmed", "tentative", "cancelled"))
+            if view == "tasks":
+                return r.kind == "task" and r.state in ("open", "tentative")
+            if view == "diary":
+                return r.kind == "diary"
+            if r.kind != "voice":
+                return False
+            if view == "promises":
+                return "承诺" in r.tags and r.state != "cancelled"
+            if view == "meals":
+                return any(s in r.tags for s in ([slot] if slot else MEALS.values()))
+            return view in ("speech", "activity")
+
+        records = sorted(filter(matches, self._records.values()), key=lambda r: (when(r), r.id))
+        if view in ("plans", "meals"):
+            heads = {r.series or r.id: r for r in records}
+            records = [r for r in records if heads[r.series or r.id] is r and r.state != "cancelled"]
+        if view not in ("plans", "tasks"):
+            records.reverse()
+        items = self._verify(records[:self.max_evidence], unchanged=True)
+        if not items:
+            return Result("insufficient", "这个时间范围内没有查到可核对的记录。", reason=view)
+        title = {"plans": "安排", "tasks": "未完成的待办", "speech": "原话", "activity": "活动记录",
+                 "diary": "日记", "promises": "承诺记录", "meals": "用餐记录"}[view]
+        lines = []
+        for e in items:
+            at = e.due if e.kind == "task" else e.when()
+            state = {"tentative": "待确认，", "open": "待办，", "cancelled": "已取消，"}.get(e.state, "")
+            label = "到期" if e.kind == "task" else "记录于"
+            lines.append(f"{label}{at:%m月%d日 %H:%M}，{state}{e.excerpt.rstrip('。；; ')}")
+        return self._result(items, title + "：" + "；".join(lines) + "。", view)
 
     def _week_result(self, week, now):
         """Answer a week-range question ("这周有什么安排" / "下周有哪些待办")."""
@@ -739,17 +789,17 @@ class ArchiveBridge:
             return self._result(items, text, "day_did")
         return None
 
-    def ask(self, question, now):
+    def ask(self, question, now, *, semantic=False):
         """Return an ``archive_rag.Result`` (or None when there is no data)."""
         if not isinstance(question, str) or not question.strip():
             raise ValueError("Missing question")
         if not isinstance(now, dt.datetime) or now.tzinfo is not None:
             raise ValueError("now must be a naive local datetime")
         self._now = now
-        self._records = self._load(now, self._extra_dates(question, now))
+        self._records = self._load(now, () if semantic else self._extra_dates(question, now))
         if not self._records:
             return None
-        routed = self._route(question, now)
+        routed = None if semantic else self._route(question, now)
         if routed is not None:
             return routed
         grant = Grant.of(self.owner, KINDS, grant_id="archive-bridge")

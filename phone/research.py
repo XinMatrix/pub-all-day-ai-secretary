@@ -192,7 +192,7 @@ class Research:
             max_workers=1, thread_name_prefix="secretary-archive"
         )
 
-    def archive_answer(self, prompt, now):
+    def archive_answer(self, prompt, now, *, semantic=False):
         """Answer a local question from the paired owner's archive, or None.
 
         The caller has already validated the question is a local intent and
@@ -209,9 +209,9 @@ class Research:
                 max_workers=1, thread_name_prefix="secretary-archive"
             )
             self._archive_pool = pool
-        return pool.submit(self._archive_answer_on_worker, prompt, now).result()
+        return pool.submit(self._archive_answer_on_worker, prompt, now, semantic).result()
 
-    def _archive_answer_on_worker(self, prompt, now):
+    def _archive_answer_on_worker(self, prompt, now, semantic=False):
         owner = owner_id(self.lab.phone)
         with self._archive_lock:
             if self.archive_index_dir:
@@ -230,7 +230,7 @@ class Research:
                         self._archive_index = None
                     self._archive_index_owner = owner
                 if self._archive_index is not None:
-                    return self._archive_index.ask(prompt, now)
+                    return self._archive_index.ask(prompt, now, semantic=semantic)
             from archive_bridge import ArchiveBridge
 
             bridge = ArchiveBridge(
@@ -239,30 +239,54 @@ class Research:
                 days=self.archive_days,
                 encoder=self.encoder,
             )
-            return bridge.ask(prompt, now)
+            return bridge.ask(prompt, now, semantic=semantic)
 
-    def local_lookup(self, prompt, now):
+    def local_lookup(self, prompt, now, *, scope=None, refs=None):
         """Generic local-only lookup for an AI-chosen archive query.
 
-        The model decides that the user's own wording ("今天要干啥", "一会
-        要干嘛", "之前那份合同里写了什么") means a personal-record question
-        and returns an ``archive`` action with a query.  This runs the same
-        local archive/documents retrieval as the typed paths (no network, no
-        model) and returns a ``result`` dict or None.  No fixed phrasing list.
+        A structured scope is authoritative. Empty windows and document
+        misses must not expand into unrelated sources. The legacy two-field
+        action still supports the local, offline query interpreter.
         """
         if not isinstance(prompt, str) or not prompt.strip():
             return None
         prompt = prompt.strip()
         if SECRET.search(prompt):
             return None
+        from archive_request import WINDOWS
+        view = scope["view"] if scope else None
+        owner = owner_id(self.lab.phone)
+        if view == "catalog":
+            if not self.document_dir:
+                return None
+            from document_source import document_list_answer
+            return result(*document_list_answer(self.document_dir, owner))
+        if view == "documents":
+            doc = self.document_answer(prompt)
+            return result(*doc) if doc else None
+        if view == "items":
+            if self.relations is None or self.relations.owner != owner:
+                return None
+            item = self.relations.lookup_item(prompt)
+            return result(*item) if item else None
         found = None
         if self.archive_rag:
             try:
-                found = self.archive_answer(prompt, now)
+                if view in WINDOWS:
+                    from archive_bridge import ArchiveBridge
+                    with self._archive_lock:
+                        found = ArchiveBridge(self.lab, owner, days=self.archive_days).window(now, **scope)
+                else:
+                    found = self.archive_answer(prompt, now, semantic=view == "search")
             except Exception:
                 found = None
         if found is not None and found.status == "answered":
+            if refs is not None and len(found.evidence) == 1 and found.evidence[0].kind == "voice":
+                at = found.evidence[0].when()
+                refs.append(SourceTimes(at, at, now))
             return result(found.text, "\n".join(e.cite() for e in found.evidence))
+        if view in WINDOWS:
+            return None
         if self.document_dir:
             try:
                 doc = self.document_answer(prompt)
@@ -270,14 +294,6 @@ class Research:
                 doc = None
             if doc:
                 return result(doc[0], doc[1])
-            if any(word in prompt for word in ("文档", "文件", "附件", "资料", "清单", "列表")):
-                try:
-                    from document_source import document_list_answer
-                    text, cites = document_list_answer(self.document_dir, owner_id(self.lab.phone))
-                except Exception:
-                    text, cites = "", ""
-                if text:
-                    return result(text, cites)
         return None
 
     def document_answer(self, prompt):

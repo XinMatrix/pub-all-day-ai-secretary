@@ -1,0 +1,40 @@
+"""Read-only filters chosen by the assistant. Never accept an owner, path or tool."""
+import datetime as dt
+import re
+
+
+WINDOWS = {"plans", "tasks", "speech", "activity", "diary", "meals", "promises"}
+DIRECT = {"search", "documents", "catalog", "items"}
+RULES = """
+优先区分查询已有记录、委托做事、普通聊天和引用。普通知识、建议、假设或转述不查档案。
+默认已连接本人的档案，包括日程、口述记录、电脑文档。回顾自己、询问已有安排、查阅或列出已存资料时必须用 archive，不要反问存储位置或猜测。只选择检索范围，不生成记录内容。
+输出 {"action":"archive","view":"范围","query":"核心检索词"}。query 必填，1到120字，保留必要实体或简短主题。
+查具体事实用 search；按页查已存文档内容用 documents，提取文档名或内容关键词；只列文档用 catalog；查物品位置或用途用 items，提取物品名或标签。
+按时间回顾时，view 选择 plans（日程和待办合看，包括未明确指明来源的个人时间安排）、tasks（仅未完成的待办提醒）、speech（原话）、activity（活动记录）、diary（日记概览）、meals（饮食）、promises（承诺）。
+这些时间范围必须另加 start 和 end 两个本地时间字段，格式 YYYY-MM-DDTHH:MM，含起点不含终点，整天到次日零点，周一为一周开始。未来短时安排从当前时间算起。最多31天。仅 meals 可加 slot 取早餐、午餐、晚餐。
+超范围或时间不明确且无法结合上下文确定时先澄清。只有明确指定手机提醒才用 agenda，明确指定手机记忆才用 recall。仅明确查询专门的个人资料库业务才用 personal。
+不要使用公开搜索来查个人资料，不得在查询中包含凭据。
+"""
+
+
+def filters(obj):
+    view = obj.get("view")
+    if not isinstance(view, str) or view not in WINDOWS | DIRECT:
+        raise ValueError("Unknown archive view")
+    fields = {"action", "query", "view"}
+    if view in WINDOWS:
+        fields.update(("start", "end"))
+        if view == "meals" and "slot" in obj:
+            if obj["slot"] not in ("早餐", "午餐", "晚餐"):
+                raise ValueError("Unknown meal")
+            fields.add("slot")
+    if set(obj) != fields:
+        raise ValueError("Invalid archive fields")
+    if view in WINDOWS:
+        def local(value):
+            if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}", value):
+                raise ValueError("Bad local time")
+            return dt.datetime.fromisoformat(value)
+        if not dt.timedelta() < local(obj["end"]) - local(obj["start"]) <= dt.timedelta(days=31):
+            raise ValueError("Invalid date range")
+    return {key: obj[key] for key in fields - {"action", "query"}}
