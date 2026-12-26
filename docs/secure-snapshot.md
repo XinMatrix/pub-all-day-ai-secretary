@@ -50,3 +50,11 @@
 - 测试 `test_portable_service.py` 3 项（创建即验证、状态无正文/口令、错口令失败、重名文件唯一、重复基名/空/坏口令拒绝、只删指定可移植文件）；`test_portable_endpoint.py` 4 项（loopback/header/口令校验 400、未启用/忙 409、创建→校验→错口令→`/state` 无口令、重复基名 400 且不留文件）。`test_portable_service`+`test_snapshot_service`+`test_snapshot_endpoint` 15 项、`test_portable_endpoint` 4 项通过。
 - **真实后台实测（08:09）**：重启 PID **47112**；`POST /portable-snapshot` 用临时随机口令创建 `portable-20261226-080922.s80x`（187 文件，5,174,958 → 6,927,907 字节），`verified:true`；`/portable-verify` 正确口令 `ok:true`、错误口令 `ok:false`（Wrong password or damaged snapshot，未崩溃）；`/state` 中搜不到口令；事件 3 条正确。**测完已删除该临时可移植快照**（口令未保存，留着无法再用）；用户醒后需自行用记得的口令创建。
 - 仍无：可视化恢复按钮（恢复仍走 `portable_snapshot.py` CLI 的 `restore`）、自动轮转/定时、异机真实演练、可移植快照的列表/删除按钮（只有创建/校验；删除走 `remove_portable` API）。
+
+## 追加：2026-12-26 凌晨 · 可移植快照的恢复与删除（维护页，S9）
+
+- `portable_service.py` 新增 `restore_portable(out_dir, password, name=None, restore_dir=None)`：解密**最新**（或指定名）可移植快照到一个**新的** `Portable/restored-YYYYmmdd-HHMMSS[-n]/` 目录（拒绝非空目标）；错口令/损坏时不留半成品目录；返回 `{ok, name, restored, bytes, directory}`（只计数）。`portable_status` 增 `items`（名字/大小，最近 20 个）；`verify_latest_portable` 现在返回解密的 `files`/明文 `bytes`（来自明文头，仍无正文）。
+- `bridge.py` 新增 `POST /portable-restore`（口令体读；`restored-*` 目录写在 `--portable-dir` 下，**不会覆盖或替换正在用的归档**；需用户手动决定是否使用）、`POST /portable-remove`（按名字删除可移植文件，不需口令，校验 `portable-*.s80x` 白名单；不删 `restored-*`、不动 DPAPI 快照）。`monitor.html` 增「恢复最新快照到本机私有目录」「删除选中的可移植快照」按钮与快照下拉框。
+- 测试：`test_portable_service.py` 4 项（新增恢复往返 187 字节校验/错口令无残留/非空目标拒绝/坏名/重复恢复新目录）；`test_portable_endpoint.py` 5 项（新增恢复→校验→错口令 400 无第二个恢复目录→删除幂等→`/state` 计数）。`test_portable_endpoint` 5 项通过。
+- **真实后台实测（08:19）**：重启 PID **32184**；创建 `portable-20261226-081922.s80x`（187 文件/5,174,958 → 6,927,907 字节）→ verify ok → restore 到 `Portable/restored-20261226-081923`（187 文件/5,174,958 字节，与归档字节数一致）→ remove ok；事件依次「可移植加密快照已创建并验证」「可移植快照校验通过」「可移植快照已恢复到本机私有目录」「可移植快照已删除」；**测后已删除临时可移植快照和 restored-* 目录**（口令未保存）。
+- 仍未做：没有自动定时创建/轮转/清理 `restored-*`；恢复是「解出到新目录」而不是一键替换归档；没有真实异机演练；没有对可移植快照的密码强度限制（仅 4..256 字符）。
