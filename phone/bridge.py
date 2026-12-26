@@ -212,6 +212,7 @@ class Lab:
         self.mcp_export_dir = None
         self.portable_dir = None
         self.restore_dir = None
+        self.mcp_audit_path = None
         self.day = DayBook(archive.path, self.phone.file) if self.phone and archive else None
         self.research = Research(self) if self.phone else None
         self.connection = None
@@ -1271,7 +1272,8 @@ class Lab:
                            owner=owner, snapshot_dir=getattr(self, "snapshot_dir", None),
                            mcp_export_dir=getattr(self, "mcp_export_dir", None),
                            portable_dir=getattr(self, "portable_dir", None),
-                           restore_dir=getattr(self, "restore_dir", None))
+                           restore_dir=getattr(self, "restore_dir", None),
+                           mcp_audit=getattr(self, "mcp_audit_path", None))
         except Exception:
             return {"error": "unavailable"}
 
@@ -1674,6 +1676,8 @@ def main(meter=None):
                         help="Opt in to maintenance-page password-protected portable snapshots (private dir)")
     parser.add_argument("--restore-dir", type=Path,
                         help="Private directory where maintenance-page snapshot restores go (new subdir per restore)")
+    parser.add_argument("--mcp-audit", type=Path,
+                        help="Read-only MCP server tool-call audit JSONL path (displayed as counts on maintenance page)")
     parser.add_argument("--archive-dir", type=Path)
     parser.add_argument("--memory-dir", type=Path)
     parser.add_argument("--background", action="store_true", help="Run phone jobs for the selected profile")
@@ -1700,6 +1704,7 @@ def main(meter=None):
     lab.mcp_export_dir = args.mcp_export_dir
     lab.portable_dir = args.portable_dir
     lab.restore_dir = args.restore_dir
+    lab.mcp_audit_path = args.mcp_audit
     if lab.research:
         lab.research.document_dir = args.document_dir
         if args.relations_dir:

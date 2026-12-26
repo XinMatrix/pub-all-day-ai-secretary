@@ -142,7 +142,11 @@ async function poll(){
    const chainText=chain.enabled?(chain.ok?(chain.chained?' · 审计链完整':' · 审计链为空'):(' · 审计链异常：'+((chain.reason)||'未通过')+' 第'+chain.broken+'条')):'';
    const recent=(mnt.audit_recent||[]).slice(-5).reverse();
    const recentText=recent.length?'\n最近工具回执：\n'+recent.map(r=>'  '+(r.ts||'').slice(11,19)+'  '+(r.action||'')+'/'+(r.outcome||'')+(r.ticket?'  回执 '+r.ticket:'')+(r.reason?'  ('+r.reason+')':'')).join('\n'):'';
-   el('policy').textContent+=' · 归档 '+daily+' 天 · 索引 '+idx+' 条'+(docPages?' · 文档 '+docPages+' 页':'')+(snapCount?' · 快照 '+snapCount+' 个':'')+(auditLines?' · 审计 '+auditLines+' 条'+(outcomeText?'（'+outcomeText+'）':''):'')+chainText+recentText;
+   const ma=mnt.mcp_audit||{};
+   const maText=ma.enabled?(ma.lines?(' · MCP 调用 '+ma.lines+' 次（成功 '+ma.ok+' / 失败 '+ma.failed+'）'+(Object.keys(ma.tools||{}).length?'：'+Object.keys(ma.tools).map(k=>k+' '+ma.tools[k]).join('、'):'')):' · MCP 调用 0 次'):'';
+   const mr=(mnt.mcp_recent||[]).slice(-5).reverse();
+   const mrText=mr.length?'\n最近 MCP 调用：\n'+mr.map(r=>'  '+(r.ts||'').slice(11,19)+'  '+(r.tool||'')+(r.ok?' ✓':' ✗')+'  结果 '+(r.resultCount||0)+(r.reason&&r.reason!=='ok'?'  ('+r.reason+')':'')).join('\n'):'';
+   el('policy').textContent+=' · 归档 '+daily+' 天 · 索引 '+idx+' 条'+(docPages?' · 文档 '+docPages+' 页':'')+(snapCount?' · 快照 '+snapCount+' 个':'')+(auditLines?' · 审计 '+auditLines+' 条'+(outcomeText?'（'+outcomeText+'）':''):'')+chainText+maText+recentText+mrText;
  }
  el('events').textContent=s.events.join('\n');
  }catch{el('status').textContent='服务未连接';}

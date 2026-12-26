@@ -69,6 +69,35 @@ class MaintenanceTest(unittest.TestCase):
         self.assertEqual(report["audit_chain"]["chained"], 2)
         self.assertNotIn("secret", json.dumps(report["audit_chain"], ensure_ascii=False))
 
+    def test_mcp_audit_counts_without_query_text(self):
+        from maintenance import mcp_audit_summary, recent_mcp_audit, summary
+        path = self.root / "audit" / "mcp.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        import json
+        path.write_text("\n".join(json.dumps(x) for x in [
+            {"ts": "2026-12-25T18:30:32.959Z", "owner": "o", "tool": "search_archive", "ok": True,
+             "resultCount": 2, "reason": "ok", "params": {"queryChars": 2, "querySha256": "a" * 64}},
+            {"ts": "2026-12-25T18:30:32.965Z", "owner": "o", "tool": "read_source", "ok": False,
+             "resultCount": 0, "reason": "not_found", "params": {"idChars": 39}},
+            {"ts": "2026-12-25T18:30:32.976Z", "owner": "o", "tool": "describe_scope", "ok": True,
+             "resultCount": 5, "reason": "ok", "params": {"argumentCount": 0}},
+        ]) + "\n", encoding="utf-8")
+        report = summary(self.lab, now=NOW, mcp_audit=path)
+        info = report["mcp_audit"]
+        self.assertTrue(info["enabled"])
+        self.assertEqual(info["lines"], 3)
+        self.assertEqual(info["ok"], 2)
+        self.assertEqual(info["failed"], 1)
+        self.assertEqual(info["tools"], {"search_archive": 1, "read_source": 1, "describe_scope": 1})
+        recent = report["mcp_recent"]
+        self.assertEqual(len(recent), 3)
+        self.assertEqual(recent[-1]["tool"], "describe_scope")
+        self.assertNotIn("querySha256", json.dumps(recent, ensure_ascii=False))
+        self.assertNotIn("secret", json.dumps(report["mcp_audit"], ensure_ascii=False) + json.dumps(recent, ensure_ascii=False))
+        self.assertFalse(mcp_audit_summary(None)["enabled"])
+        self.assertFalse(mcp_audit_summary(self.root / "nope.jsonl")["exists"])
+        self.assertEqual(recent_mcp_audit(self.root / "nope.jsonl"), [])
+
     def test_disabled_and_missing_paths(self):
         report = summary(self.lab, index_dir=None, audit=None, now=NOW)
         self.assertFalse(report["index"]["enabled"])

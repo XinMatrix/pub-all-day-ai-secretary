@@ -204,7 +204,64 @@ def restore_summary(restore_dir):
     return {"enabled": True, "count": len(dirs), "latest": dirs[-1] if dirs else ""}
 
 
-def summary(lab, *, index_dir=None, audit=None, memory_audit=None, document_dir=None, owner=None, snapshot_dir=None, mcp_export_dir=None, portable_dir=None, restore_dir=None, now=None, deep=False):
+def mcp_audit_summary(path):
+    """Counts of the read-only MCP server's tool-call audit (no query text)."""
+    if not path:
+        return {"enabled": False, "exists": False, "lines": 0, "ok": 0, "failed": 0, "tools": {}}
+    path = Path(path)
+    if not path.is_file():
+        return {"enabled": True, "exists": False, "lines": 0, "ok": 0, "failed": 0, "tools": {}}
+    lines = ok = failed = 0
+    tools = {}
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            lines += 1
+            try:
+                item = json.loads(line)
+            except ValueError:
+                failed += 1
+                continue
+            tool = str(item.get("tool", "unknown"))[:40]
+            tools[tool] = tools.get(tool, 0) + 1
+            if item.get("ok"):
+                ok += 1
+            else:
+                failed += 1
+    except OSError:
+        return {"enabled": True, "exists": False, "lines": 0, "ok": 0, "failed": 0, "tools": {}}
+    return {"enabled": True, "exists": True, "lines": lines, "ok": ok, "failed": failed, "tools": tools}
+
+
+def recent_mcp_audit(path, limit=10):
+    """Last ``limit`` MCP tool calls, whitelisted metadata only (no params)."""
+    if not path:
+        return []
+    path = Path(path)
+    if not path.is_file():
+        return []
+    rows = []
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                item = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(item, dict):
+                continue
+            row = {"ts": str(item.get("ts", ""))[:40], "tool": str(item.get("tool", ""))[:40],
+                   "ok": bool(item.get("ok")), "resultCount": int(item.get("resultCount") or 0),
+                   "reason": str(item.get("reason", ""))[:80]}
+            rows.append(row)
+    except (OSError, TypeError, ValueError):
+        return []
+    return rows[-max(0, min(50, int(limit))):]
+
+
+def summary(lab, *, index_dir=None, audit=None, memory_audit=None, document_dir=None, owner=None, snapshot_dir=None, mcp_export_dir=None, portable_dir=None, restore_dir=None, mcp_audit=None, now=None, deep=False):
     archive = getattr(lab, "archive", None)
     memory = getattr(lab, "memory", None)
     day_dir = Path(archive.path) / "Daily" if archive else None
@@ -222,6 +279,8 @@ def summary(lab, *, index_dir=None, audit=None, memory_audit=None, document_dir=
         "mcp_export": mcp_export_summary(mcp_export_dir),
         "portable": portable_summary(portable_dir),
         "restores": restore_summary(restore_dir),
+        "mcp_audit": mcp_audit_summary(mcp_audit),
+        "mcp_recent": recent_mcp_audit(mcp_audit),
     }
     # A full recursive scan of the archive root is opt-in: /state is polled
     # every few seconds and the root may hold many recordings.
