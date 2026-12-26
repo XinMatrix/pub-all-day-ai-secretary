@@ -227,33 +227,6 @@ public class Main extends LocalPage {
         Tasks.ask(getApplicationContext(),(web?"联网查 ":"查记忆 ")+value);
     }
 
-    private void askLocal(String question) {
-        if(!ready() || !Assistant.unlocked(this)) return;
-        if(Assistant.sending || Assistant.draft!=null){toast("请先处理当前任务");return;}
-        Tasks.ask(getApplicationContext(),"查记忆 "+question);
-    }
-
-    /** S10: ask explicitly against the extracted document pages on the PC. */
-    private void askDocuments() {
-        if(!ready() || !Assistant.unlocked(this)) return;
-        if(Assistant.sending || Assistant.draft!=null){toast("请先处理当前任务");return;}
-        EditText input=new EditText(this);
-        input.setHint("例如：发票金额是多少");
-        input.setMaxLines(4);
-        input.setSaveEnabled(false);
-        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(300)});
-        privateDialog=new AlertDialog.Builder(this).setTitle("查文档")
-            .setMessage("只查电脑上已抽取的文档页（PDF/文本/聊天导出），不联网。")
-            .setView(input).setNegativeButton("取消",null)
-            .setPositiveButton("查文档",(d,w)->{
-                String value=input.getText().toString().trim();
-                if(value.isEmpty()){toast("请先输入要查的内容");return;}
-                Tasks.ask(getApplicationContext(),"查文档 "+value);
-            }).create();
-        privateDialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        privateDialog.show();
-    }
-
     private boolean options() {
         boolean live=Mic.active;
         String network=route.isEmpty()?"":route+" · ";
@@ -265,21 +238,8 @@ public class Main extends LocalPage {
             menu.row("stop","结束这轮对话","继续聆听，等待下次唤醒",Mic::requestLeave);
         }
         menu.section("常用");
+        // 手机保持纯净：不新增按钮。日问法、周问法、查文档、找东西等一律直接说。
         menu.row("note","搜索与记忆","联网搜索、查记录、读公开链接",this::ask);
-        menu.row("note","记忆管理","更正、删除或存到电脑",()->open(MemoriesPage.class));
-        menu.row("note","电脑记忆","更正或遗忘电脑上的副本",()->open(PcMemoriesPage.class));
-        if(!live) menu.row("note","查文档","在电脑已抽取的文档页里查",this::askDocuments);
-        if(!live) menu.row("note","电脑文档","查看电脑上可查的文档清单",()->open(PcDocumentsPage.class));
-        if(!live) {
-            menu.section("本机日问法");
-            menu.row("note","今天有什么安排","本机证据问答 · 不联网",()->askLocal("今天有什么安排"));
-            menu.row("note","今天日记简介","来自电脑里的语音日记",()->askLocal("今天日记简介"));
-            menu.row("note","我今天说了什么","仅查今天的语音记录",()->askLocal("我今天说了什么"));
-            menu.row("note","今天有哪些待办","待办与提醒",()->askLocal("今天有哪些待办"));
-            menu.row("note","明天有什么安排","明天的计划与到期提醒",()->askLocal("明天有什么安排"));
-            menu.row("note","这周有什么安排","本周计划、任务与提醒",()->askLocal("这周有什么安排"));
-            menu.row("note","这周说了什么","本周语音记录",()->askLocal("这周说了什么"));
-        }
         if(!live)menu.row("wave","耳麦中继",headsetSelected?"已选耳麦板 · 切换声源":"切换到蓝牙耳麦板",
             ()->startActivityForResult(new Intent(this,Headset.class),81));
         menu.row("calendar","今天与提醒","",()->open(Today.class));
