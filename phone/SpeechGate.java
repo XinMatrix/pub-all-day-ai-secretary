@@ -13,6 +13,31 @@ final class SpeechGate {
     private final ArrayDeque<byte[]> pre=new ArrayDeque<>();
     private final Output out;
     private int pending,tail;
+    private float floor=30;
+    private int soft;
+
+    static int energy(byte[] pcm,int offset){
+        long total=0;
+        for(int i=offset;i<offset+3200;i+=2){
+            int sample=(pcm[i]&255)|(pcm[i+1]<<8);
+            total+=(long)sample*sample;
+        }
+        return (int)Math.sqrt(total/1600.0);
+    }
+
+    static int level(byte[] pcm,int offset){
+        return Math.max(0,Math.min(100,(int)(42*Math.log10(Math.max(1,energy(pcm,offset))/35.0))));
+    }
+
+    // A soft start missed by VAD can still be speech. Require a rise over
+    // the local noise floor and keep the existing 800 ms pre-roll.
+    boolean onset(byte[] pcm){
+        int rms=energy(pcm,0);
+        boolean rise=rms>=Math.max(78,floor*2.6);
+        floor=.94f*floor+.06f*Math.min(rms,Math.max(160,floor*4));
+        soft=rise?soft+1:0;
+        return soft>=2;
+    }
 
     SpeechGate(Output output) { out=output; }
 

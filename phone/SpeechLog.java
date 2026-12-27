@@ -65,6 +65,14 @@ final class SpeechLog {
     }
 
     private static void write(Context context,boolean answer,String text,boolean keep,String key,String detail,String sources,String uid,JSONObject basis) {
+        write(context,answer,text,keep,key,detail,sources,uid,basis,"",0,"");
+    }
+
+    static void caption(Context context,String text,boolean keep,String key,String uid,String raw,long at,String speaker){
+        write(context,false,text,keep,key,"","",uid,null,raw,at,speaker);
+    }
+
+    private static void write(Context context,boolean answer,String text,boolean keep,String key,String detail,String sources,String uid,JSONObject basis,String raw,long at,String speaker) {
         if(text.trim().isEmpty()) return;
         Context c=context.getApplicationContext();
         if(!keep && (!Assistant.visible || !Assistant.unlocked(c))) return;
@@ -87,6 +95,11 @@ final class SpeechLog {
                 if(!keep)while(rows.length()>=LIMIT)rows.remove(0);
                 JSONObject row=new JSONObject().put("answer",answer).put("text",text).put("caption",key)
                     .put("at",System.currentTimeMillis());
+                if(!answer && !raw.isEmpty()){
+                    row.put("raw",raw);
+                    if(at>0)row.put("at",at);
+                    if(!speaker.isEmpty())row.put("speaker",speaker);
+                }
                 if(keep && uid.matches("[a-f0-9]{16}"))row.put("sourceUid",uid);
                 if(!detail.isEmpty())row.put("detail",detail);
                 if(!sources.isEmpty())row.put("sources",sources);
@@ -152,6 +165,32 @@ final class SpeechLog {
             catch(Exception ignored) {}
             SourceLink.Hit result=match;
             Assistant.UI.post(()->page.located(source,result,screen,ticket));
+        });
+    }
+
+    static void citations(Context context,String uid,java.util.function.Consumer<JSONArray> done){
+        Context c=context.getApplicationContext();
+        NoteStore.IO.execute(()->{
+            JSONArray matches=new JSONArray();
+            try{
+                JSONArray rows=new NoteStore(c,true).load();
+                int page=rows.length()>0?rows.getJSONObject(0).optInt("older"):0;
+                while(true){
+                    for(int i=rows.length()-1;i>=0;i--){
+                        JSONObject row=rows.getJSONObject(i);
+                        if(!row.optBoolean("answer") || !row.has("sources"))continue;
+                        for(SourceLink link:SourceLink.parse(row.optString("sources"))){
+                            if("voice".equals(link.kind) && uid.equals(link.uid)){
+                                matches.put(row);
+                                break;
+                            }
+                        }
+                    }
+                    if(page==0)break;
+                    rows=NoteStore.speechPage(c,page--).load();
+                }
+                Assistant.UI.post(()->done.accept(matches));
+            }catch(Exception e){Assistant.UI.post(()->done.accept(null));}
         });
     }
 

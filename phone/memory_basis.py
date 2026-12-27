@@ -5,6 +5,7 @@ import re
 from types import SimpleNamespace
 
 from archive_bridge import ArchiveBridge
+from transcript_polish import repair
 from diary_index import DiaryIndex, citation
 from web_answer import SECRET, result
 
@@ -268,8 +269,9 @@ def resolve(question_pair, evidence, wake="", known=()):
         voice = row.cite.startswith("[voice/")
         raw = row.quote.strip().removeprefix(wake).lstrip("，, ") if wake else row.quote
         if voice:
+            raw = repair(raw)
             focus.observe(raw, row.at)
-        for text in clauses(row.quote, wake):
+        for text in clauses(raw if voice else row.quote, wake):
             if voice and focus.subject and PRONOUN.match(text):
                 linked[row.cite] = text[PRONOUN.match(text).start(2)]
                 text = PRONOUN.sub(lambda m:focus.subject, text)

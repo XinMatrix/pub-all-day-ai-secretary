@@ -293,10 +293,15 @@ async def organize(client, key, text, usage, counts, stamp=None):
 
 
 async def reason(client, key, messages, passive, usage, counts, personal=False, voice=False, archive=True,
-                 stamp=None, date_context="", mentions_fact=None, project_count=None):
+                 stamp=None, date_context="", mentions_fact=None, project_count=None, caption_edits=None):
     now = stamp.timestamp() if stamp is not None else time.time()
     date = dt.datetime.fromtimestamp(now).astimezone().isoformat(timespec="seconds")
     instructions = PASSIVE if passive else RULES + "\n当前时间 " + date
+    if passive and caption_edits is not None:
+        instructions += """
+可选字段 display 仅用于整理这段口述的显示文字。断句，去掉口吃、重复开头和没说完又重说的片段。
+禁止新增词语、猜测指代、改写人名、数字、否定、时间或引用。不要回答，保留原意，不确定时省略该字段。
+"""
     if personal and not passive:
         instructions += PERSONAL
     if archive and not passive:
@@ -348,8 +353,22 @@ query 为空。其他日期说明范围限制，不能把计划当成已发生�
                "messages": [{"role": "system", "content": instructions}, *messages]}
     if archive and not passive:
         payload["temperature"] = 0
-    picked = await completion(client, key, payload, usage, counts,
-                            lambda choice: parse(choice, messages[-1]["content"], passive, now, personal),
+    def validate(choice):
+        candidate = None
+        if passive and caption_edits is not None and choice.get("finish_reason") == "stop":
+            obj = json.loads(choice["message"]["content"], object_pairs_hook=unique)
+            if isinstance(obj, dict) and "display" in obj:
+                candidate = obj.pop("display")
+                choice = dict(choice, message=dict(content=json.dumps(obj)))
+        prompt = messages[-1]["content"]
+        action = parse(choice, prompt, passive, now, personal)
+        if isinstance(candidate, str) and len(candidate) <= 660:
+            cleaned = polish.ambient_copy(prompt, candidate)
+            if cleaned:
+                caption_edits.append(cleaned)
+        return action
+
+    picked = await completion(client, key, payload, usage, counts, validate,
                             passive=passive, voice=voice)
     # Preserve a requested attribute when a read-only search omitted it. Never
     # infer a new person, start an action, or widen an explicit time window.

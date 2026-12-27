@@ -1,5 +1,7 @@
 """Phone lab. Private LAN TLS for Opus and legacy PCM, loopback-only live monitor, opt-in cloud."""
 import argparse
+import os
+import speaker_live
 import asyncio
 import collections
 import datetime
@@ -56,7 +58,8 @@ def question(text):
 
 class Segmenter:
     """100 ms frames, 400 ms pre-roll, 800 ms quiet end, maximum 15 s."""
-    def __init__(self):
+    def __init__(self, sensitive=False):
+        self.sensitive = sensitive
         self.before = collections.deque(maxlen=4)
         self.frames = []
         self.quiet = self.loud = 0
@@ -68,7 +71,10 @@ class Segmenter:
         samples = struct.unpack("<1600h", frame)
         power = sum(x*x for x in samples) / len(samples)
         self.db = max(-96, round(10 * math.log10(max(1, power) / 32768**2)))
-        loud = self.db >= max(-45, min(-26, self.floor + 10))
+        threshold = max(-45, min(-26, self.floor + 10))
+        if self.sensitive:
+            threshold = max(-53, min(-37, self.floor + 7))
+        loud = self.db >= threshold
         # The phone has already qualified the interruption. A quiet syllable
         # between two voiced frames must not make the PC discard the start.
         if cut:
@@ -79,6 +85,10 @@ class Segmenter:
         if not self.frames:
             self.before.append(frame)
             self.loud = self.loud + 1 if loud else 0
+            if self.sensitive and loud and self.loud == 1 and self.db >= -43 and len(self.before) > 1:
+                # Accept a short voiced onset after a softer consonant.
+                if any(self.before[-2]) and self.db > self.floor + 12:
+                    self.loud = 2
             if self.loud < 2 and not confirmed:
                 if not loud:
                     self.floor = .96 * self.floor + .04 * self.db
@@ -230,7 +240,7 @@ class Lab:
         self.download = secrets.token_urlsafe(16)
         self.started = time.monotonic()
         self.failures = collections.deque()
-        self.busy = False
+        self.busy = self.enrolling = False
         self.headset_link = None
         self.events = collections.deque(maxlen=60)
         self.metrics = {}
@@ -798,6 +808,9 @@ class Lab:
                     await self.agent.session(reader, writer)
                     await writer.drain()
                 return
+            if self.phone and mode in speaker_live.MODES:
+                await speaker_live.session(self, mode, reader, writer)
+                return
             if self.phone and mode == b"status/1":
                 info = {"wake": ADDRESS}
                 if self.release:
@@ -866,7 +879,7 @@ class Lab:
                 self.failures.append(time.monotonic())
                 writer.write(b"FAIL\n")
                 return
-            if self.busy:
+            if self.busy or getattr(self, "enrolling", False):
                 writer.write(b"BUSY\n")
                 return
             record = mode in (b"record", b"record-cloud")
@@ -917,8 +930,8 @@ class Lab:
         captions = assistant_mode in DAY_MODES or assistant_mode in (b"assist/2", b"assist-auto/2", b"talk/2")
         sparse = isinstance(decoder, QuietDecoder)
         self.metrics.update(silent=0, local_wakes=0, codec="Opus" if decoder else "PCM", audio_bytes=0)
-        queue = asyncio.Queue(maxsize=3)
-        detector = Segmenter()
+        queue = asyncio.Queue(maxsize=12 if captions else 3)
+        detector = Segmenter(sensitive=sparse and captions)
         previous = None
         last = 0
         duration = DAY if record else SHORT_SESSION
@@ -962,6 +975,10 @@ class Lab:
             writer.write((json.dumps(obj, ensure_ascii=False) + "\n").encode())
             await asyncio.wait_for(writer.drain(), 3)
 
+        live = (speaker_live.Drafts(self, send) if captions and cloud and self.phone and
+                os.getenv("SECRETARY_LIVE_MODELS") else None)
+        preview = asyncio.create_task(live.run()) if live else None
+
         async def emit(text, answer=None):
             msg = {"text": text}
             if answer:
@@ -998,10 +1015,14 @@ class Lab:
         clarification = Followup()
         passive_jobs = set()
 
-        async def ambient(client, text, epoch):
+        async def ambient(client, text, epoch, number, shown):
             try:
+                edits = [] if captions else None
                 result = await skills80.reason(client, self.key, [{"role": "user", "content": text}],
-                                               True, self.usage, token_counts)
+                                               True, self.usage, token_counts, caption_edits=edits)
+                # Key revisions to the original clip even after a subsequent phrase.
+                if edits and shown == polish.light(text) and epoch == generation:
+                    await send(dict(text="转写已整理", revise=edits[-1], clip_id=number))
                 if isinstance(result, dict) and epoch == generation and not chat.active:
                     await send({"assistant": await self.run_task(result)})
             except Exception:
@@ -1019,6 +1040,8 @@ class Lab:
                     calls = 0
                     caption = prefix = ""
                     follow_person = None
+                    displayed = ""
+                    speaker = await live.identify(clip) if live else ""
                     corrected = False
                     control = False
 
@@ -1046,7 +1069,9 @@ class Lab:
                             if focus_epoch != chat.epoch:
                                 focus.subject = ""
                                 focus_epoch = chat.epoch
-                            follow_person = focus.observe(messages[-1]["content"] if prompted else text,
+                            if speaker == "different":
+                                focus.subject = ""
+                            follow_person = focus.observe(messages[-1]["content"] if prompted else polish.repair(text),
                                                           stamp, asking=prompted)
                         if prompted:
                             prompt = messages[-1]["content"]
@@ -1144,9 +1169,9 @@ class Lab:
                         if turn != generation:
                             return None
                         if not messages:
-                            if assistant_mode in (b"assist-auto/1", b"assist-auto/2", b"assist-auto/3", b"assist-both/3") and not chat.active:
+                            if speaker != "different" and assistant_mode in (b"assist-auto/1", b"assist-auto/2", b"assist-auto/3", b"assist-both/3") and not chat.active:
                                 if len(passive_jobs) < 2:
-                                    job = asyncio.create_task(ambient(client, text, turn))
+                                    job = asyncio.create_task(ambient(client, text, turn, clip_id, displayed))
                                     passive_jobs.add(job)
                                     job.add_done_callback(passive_jobs.discard)
                                 else:
@@ -1235,11 +1260,14 @@ class Lab:
                         return Decision("reply", "已转交设备处理，结果以设备回执为准。", messages[-1]["content"])
 
                     async def deliver(text, answer=None):
+                        nonlocal displayed
                         if captions and text.startswith("转写 · "):
                             # Even when a later wake/cut invalidates a command, keep the speech record.
-                            display = caption or polish.light(focus.display(polish.food(text[5:])))
+                            display = caption or polish.light(focus.display(polish.food(polish.repair(text[5:]))))
+                            displayed = display
                             await send({"text": "转写完成", "spoken": text[5:], "clip_id": clip_id,
-                                        "display": display, "source_uid": source_uid or ""})
+                                        "display": display, "source_uid": source_uid or "",
+                                        "said_at": int(stamp.timestamp()*1000), "speaker": speaker})
                             self.metrics.update(voice_status="已转写", voice_error="")
                         elif turn == generation:
                             if chat and text.startswith("转写 · "):
@@ -1249,7 +1277,7 @@ class Lab:
                                     await progress("ready", "已唤醒，请说")
                                 else:
                                     await emit("转写完成")
-                            elif chat and text == "没有识别出文字" and chat.active:
+                            elif captions and text == "没有识别出文字":
                                 await progress("unclear", "没听清，请再说一次", error=True)
                             else:
                                 if answer:
@@ -1276,8 +1304,9 @@ class Lab:
                                 not confirmed and prior is None and wake_prompt(text[5:]) is None):
                             raw = text[5:]
                             try:
-                                row = await add_entry(raw, raw, False, stamp)
-                                self.enqueue_index(assistant_mode, row, raw, stamp)
+                                row = await add_entry(raw, raw, False, stamp, speech_only=speaker=="different")
+                                if speaker != "different":
+                                    self.enqueue_index(assistant_mode, row, raw, stamp)
                             except Exception:
                                 self.note("日记不可用，未写入明文")
                     try:
@@ -1390,7 +1419,10 @@ class Lab:
                 if chat and not detector.frames and not detector.loud:
                     onset = chat.ticket(now)
                     clip_generation = generation
+                opening = not detector.frames
                 clip = detector.feed(packet[4:], cut=cut and multi)
+                if live and detector.frames and not playing:
+                    live.feed(self.metrics["segments"]+1, b"".join(detector.frames) if opening else packet[4:])
                 self.metrics["db"] = detector.db
                 if (sparse and decoder.wake and chat and not playing and not local_hit
                         and not chat.active and not leave):
@@ -1434,6 +1466,9 @@ class Lab:
                     if kws:
                         kws.reset()
                     self.metrics["segments"] += 1
+                    if live:
+                        live.closed = self.metrics["segments"]
+                        await send(dict(text="正在转写", transcribing=True, clip_id=live.closed))
                     secs = len(clip)/32000
                     label = "片段 %d · %.1f 秒" % (self.metrics["segments"], secs)
                     path = await archive_clip(clip) if record else None
@@ -1443,8 +1478,8 @@ class Lab:
                     if cloud:
                         if queue.full():
                             label += " · 转写拥堵，本段未上传"
-                            if chat and chat.active:
-                                await progress("error", "上一句话还没处理完，请稍后再说。", error=True)
+                            if captions or chat and chat.active:
+                                await progress("error", "转写排队已满，这段没能转写。", error=True)
                         else:
                             queue.put_nowait((clip, path, onset if chat else prior,
                                               clip_generation if chat else generation,
@@ -1466,6 +1501,9 @@ class Lab:
                     if chat and self.metrics["frames"] == 1:
                         await emit(f"本轮唤醒词「{ADDRESS}」· 听到双响后再提问")
         finally:
+            if preview:
+                preview.cancel()
+                await asyncio.gather(preview, return_exceptions=True)
             for job in passive_jobs:
                 job.cancel()
             if passive_jobs:
@@ -1601,7 +1639,7 @@ class Lab:
             return web.Response(body=data.getvalue(), content_type="image/png", headers=headers)
         if (self.phone and request.path == "/forget-phone" and request.method == "POST"
                 and request.headers.get("X-Forget") == "yes"):
-            if self.index_jobs or self.headset_link or self.busy or self.text_busy or self.sync_busy or self.recovering or self.updating or (self.agent and self.agent.busy):
+            if self.enrolling or self.index_jobs or self.headset_link or self.busy or self.text_busy or self.sync_busy or self.recovering or self.updating or (self.agent and self.agent.busy):
                 raise web.HTTPConflict()
             # Capture the old owner before forgetting the key, then drop any
             # per-owner archive index files so a revoked device cannot read them.

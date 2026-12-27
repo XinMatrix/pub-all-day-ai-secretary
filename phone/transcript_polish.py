@@ -43,9 +43,23 @@ def restatement(prompt):
     return bool(re.match(r"^(?:我说的是|我是说|我刚才说的是|我再说一遍|我重新说)[，, ]*[^，,。！？ ]", prompt))
 
 
+def repair(raw):
+    """Drop abandoned starts only when the same subject immediately restarts."""
+    if (len(raw) > 700 or re.search(r'[“”「」『』‘’"：:]|引用|原话|逐字|照着|转发|密码', raw)
+            or any(token in raw for token in _FIXED)):
+        return raw
+    text = re.sub(r"(^|[，,。\s])([\u3400-\u9fff]{1,8}?)(?:是|在|叫|要|有|想|去|的|准备|就是|打算)"
+                  r"[，,、\s]+(?:嗯|呃)?[，,、\s]*(?=\2(?:是|叫|住|要|有|想|在|去|的|准备|打算|喜欢))",
+                  r"\1", raw)
+    text = re.sub(r"(^|[，,。\s])([\u3400-\u9fff]{2,8})[，,、\s]+(?=\2[\u3400-\u9fff])", r"\1", text)
+    if text != raw:
+        text = re.sub(r"(?<=[\u3400-\u9fff])[，,、\s]+(?:他|她|我|然后|那个|呃|嗯)[。.\s]*$", "", text)
+    return text if _ANCHORS.findall(text) == _ANCHORS.findall(raw) else raw
+
+
 def light(raw):
     """Strip disfluencies and stutters without replacing numbers, quotes or commands."""
-    text = raw.strip()
+    text = repair(raw.strip())
     if not re.search(r"[\u3400-\u9fff]", text) or len(text)>700:
         return text
     quoted = []
@@ -90,3 +104,16 @@ def accept(base, candidate):
     if "麻食" in base and "麻食" not in candidate:
         return False
     return SequenceMatcher(None,base,candidate,autojunk=False).ratio()>=.78
+
+
+def ambient_copy(prompt, candidate):
+    """An optional reading copy, never the source for memory extraction or actions."""
+    original, final = light(prompt), light(candidate)
+    if original == final or not accept(original, final):
+        return None
+    # Keep new names, arbitrary deletions and paraphrases out of passive captions.
+    def words(text):
+        return re.sub(r"[\s，。、,.！？!?；;]|嗯+|呃+|唔+", "", text)
+    if words(original) != words(final):
+        return None
+    return final

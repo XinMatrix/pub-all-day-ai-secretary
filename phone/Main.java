@@ -13,7 +13,41 @@ import android.widget.*;
 public class Main extends LocalPage {
     private final PhoneActions phoneActions=new PhoneActions(this);
     private VoiceLight light;
-    private TextView status,response,listen,wakeButton;
+    private TextView status,response,listen,wakeButton,liveWords;
+    private LinearLayout liveLine;
+    private Meter meter;
+
+    private final class Meter extends View {
+        final int[] levels=new int[11];
+        final android.graphics.Paint pen=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        Meter(){
+            super(Main.this);
+            pen.setColor(Color.parseColor(ACCENT));
+            pen.setStrokeWidth(dp(2));
+            pen.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+        }
+        void tick(int level){
+            System.arraycopy(levels,1,levels,0,levels.length-1);
+            levels[levels.length-1]=level;
+            invalidate();
+        }
+        @Override public void onDraw(android.graphics.Canvas c){
+            float mid=getHeight()*.5f;
+            for(int i=0;i<levels.length;i++){
+                float x=(i+1)*getWidth()/12f, h=dp(1)+levels[i]*dp(12)/100f;
+                c.drawLine(x,mid-h,x,mid+h,pen);
+            }
+        }
+    }
+
+    private static String speaker(org.json.JSONObject entry){
+        switch(entry.optString("speaker")){
+            case "self":return "像我";
+            case "different":return "可能是他人";
+            case "unknown":return "未确定";
+            default:return "";
+        }
+    }
     private boolean headsetSelected,pendingHeadset;
     private WakeEdge edge;
     private ListView history;
@@ -77,6 +111,7 @@ public class Main extends LocalPage {
                 }
             }
             if(entry.has("basis"))hint="查看记忆依据";
+            if(!answer && !speaker(entry).isEmpty())stamp+="   "+speaker(entry);
             String footer=stamp+(highlighted?"    原话 · 点此返回回答  ›":details?"    "+hint+"  ›":"");
             SpannableString msg=new SpannableString(footer.isEmpty()?body:body+"\n"+footer);
             if(!footer.isEmpty()){
@@ -201,6 +236,8 @@ public class Main extends LocalPage {
             if(row==null || !Assistant.visible || !Assistant.unlocked(this))return;
             if(!marked.isEmpty() && marked.equals(row.optString("caption"))){
                 returnToAnswer();
+            } else if(!row.optBoolean("answer")){
+                showSpeech(row);
             } else if(row.has("detail") || row.has("sources")){
                 String full=row.optString("detail");
                 if(full.isEmpty() && row.optString("sources").startsWith("[voice/"))full=row.optString("text");
@@ -263,6 +300,19 @@ public class Main extends LocalPage {
         wakeButton.setTextColor(Color.parseColor(ACCENT));
         wakeButton.setVisibility(View.GONE);
         wakeButton.setOnClickListener(v->Mic.wakeFromKey());
+        liveLine=new LinearLayout(this);
+        liveLine.setGravity(Gravity.CENTER_VERTICAL);
+        liveLine.setVisibility(View.GONE);
+        liveLine.setPadding(dp(5),dp(5),dp(5),dp(6));
+        meter=new Meter();
+        liveLine.addView(meter,dp(48),dp(34));
+        liveWords=label(liveLine,"",15);
+        liveWords.setPadding(dp(10),0,0,0);
+        liveWords.setMaxLines(2);
+        liveWords.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        liveWords.setTextColor(Color.parseColor(ACCENT));
+        liveWords.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+        column.addView(liveLine,-1,-2);
         listen=center("",16);
         listen.setMinHeight(dp(58));
         listen.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
@@ -342,6 +392,58 @@ public class Main extends LocalPage {
         sourceTicket++;
         if("voice".equals(link.kind))SpeechLog.locate(this,link,quote,screen,sourceTicket);
         else openArchive(link);
+    }
+
+    private static String fullTime(org.json.JSONObject row){
+        return row.has("at")?new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss",java.util.Locale.CHINA)
+            .format(new java.util.Date(row.optLong("at"))):"时间未保存";
+    }
+
+    private void showSpeech(org.json.JSONObject row){
+        ScrollView page=new ScrollView(this);
+        LinearLayout box=new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22),0,dp(22),dp(10));
+        page.addView(box);
+        String who=speaker(row);
+        label(box,fullTime(row)+(who.isEmpty()?"":"    "+who),14);
+        label(box,"整理后",14).setTextColor(Color.parseColor(ACCENT));
+        label(box,row.optString("text").replaceFirst("[。？?.]+\\s*$",""),17).setTextIsSelectable(true);
+        label(box,"原始转写",14).setTextColor(Color.parseColor(ACCENT));
+        label(box,row.optString("raw","这条旧消息未单独保存原始转写"),16).setTextIsSelectable(true);
+        String uid=row.optString("sourceUid");
+        label(box,"引用这句话的回答",14).setTextColor(Color.parseColor(ACCENT));
+        TextView note=label(box,uid.isEmpty()?"这条消息没有可核对的引用编号":"正在查找本机聊天记录…",14);
+        final android.app.AlertDialog dialog=prompt("mic","语音详情").setView(page)
+            .setPositiveButton("关闭",null).create();
+        privateDialog=dialog;
+        dialog.show();
+        if(uid.isEmpty())return;
+        SpeechLog.citations(this,uid,rows->{
+            if(!dialog.isShowing() || privateDialog!=dialog || !Assistant.visible || !Assistant.unlocked(this))return;
+            if(rows==null || rows.length()==0){
+                note.setText(rows==null?"暂时无法读取聊天记录":"本机还没有明确引用这句话的回答");
+                return;
+            }
+            note.setText("共 "+rows.length()+" 条，点开查看依据");
+            for(int i=0;i<rows.length();i++){
+                org.json.JSONObject answer=rows.optJSONObject(i);
+                LinearLayout block=new LinearLayout(this);
+                block.setOrientation(LinearLayout.VERTICAL);
+                block.setPadding(dp(13),dp(8),dp(13),dp(8));
+                block.setBackground(surface(SOFT,16));
+                LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);
+                p.topMargin=dp(8);
+                box.addView(block,p);
+                label(block,fullTime(answer)+"    ›",13);
+                label(block,answer.optString("text"),15);
+                block.setOnClickListener(v->{
+                    dialog.dismiss();
+                    showSources(answer.optString("detail",answer.optString("text")),
+                        answer.optString("sources"),answer.optJSONObject("basis"));
+                });
+            }
+        });
     }
 
     private void showBasis(org.json.JSONObject basis,java.util.ArrayList<SourceLink> links){
@@ -469,6 +571,10 @@ public class Main extends LocalPage {
         menu.row("search","搜索与记忆","",this::ask);
         menu.row("calendar","今天与提醒","",()->open(Today.class));
         menu.row("shield","管理权限","",()->open(Info.class));
+        menu.row("mic","我的声纹",live?"停止聆听后录入":"",()->{
+            if(Mic.active)toast("请先停止聆听");
+            else open(MyVoice.class);
+        });
         if(!live) {
             menu.section("电脑连接");
             menu.row("link","重新连接","断线时重试，不改地址",()->{
@@ -686,6 +792,13 @@ public class Main extends LocalPage {
                 online || checking?"":"未连接");
             status.setVisibility(status.length()>0?View.VISIBLE:View.GONE);
             status.setTextColor(Color.parseColor(!active && !updateVersion.isEmpty()?ACCENT:MUTED));
+            boolean feedback=active && unlocked;
+            liveLine.setVisibility(feedback?View.VISIBLE:View.GONE);
+            if(feedback){
+                String words=Mic.liveText(now);
+                update(liveWords,words.length()>32?"…"+words.substring(words.length()-32):words);
+                meter.tick(Mic.inputLevel);
+            }else if(liveWords.length()>0)liveWords.setText("");
             renderHistory(unlocked,active);
             edge.awake(unlocked && active && !Mic.reconnecting && (Mic.inChat || Mic.speaking));
             if (!initialized || wasActive!=active) {

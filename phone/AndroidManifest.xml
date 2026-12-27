@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="top.xinmatrix.secretarylab" android:versionCode="60" android:versionName="0.60">
+    package="top.xinmatrix.secretarylab" android:versionCode="61" android:versionName="0.61">
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION"/>
@@ -46,6 +46,7 @@
         </activity>
         <provider android:name=".UpdateFile" android:authorities="top.xinmatrix.secretarylab.updates"
             android:exported="false" android:grantUriPermissions="true"/>
+        <activity android:name=".MyVoice" android:exported="false"/>
         <activity android:name=".Updater" android:exported="false"/>
         <receiver android:name=".Updater$Result" android:exported="false"/>
         <activity android:name=".Headset" android:exported="false"/>

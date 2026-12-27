@@ -20,6 +20,20 @@ import org.json.JSONObject;
 public class Mic extends Service {
     static volatile String state="等待连接", metrics="等待电脑回执";
     static volatile boolean capturing, active, cloudMode, recordMode;
+    static volatile int inputLevel;
+    static volatile String draft="";
+    static volatile long draftUntil,heardUntil;
+    private static void preview(String text,long duration){
+        draft=text;
+        draftUntil=SystemClock.elapsedRealtime()+duration;
+    }
+    static String liveText(long now){
+        if(!capturing)return "麦克风准备中…";
+        if(reconnecting)return "正在重连电脑…";
+        if(now<draftUntil && !draft.isEmpty())return draft;
+        if(speaking)return "秘书正在回答";
+        return now<heardUntil?"正在收音…":"正在聆听";
+    }
     static volatile String listeningMode="";
     static volatile boolean speaking, bargeMode;
     static volatile boolean inChat, thinking;
@@ -331,6 +345,11 @@ public class Mic extends Service {
                 // Bits 0..19 cover 24 hours at 10 Hz. Only reply to a numbered wake.
                 flags |= cueReceipt.getAndSet(0);
                 int detection=voice.analyze(pcm);
+                if(assistantMode && !speaking && !cuePlaying && !leaving && !mediaHeld){
+                    boolean soft=filter.onset(pcm);
+                    if(soft)detection|=1;
+                    if((detection&1)!=0)heardUntil=SystemClock.elapsedRealtime()+650;
+                }
                 // S14: don't let media playing on the phone trigger a local keyword wake.
                 if(mediaHeld) detection=MediaGuard.apply(detection,true);
                 if(device!=null && keyWake.getAndSet(false) && !inChat && !speaking && !leaving)detection|=4;
@@ -369,6 +388,7 @@ public class Mic extends Service {
                         else log("媒体已停止，恢复本地唤醒词");
                     }
                 }
+                inputLevel=SpeechGate.level(frame,0);
                 if(now<cueUntil) WakeTone.reduceEcho(frame);
                 boolean playing=device!=null ? device.playing() : ready && engine!=null && engine.isSpeaking();
                 if(privatePlayback && !playing && now>=muteUntil) privatePlayback=false;
@@ -453,6 +473,7 @@ public class Mic extends Service {
         ui.removeCallbacks(updates);
         ui.post(updates);
         sent=lastWake=0;
+        draft="";draftUntil=heardUntil=0;
         reconnecting=false;
         int token=++generation;
         ui.post(()->{
@@ -467,11 +488,21 @@ public class Mic extends Service {
 
     private void receive(BufferedReader in,Socket current,int token) {
         String session=UUID.randomUUID().toString()+":";
+        int liveClip=0;
         try{
             while(!finished){
                 String line=in.readLine();
                 if(line==null || finished || generation!=token)break;
                 JSONObject event=new JSONObject(line);
+                if(event.has("draft") || event.has("transcribing")){
+                    int id=event.optInt("clip_id",0);
+                    if(id>=liveClip && !speaking){
+                        liveClip=id;
+                        if(event.has("draft"))preview(event.optString("draft"),4500);
+                        else preview("正在整理…",10000);
+                    }
+                    continue;
+                }
                 if (event.has("assistant") && assistantMode) {
                     JSONObject task=event.getJSONObject("assistant");
                     boolean privateAnswer=task.optBoolean("private") || "recall".equals(task.optString("action")) || "agenda".equals(task.optString("action"));
@@ -513,7 +544,9 @@ public class Mic extends Service {
                         if(clip>=0 && clip<lastWake && !recordMode) continue;
                         if(event.has("spoken")) {
                             String caption=event.optString("display",event.getString("spoken"));
-                            SpeechLog.caption(this,caption,recordMode,clip>0?session+clip:null,event.optString("source_uid"));
+                            if(clip>=liveClip){liveClip=clip;preview("",0);}
+                            SpeechLog.caption(this,caption,recordMode,clip>0?session+clip:null,event.optString("source_uid"),
+                                event.getString("spoken"),event.optLong("said_at",0),event.optString("speaker"));
                         } else if(clip>0) {
                             SpeechLog.revise(this,session+clip,event.getString("revise"),recordMode);
                         }
@@ -522,6 +555,7 @@ public class Mic extends Service {
                     String msg=event.getString("text");
                     String stage=event.optString("voice_stage");
                     if(!stage.isEmpty()) {
+                        if("error".equals(stage) || "unclear".equals(stage))preview(msg,5500);
                         if("error".equals(stage) || ("unclear".equals(stage) && inChat)) problem(msg,token);
                         continue;
                     }
@@ -561,6 +595,8 @@ public class Mic extends Service {
         if(lock!=null && lock.isHeld()) lock.release();
         stopForeground(STOP_FOREGROUND_REMOVE);
         capturing=false;
+        inputLevel=0;
+        draft="";draftUntil=heardUntil=0;
         active=false;
         listeningMode="";
         SpeechLog.clearTemporary();
