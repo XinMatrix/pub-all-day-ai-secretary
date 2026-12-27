@@ -1041,7 +1041,7 @@ class Lab:
                     caption = prefix = ""
                     follow_person = None
                     displayed = ""
-                    speaker = await live.identify(clip) if live else ""
+                    speaker = await live.identify(clip, closed) if live else ""
                     corrected = False
                     control = False
 

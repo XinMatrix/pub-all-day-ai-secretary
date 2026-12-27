@@ -44,15 +44,16 @@ class Models:
             return stream, self.asr.get_result(stream).strip()[-120:]
 
     def vector(self, pcm, enrollment=False):
-        np = self.np
         x = self.samples(pcm)
-        blocks = x.reshape(-1, 800)
-        levels = np.sqrt((blocks**2).mean(axis=1))
-        voiced = np.flatnonzero(levels > max(0.002, float(levels.max()) * .05))
+        levels = self.np.sqrt((x.reshape(-1, 800)**2).mean(axis=1))
+        voiced = self.np.flatnonzero(levels > max(.002, float(levels.max())*.05))
         if len(voiced) < (34 if enrollment else 14) or (abs(x) > .995).mean() > .04:
             raise ValueError("weak or clipped speech")
         if enrollment and len(self.recognize(None, pcm, True)[1]) < 4:
             raise ValueError("too little speech")
+        return self._extract(x, voiced)
+
+    def _extract(self, x, voiced):
         x = x[max(0, voiced[0]-2)*800:(voiced[-1]+3)*800]
         with self.lock:
             stream = self.speaker.create_stream()
@@ -77,18 +78,67 @@ class Models:
             raise ValueError("inconsistent speaker")
         return self.unit(sum(samples))
 
-    def match(self, profile, audio):
+    def match(self, profile, audio, context=None, at=None):
         if profile is None:
             return ""
         try:
-            score = float(self.vector(audio) @ profile)
-            if score >= .65:
-                return "self"
-            if score < .35:
-                return "different"
+            x = self.samples(audio)
+            levels = self.np.sqrt((x.reshape(-1, 800)**2).mean(axis=1))
+            if len(levels) < 10:
+                return "short"
+            if (abs(x) > .995).mean() > .04:
+                return "unknown"
+            # Count voiced 50 ms blocks, not the pre-roll and quiet tail. A
+            # single loud click must not set the threshold for the whole clip.
+            low, high = self.np.percentile(levels, [15, 90])
+            if high < .0015:
+                return "quiet"
+            voiced = self.np.flatnonzero(levels > max(.001, high*.10))
+            seconds = len(voiced)*.05
+            if seconds < .65:
+                return "short"
+            if high < .003:
+                return "quiet"
+            if high < 2.5*low:
+                return "unknown"
+            vector = self._extract(x, voiced)
+            score = float(vector @ profile)
+            return decide(score, seconds, high < .04, vector, context, at)
         except Exception:
-            pass
-        return "unknown"
+            return "unknown"
+
+
+class RecentVoice:
+    """One independent match per listening session, never a profile update."""
+    def __init__(self):
+        self.example = None
+        self.when = None
+
+    def reset(self):
+        self.example = self.when = None
+
+
+def decide(score, seconds, soft, vector, context=None, at=None):
+    # Similar timbres can overlap on short samples. Lower the threshold only
+    # with substantial active speech under attenuation, not just low gain.
+    independent = score >= .65 or (soft and seconds >= 2.5 and score >= .56)
+    if independent:
+        if context is not None and at is not None and seconds >= 2:
+            context.example, context.when = vector, at
+        return "self"
+    if context is not None and context.example is not None:
+        if at is None or not 0 <= at-context.when <= 25:
+            context.reset()
+        elif seconds >= 1.0 and score >= .35 and float(vector @ context.example) >= .62:
+            # Cannot seed or prolong a match from a contextual decision.
+            return "self"
+    if seconds >= 2 and score < .25 and not soft:
+        if context is not None:
+            context.reset()
+        return "different"
+    if seconds < 1:
+        return "short"
+    return "quiet" if soft and score < .35 else "unknown"
 
 
 @functools.lru_cache(maxsize=1)
@@ -160,6 +210,7 @@ class Drafts:
         self.pending = asyncio.Queue(maxsize=48)
         self.closed = 0
         self.engine = self.profile = None
+        self.recent = RecentVoice()
 
     def feed(self, number, pcm):
         if not self.pending.full():
@@ -188,7 +239,7 @@ class Drafts:
         except Exception:
             self.lab.note("本地字幕或声纹暂不可用，保留正常转写")
 
-    async def identify(self, audio):
+    async def identify(self, audio, at):
         if self.engine is not None and self.profile is not None:
-            return await asyncio.to_thread(self.engine.match, self.profile, audio)
+            return await asyncio.to_thread(self.engine.match, self.profile, audio, self.recent, at)
         return ""

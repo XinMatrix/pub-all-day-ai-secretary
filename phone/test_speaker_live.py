@@ -109,3 +109,33 @@ class VoiceDraftTest(unittest.IsolatedAsyncioTestCase):
                                           True, None, None, caption_edits=edits)
             self.assertEqual(result["text"], text)
             self.assertEqual(edits, ["今天天气很好。"] if display=="今天天气很好" else [])
+
+    def test_speech_quality_and_conservative_negative(self):
+        import numpy as np
+        m = live.Models.__new__(live.Models)
+        m.np = np
+        m._extract = lambda samples, blocks: np.array([1.,0.])
+        p = np.array([1.,0.])
+        for signal, expected in ((bytes(64000),"quiet"), (struct.pack("<h",900)*8000,"short"),
+                                 (struct.pack("<h",800)*48000,"unknown"),
+                                 (struct.pack("<h",240)*16000+bytes(32000),"self")):
+            self.assertEqual(m.match(p, signal), expected)
+        self.assertEqual(live.decide(.58, 3, True, p), "self")
+        self.assertNotEqual(live.decide(.58, 3, False, p), "self")
+        self.assertNotEqual(live.decide(.58, 1.5, True, p), "self")
+        self.assertEqual(live.decide(.12, 4, False, p), "different")
+        self.assertNotEqual(live.decide(.12, 4, True, p), "different")
+        self.assertNotEqual(live.decide(.12, .7, False, p), "different")
+
+    def test_recent_match_expires_and_cannot_chain_or_override_a_new_voice(self):
+        import numpy as np
+        c = live.RecentVoice()
+        a, b = np.eye(2)
+        self.assertEqual(live.decide(.7, 3, False, a, c, 0), "self")
+        self.assertEqual(live.decide(.45, 1.4, False, a, c, 17), "self")
+        self.assertNotEqual(live.decide(.45, 1.4, False, b, c, 20), "self")
+        self.assertNotEqual(live.decide(.45, 1.4, False, a, c, 27), "self")
+        self.assertEqual(live.decide(.7, 3, False, a, c, 30), "self")
+        self.assertEqual(live.decide(.19, 3, False, b, c, 32), "different")
+        self.assertNotEqual(live.decide(.45, 1.4, False, a, c, 35), "self")
+        self.assertIsNone(live.RecentVoice().example)

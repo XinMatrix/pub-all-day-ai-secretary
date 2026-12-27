@@ -14,27 +14,45 @@ public class Main extends LocalPage {
     private final PhoneActions phoneActions=new PhoneActions(this);
     private VoiceLight light;
     private TextView status,response,listen,wakeButton,liveWords;
-    private LinearLayout liveLine;
     private Meter meter;
 
-    private final class Meter extends View {
-        final int[] levels=new int[11];
+    private final class Meter extends TextView {
+        private boolean waving;
+        final int[] levels=new int[25];
         final android.graphics.Paint pen=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
         Meter(){
             super(Main.this);
-            pen.setColor(Color.parseColor(ACCENT));
-            pen.setStrokeWidth(dp(2));
+            pen.setColor(Color.parseColor("#FFB9C8"));
+            pen.setStrokeWidth(dp(3));
             pen.setStrokeCap(android.graphics.Paint.Cap.ROUND);
         }
-        void tick(int level){
-            System.arraycopy(levels,1,levels,0,levels.length-1);
-            levels[levels.length-1]=level;
+        void tick(boolean visible,int level){
+            if(!visible){
+                if(waving){
+                    java.util.Arrays.fill(levels,0);
+                    waving=false;
+                    invalidate();
+                }
+                return;
+            }
+            waving=true;
+            for(int i=0;i<levels.length/2;i++){
+                levels[i]=levels[i+1];
+                levels[levels.length-1-i]=levels[i];
+            }
+            levels[levels.length/2]=Math.min(100,level*2);
             invalidate();
         }
         @Override public void onDraw(android.graphics.Canvas c){
-            float mid=getHeight()*.5f;
+            if(!waving){
+                super.onDraw(c);
+                return;
+            }
+            float mid=getHeight()*.5f, gap=Math.min(dp(6),getWidth()/(levels.length+2f));
             for(int i=0;i<levels.length;i++){
-                float x=(i+1)*getWidth()/12f, h=dp(1)+levels[i]*dp(12)/100f;
+                int offset=i-levels.length/2;
+                float x=getWidth()*.5f+offset*gap;
+                float h=dp(1)+levels[i]*dp(14)/100f*(1-Math.abs(offset)/16f);
                 c.drawLine(x,mid-h,x,mid+h,pen);
             }
         }
@@ -44,6 +62,8 @@ public class Main extends LocalPage {
         switch(entry.optString("speaker")){
             case "self":return "像我";
             case "different":return "可能是他人";
+            case "short":return "语音太短";
+            case "quiet":return "声音偏轻";
             case "unknown":return "未确定";
             default:return "";
         }
@@ -300,20 +320,18 @@ public class Main extends LocalPage {
         wakeButton.setTextColor(Color.parseColor(ACCENT));
         wakeButton.setVisibility(View.GONE);
         wakeButton.setOnClickListener(v->Mic.wakeFromKey());
-        liveLine=new LinearLayout(this);
-        liveLine.setGravity(Gravity.CENTER_VERTICAL);
-        liveLine.setVisibility(View.GONE);
-        liveLine.setPadding(dp(5),dp(5),dp(5),dp(6));
-        meter=new Meter();
-        liveLine.addView(meter,dp(48),dp(34));
-        liveWords=label(liveLine,"",15);
-        liveWords.setPadding(dp(10),0,0,0);
+        liveWords=center("",15);
         liveWords.setMaxLines(2);
         liveWords.setEllipsize(android.text.TextUtils.TruncateAt.END);
         liveWords.setTextColor(Color.parseColor(ACCENT));
-        liveWords.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
-        column.addView(liveLine,-1,-2);
-        listen=center("",16);
+        liveWords.setVisibility(View.GONE);
+        // Only the drawing changes. Input, accessibility and long press use
+        // the same button and the same bounds throughout listening.
+        meter=new Meter();
+        listen=meter;
+        listen.setGravity(Gravity.CENTER);
+        listen.setTextSize(16);
+        column.addView(listen,-1,-2);
         listen.setMinHeight(dp(58));
         listen.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         listen.setOnClickListener(v -> toggle());
@@ -793,12 +811,10 @@ public class Main extends LocalPage {
             status.setVisibility(status.length()>0?View.VISIBLE:View.GONE);
             status.setTextColor(Color.parseColor(!active && !updateVersion.isEmpty()?ACCENT:MUTED));
             boolean feedback=active && unlocked;
-            liveLine.setVisibility(feedback?View.VISIBLE:View.GONE);
-            if(feedback){
-                String words=Mic.liveText(now);
-                update(liveWords,words.length()>32?"…"+words.substring(words.length()-32):words);
-                meter.tick(Mic.inputLevel);
-            }else if(liveWords.length()>0)liveWords.setText("");
+            String words=feedback?Mic.liveText(now):"";
+            liveWords.setVisibility(words.isEmpty()?View.GONE:View.VISIBLE);
+            update(liveWords,words.length()>32?"…"+words.substring(words.length()-32):words);
+            meter.tick(feedback && Mic.showWave(now),Mic.inputLevel);
             renderHistory(unlocked,active);
             edge.awake(unlocked && active && !Mic.reconnecting && (Mic.inChat || Mic.speaking));
             if (!initialized || wasActive!=active) {

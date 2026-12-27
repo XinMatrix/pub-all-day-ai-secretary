@@ -32,7 +32,11 @@ public class Mic extends Service {
         if(reconnecting)return "正在重连电脑…";
         if(now<draftUntil && !draft.isEmpty())return draft;
         if(speaking)return "秘书正在回答";
-        return now<heardUntil?"正在收音…":"正在聆听";
+        return "";
+    }
+
+    static boolean showWave(long now){
+        return capturing && !reconnecting && !speaking && now<heardUntil;
     }
     static volatile String listeningMode="";
     static volatile boolean speaking, bargeMode;
@@ -345,10 +349,14 @@ public class Mic extends Service {
                 // Bits 0..19 cover 24 hours at 10 Hz. Only reply to a numbered wake.
                 flags |= cueReceipt.getAndSet(0);
                 int detection=voice.analyze(pcm);
+                if(!speaking && !cuePlaying && !leaving && !mediaHeld && (detection&1)!=0)
+                    heardUntil=SystemClock.elapsedRealtime()+650;
                 if(assistantMode && !speaking && !cuePlaying && !leaving && !mediaHeld){
                     boolean soft=filter.onset(pcm);
-                    if(soft)detection|=1;
-                    if((detection&1)!=0)heardUntil=SystemClock.elapsedRealtime()+650;
+                    if(soft){
+                        detection|=1;
+                        heardUntil=SystemClock.elapsedRealtime()+650;
+                    }
                 }
                 // S14: don't let media playing on the phone trigger a local keyword wake.
                 if(mediaHeld) detection=MediaGuard.apply(detection,true);
