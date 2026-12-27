@@ -6,12 +6,12 @@ import org.json.*;
 
 /** Phone-only history. A small hot page and encrypted older pages. */
 final class SpeechLog {
+    // Disk pages are unchanged so existing encrypted history remains readable.
     static final int LIMIT=200;
+    static final int INITIAL=100, STEP=20;
     static volatile long revision=1;
     private static JSONArray transientRows=new JSONArray();
     private static boolean warned,temporaryRound;
-    static volatile int olderPages;
-    static volatile int requested;
 
     // The same serial executor orders the wake boundary before its first transcript.
     // Boundaries stop late edits, never hide earlier rounds.
@@ -21,7 +21,6 @@ final class SpeechLog {
             try {
                 transientRows=new JSONArray();
                 temporaryRound=!keep;
-                requested=0;
                 if(keep) {
                     NoteStore store=new NoteStore(c,true);
                     JSONArray saved=store.load();
@@ -90,7 +89,6 @@ final class SpeechLog {
                     NoteStore.speechPage(c,page).save(prior);
                     tail.getJSONObject(0).put("older",page);
                     rows=tail;
-                    if(requested>0)requested++;
                 }
                 if(!keep)while(rows.length()>=LIMIT)rows.remove(0);
                 JSONObject row=new JSONObject().put("answer",answer).put("text",text).put("caption",key)
@@ -266,7 +264,6 @@ final class SpeechLog {
                 new NoteStore(c,true).save(new JSONArray());
                 transientRows=new JSONArray();
                 temporaryRound=false;
-                requested=olderPages=0;
                 revision++;
                 java.io.File[] files=c.getNoBackupFilesDir().listFiles();
                 if(files==null)throw new java.io.IOException();
@@ -318,24 +315,54 @@ final class SpeechLog {
         });
     }
 
-    static void load(Main page,long screen,long version) {
-        Context c=page.getApplicationContext();
-        NoteStore.IO.execute(()->{
+    // One reader per visible screen, used only on NoteStore.IO. Moving the
+    // cursor within an encrypted page doesn't decrypt the preceding pages again.
+    static final class History {
+        private long loaded=-1;
+        private int next,remaining;
+        private JSONArray head,items;
+        private void reset(Context c,long version)throws Exception{
             SpeakerBook.load(c);
-            JSONArray items=new JSONArray();
-            try {
-                JSONArray saved=temporaryRound?new JSONArray():new NoteStore(c,true).load();
-                int last=saved.length()>0?saved.getJSONObject(0).optInt("older"):0;
-                int count=Math.min(requested,last);
-                olderPages=last-count;
-                for(int pageId=last-count+1;pageId<=last;pageId++){
-                    JSONArray old=NoteStore.speechPage(c,pageId).load();
-                    for(int i=0;i<old.length();i++)items.put(old.get(i));
+            JSONArray saved=temporaryRound?new JSONArray():new NoteStore(c,true).load();
+            next=saved.length()>0?saved.getJSONObject(0).optInt("older"):0;
+            head=new JSONArray();
+            for(int i=0;i<saved.length();i++)head.put(saved.get(i));
+            for(int i=0;i<transientRows.length();i++)head.put(transientRows.get(i));
+            remaining=head.length();
+            items=new JSONArray();
+            loaded=version;
+        }
+        private void extend(Context c,int limit)throws Exception{
+            java.util.ArrayList<JSONObject> older=new java.util.ArrayList<>();
+            while(items.length()+older.size()<limit){
+                if(remaining==0){
+                    if(next==0)break;
+                    head=NoteStore.speechPage(c,next--).load();
+                    remaining=head.length();
                 }
-                for(int i=0;i<saved.length();i++)items.put(saved.get(i));
-                for(int i=0;i<transientRows.length();i++) items.put(transientRows.get(i));
-            } catch(Exception e) {failed(c);}
-            Assistant.UI.post(()->page.present(screen,version,items));
-        });
+                if(remaining>0)older.add(head.getJSONObject(--remaining));
+            }
+            if(older.isEmpty())return;
+            JSONArray expanded=new JSONArray();
+            for(int i=older.size()-1;i>=0;i--)expanded.put(older.get(i));
+            for(int i=0;i<items.length();i++)expanded.put(items.get(i));
+            items=expanded;
+        }
+        void load(Main page,long screen,long version,int limit){
+            Context c=page.getApplicationContext();
+            NoteStore.IO.execute(()->{
+                try{
+                    if(loaded!=version || items.length()>limit)reset(c,version);
+                    extend(c,limit);
+                    JSONArray snapshot=items;
+                    boolean more=remaining>0 || next>0;
+                    Assistant.UI.post(()->page.present(screen,version,snapshot,more));
+                }catch(Exception e){
+                    loaded=-1;
+                    failed(c);
+                    Assistant.UI.post(()->page.historyFailed(screen,version));
+                }
+            });
+        }
     }
 }

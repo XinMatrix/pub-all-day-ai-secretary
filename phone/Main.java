@@ -123,7 +123,10 @@ public class Main extends LocalPage {
     private WakeEdge edge;
     private ListView history;
     private SettingsMenu settings;
-    private int savedFirst=-1, savedTop, savedPages;
+    private int savedFirst=-1, savedTop, savedLimit;
+    private SpeechLog.History reader=new SpeechLog.History();
+    private int historyLimit=SpeechLog.INITIAL;
+    private boolean moreHistory;
     private int sourceTicket,returnFirst=-1,returnTop,returnCount;
     private String marked="";
     private SourceLink pendingLink;
@@ -138,10 +141,34 @@ public class Main extends LocalPage {
     private org.json.JSONObject shown;
     private SharedPreferences choices;
 
+    private final class SpeechText extends TextView {
+        boolean provisional;
+        private final android.graphics.Paint dash=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        SpeechText(){
+            super(Main.this);
+            dash.setColor(Color.parseColor("#BBA8EB"));
+            dash.setStrokeWidth(dp(1));
+            dash.setStyle(android.graphics.Paint.Style.STROKE);
+            dash.setPathEffect(new android.graphics.DashPathEffect(new float[]{dp(3),dp(3)},0));
+        }
+        @Override protected void onDraw(android.graphics.Canvas canvas){
+            super.onDraw(canvas);
+            Layout layout=getLayout();
+            if(!provisional || layout==null)return;
+            for(int i=0;i<layout.getLineCount();i++){
+                float y=Math.min(getHeight()-dp(1),getTotalPaddingTop()+layout.getLineBaseline(i)
+                        +getPaint().descent()+dp(1));
+                canvas.drawLine(getTotalPaddingLeft()+layout.getLineLeft(i),y,
+                        getTotalPaddingLeft()+layout.getLineRight(i),y,dash);
+            }
+        }
+    }
+
     private final class MessageRow extends FrameLayout {
         final LinearLayout bubble=new LinearLayout(Main.this);
         final LinearLayout footer=new LinearLayout(Main.this);
-        final TextView body=new TextView(Main.this), time=new TextView(Main.this), who=new TextView(Main.this);
+        final SpeechText body=new SpeechText();
+        final TextView time=new TextView(Main.this), who=new TextView(Main.this);
         MessageRow(){
             super(Main.this);
             setPadding(0,dp(6),0,dp(6));
@@ -169,12 +196,31 @@ public class Main extends LocalPage {
 
     private final class Lines extends BaseAdapter {
         org.json.JSONArray data=new org.json.JSONArray();
-        public int getCount() {return data.length();}
-        public Object getItem(int i) {return data.opt(i);}
+        java.util.List<Mic.Partial> partials=java.util.Collections.emptyList();
+        public int getCount() {return data.length()+partials.size();}
+        public Object getItem(int i) {return i<data.length()?data.opt(i):partials.get(i-data.length());}
+        @Override public boolean areAllItemsEnabled(){return false;}
+        @Override public boolean isEnabled(int i){return i<data.length();}
         public long getItemId(int i) {return i;}
         public View getView(int i,View view,ViewGroup parent) {
             MessageRow row=view==null?new MessageRow():(MessageRow)view;
             org.json.JSONObject entry=data.optJSONObject(i);
+            row.body.provisional=entry==null;
+            row.body.setPadding(0,0,0,entry==null?dp(3):0);
+            if(entry==null){
+                // The row is not actionable or persisted until a final arrives.
+                FrameLayout.LayoutParams draftStyle=new FrameLayout.LayoutParams(-2,-2,Gravity.END);
+                draftStyle.setMarginStart(dp(34));
+                row.bubble.setLayoutParams(draftStyle);
+                row.bubble.setMinimumWidth(0);
+                row.bubble.setBackground(surface("#29283A",19));
+                row.bubble.setPadding(dp(16),dp(11),dp(16),dp(11));
+                row.body.setText(partials.get(i-data.length()).text);
+                row.footer.setVisibility(View.GONE);
+                row.who.setOnClickListener(null);
+                row.who.setOnLongClickListener(null);
+                return row;
+            }
             boolean answer=entry.optBoolean("answer");
             FrameLayout.LayoutParams style=new FrameLayout.LayoutParams(-2,-2,
                 answer?Gravity.START:Gravity.END);
@@ -229,15 +275,59 @@ public class Main extends LocalPage {
         }
     }
 
-    void present(long requested,long version,org.json.JSONArray items) {
+    private void updatePreviews(long now){
+        java.util.List<Mic.Partial> next=Mic.previews.current(now,null);
+        if(lines.partials.equals(next))return;
+        boolean follow=following();
+        lines.partials=next;
+        lines.notifyDataSetChanged();
+        if(follow && lines.getCount()>0)history.setSelection(lines.getCount()-1);
+    }
+
+    private boolean following(){
+        return lines.getCount()==0 || (marked.isEmpty() && selected.isEmpty()
+                && history.getLastVisiblePosition()>=lines.getCount()-1);
+    }
+
+    private void loadHistory(){
+        loading=true;
+        reader.load(this,screen,SpeechLog.revision,historyLimit);
+    }
+
+    void historyFailed(long requested,long version){
+        if(requested!=screen)return;
+        loading=false;
+        if(version==SpeechLog.revision && Assistant.visible && Assistant.unlocked(this)){
+            displayed=version;
+            moreHistory=false;
+        }
+    }
+
+    private int anchoredPosition(org.json.JSONObject anchor,int first){
+        if(anchor!=null){
+            String key=anchor.optString("caption");
+            for(int i=0;i<lines.data.length();i++){
+                org.json.JSONObject row=lines.data.optJSONObject(i);
+                if(row.optLong("at")==anchor.optLong("at") && (key.isEmpty()
+                        ?row.optString("text").equals(anchor.optString("text"))
+                        :key.equals(row.optString("caption"))))return i;
+            }
+        }
+        return Math.min(first,lines.data.length()-1);
+    }
+
+    void present(long requested,long version,org.json.JSONArray items,boolean more) {
         if(requested!=screen) return;
         loading=false;
         if(version!=SpeechLog.revision || !Assistant.visible || !Assistant.unlocked(this)) return;
-        boolean follow=lines.getCount()==0 || history.getLastVisiblePosition()>=lines.getCount()-1;
-        int previous=lines.getCount(),first=history.getFirstVisiblePosition();
+        boolean follow=following();
+        int first=history.getFirstVisiblePosition();
+        org.json.JSONObject anchor=lines.data.optJSONObject(first);
         int top=history.getChildCount()==0?0:history.getChildAt(0).getTop()-history.getPaddingTop();
         displayed=version;
+        moreHistory=more;
         lines.data=items;
+        lines.partials=Mic.previews.current(SystemClock.elapsedRealtime(),items);
         if(!selected.isEmpty()){
             java.util.Set<String> available=new java.util.HashSet<>();
             for(int n=0;n<items.length();n++){
@@ -253,9 +343,8 @@ public class Main extends LocalPage {
             if(!reveal())openArchive(link);
         } else if(savedFirst>=0 && savedFirst<items.length())
             history.setSelectionFromTop(savedFirst,savedTop);
-        else if(follow && items.length()>0) history.setSelection(items.length()-1);
-        else if(items.length()-previous>=SpeechLog.LIMIT/2)
-            history.setSelectionFromTop(first+items.length()-previous,top);
+        else if(follow && lines.getCount()>0)history.setSelection(lines.getCount()-1);
+        else if(items.length()>0)history.setSelectionFromTop(anchoredPosition(anchor,first),top);
         savedFirst=-1;
         renderHistory(true,Mic.active);
     }
@@ -277,6 +366,11 @@ public class Main extends LocalPage {
         returnFirst=-1;
         loading=false;
         displayed=-1;
+        historyLimit=SpeechLog.INITIAL;
+        reader=new SpeechLog.History();
+        moreHistory=false;
+        Mic.previews.clear();
+        lines.partials=java.util.Collections.emptyList();
         lines.data=new org.json.JSONArray();
         lines.notifyDataSetChanged();
         response.setText("");
@@ -389,10 +483,12 @@ public class Main extends LocalPage {
                 if(browsing)onScroll(v,history.getFirstVisiblePosition(),0,lines.getCount());
             }
             public void onScroll(AbsListView v,int first,int count,int total){
-                if(browsing && first<=1 && total>0 && !loading && displayed==SpeechLog.revision
-                        && SpeechLog.olderPages>0 && Assistant.visible && Assistant.unlocked(Main.this)){
-                    SpeechLog.requested++;
-                    SpeechLog.revision++;
+                if(browsing && first==0 && total>0 && !v.canScrollVertically(-1)
+                        && moreHistory && !loading && displayed==SpeechLog.revision
+                        && Assistant.visible && Assistant.unlocked(Main.this)){
+                    moreHistory=false;
+                    historyLimit+=SpeechLog.STEP;
+                    loadHistory();
                 }
             }
         });
@@ -478,7 +574,7 @@ public class Main extends LocalPage {
     private AlertDialog privateDialog;
 
     private boolean reveal(){
-        for(int i=0;i<lines.getCount();i++){
+        for(int i=0;i<lines.data.length();i++){
             if(marked.equals(lines.data.optJSONObject(i).optString("caption"))){
                 lines.notifyDataSetChanged();
                 positionAfterLayout(i,dp(40));
@@ -514,8 +610,12 @@ public class Main extends LocalPage {
         marked=hit.caption;
         if(!reveal()){
             pendingLink=link;
-            SpeechLog.requested=Math.max(SpeechLog.requested,hit.pages);
-            SpeechLog.revision++;
+            // A citation may explicitly jump past the current 100+20n window.
+            int extra=Math.max(0,hit.depth-SpeechLog.INITIAL);
+            int steps=(extra+SpeechLog.STEP-1)/SpeechLog.STEP;
+            historyLimit=Math.max(historyLimit,SpeechLog.INITIAL+steps*SpeechLog.STEP);
+            if(!loading)loadHistory();
+            else SpeechLog.revision++;
         }
     }
 
@@ -1024,7 +1124,7 @@ public class Main extends LocalPage {
     private void clearHistory() {
         prompt("trash","清除手机对话记录？")
             .setMessage("电脑上的加密记录和单独保存的记忆会保留。")
-            .setNegativeButton("取消",null).setPositiveButton("清除",(d,w)->{savedFirst=-1;SpeechLog.clear(this);}).show();
+            .setNegativeButton("取消",null).setPositiveButton("清除",(d,w)->{savedFirst=-1;historyLimit=SpeechLog.INITIAL;Mic.previews.clear();SpeechLog.clear(this);}).show();
     }
 
     private String audioNotice() {
@@ -1114,8 +1214,7 @@ public class Main extends LocalPage {
                 if(displayed!=-1 || loading || response.length()>0) hideConversation();
                 Assistant.clear();
             } else if(!loading && displayed!=SpeechLog.revision) {
-                loading=true;
-                SpeechLog.load(Main.this,screen,SpeechLog.revision);
+                loadHistory();
             }
             if(Assistant.draft!=null ? now>=Assistant.expiry :
                     !Assistant.last.isEmpty() && now>=Assistant.until) Assistant.clear();
@@ -1138,7 +1237,8 @@ public class Main extends LocalPage {
             status.setVisibility(status.length()>0?View.VISIBLE:View.GONE);
             status.setTextColor(Color.parseColor(!active && !updateVersion.isEmpty()?ACCENT:MUTED));
             boolean feedback=active && unlocked;
-            meter.tick(feedback?Mic.liveText(now):"",feedback && Mic.showWave(now),Mic.inputLevel);
+            if(unlocked)updatePreviews(now);
+            meter.tick(feedback?Mic.buttonStatus(now):"",feedback && Mic.showWave(now),Mic.inputLevel);
             renderHistory(unlocked,active);
             edge.awake(unlocked && active && !Mic.reconnecting && (Mic.inChat || Mic.speaking));
             if (!initialized || wasActive!=active) {
@@ -1158,7 +1258,7 @@ public class Main extends LocalPage {
         Journey.page=this;
         Conditions.resume(this);
         if(!returningFromSource && (settings==null || !settings.showing())) savedFirst=-1;
-        else if(savedFirst>=0) SpeechLog.requested=savedPages;
+        else if(savedFirst>=0)historyLimit=savedLimit;
         returningFromSource=false;
         nextCheck=0;
         updateListenTitle();
@@ -1172,7 +1272,7 @@ public class Main extends LocalPage {
             if(history.getChildCount()>0 && history.getLastVisiblePosition()<lines.getCount()-1) {
                 savedFirst=history.getFirstVisiblePosition();
                 savedTop=history.getChildAt(0).getTop()-history.getPaddingTop();
-                savedPages=SpeechLog.requested;
+                savedLimit=historyLimit;
             }
         }
         Assistant.UI.removeCallbacks(refresh);
@@ -1183,7 +1283,6 @@ public class Main extends LocalPage {
         Assistant.clear();
         hideConversation();
         SpeechLog.clearTemporary();
-        SpeechLog.requested=0;
         shown=null;
         actions.setVisibility(View.GONE);
         super.onPause();

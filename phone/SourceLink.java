@@ -58,8 +58,8 @@ final class SourceLink {
 
     static final class Hit {
         final String caption;
-        final int pages;
-        Hit(String key,int pages){this.caption=key;this.pages=pages;}
+        final int depth;
+        Hit(String key,int depth){this.caption=key;this.depth=depth;}
     }
 
     // Run on the encrypted store's serial executor. An ambiguous legacy quote
@@ -70,17 +70,19 @@ final class SourceLink {
         int last=items.length()>0?items.getJSONObject(0).optInt("older"):0;
         Hit older=null;
         boolean ambiguous=false;
+        int depth=0;
         for(int pages=0;;pages++){
             for(int i=items.length()-1;i>=0;i--){
+                depth++;
                 JSONObject row=items.getJSONObject(i);
                 String key=row.optString("caption");
                 if(row.optBoolean("answer") || key.isEmpty()) continue;
-                if(uid.equals(row.optString("sourceUid")))return new Hit(key,pages);
+                if(uid.equals(row.optString("sourceUid")))return new Hit(key,depth);
                 if(row.has("sourceUid") || fragment.length()<4 || Math.abs(row.optLong("at")-at)>45000)continue;
                 String text=normalize(row.optString("text"));
                 if(text.length()>=4 && (text.contains(fragment)||fragment.contains(text))){
                     ambiguous=older!=null;
-                    older=new Hit(key,pages);
+                    older=new Hit(key,depth);
                 }
             }
             if(pages>=last)break;

@@ -1002,9 +1002,11 @@ class Lab:
                 self.metrics["replies"] += 1
                 self.note("已下发对话回答" if multi else "已下发唤醒回答")
 
-        async def progress(stage, title, transcript="", error=False, audible=False):
+        async def progress(stage, title, transcript="", error=False, audible=False, clip_id=None):
             self.metrics.update(voice_status=title, voice_error=title if error else "")
             event = {"text": title, "voice_stage": stage}
+            if clip_id is not None:
+                event["clip_id"] = clip_id
             if transcript:
                 event["transcript"] = transcript
             if audible:
@@ -1305,7 +1307,7 @@ class Lab:
                                 else:
                                     await emit("转写完成")
                             elif captions and text == "没有识别出文字":
-                                await progress("unclear", "没听清，请再说一次", error=True)
+                                await progress("unclear", "没听清，请再说一次", error=True, clip_id=clip_id)
                             else:
                                 if answer:
                                     self.metrics.update(voice_status="已回答", voice_error="")
@@ -1381,7 +1383,7 @@ class Lab:
                             message = cloud_link.failure(err, phase)
                             if phase == "回答格式校验":
                                 message = "我没能回答这句话，请再说一次。"
-                            await progress("error", message, error=True,
+                            await progress("error", message, error=True, clip_id=clip_id,
                                            audible=bool(chat and chat.active))
                     finally:
                         processing = False
@@ -1506,7 +1508,8 @@ class Lab:
                         if queue.full():
                             label += " · 转写拥堵，本段未上传"
                             if captions or chat and chat.active:
-                                await progress("error", "转写排队已满，这段没能转写。", error=True)
+                                await progress("error", "转写排队已满，这段没能转写。", error=True,
+                                               clip_id=self.metrics["segments"])
                         else:
                             queue.put_nowait((clip, path, onset if chat else prior,
                                               clip_generation if chat else generation,

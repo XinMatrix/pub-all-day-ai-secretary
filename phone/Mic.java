@@ -21,24 +21,52 @@ public class Mic extends Service {
     static volatile String state="等待连接", metrics="等待电脑回执";
     static volatile boolean capturing, active, cloudMode, recordMode;
     static volatile int inputLevel;
-    static volatile String draft="";
-    static volatile long draftUntil,heardUntil;
-    private static void preview(String text,long duration){
-        draft=text;
-        draftUntil=SystemClock.elapsedRealtime()+duration;
-    }
-    static String liveText(long now){
+    static volatile long heardUntil;
+    static volatile String warning="";
+    static volatile long warningUntil;
+    static String buttonStatus(long now){
         if(!capturing)return usingHeadset?"正在连接耳麦板…":"麦克风准备中…";
         if(reconnecting)return "正在重连电脑…";
-        if(now<draftUntil && !draft.isEmpty())return draft;
         if(speaking)return "秘书正在回答";
+        if(now<warningUntil && now>=heardUntil)return warning;
         return "";
     }
 
     static boolean showWave(long now){
-        return capturing && !reconnecting && !speaking && now<heardUntil &&
-                (now>=draftUntil || draft.isEmpty());
+        return capturing && !reconnecting && !speaking && now<heardUntil;
     }
+
+    // Previews are volatile UI state, never an entry in the encrypted speech log.
+    // Keep successive clips separate while the previous final is in flight.
+    static final class Partial {
+        final String text;
+        final long until;
+        Partial(String text,long until){this.text=text;this.until=until;}
+    }
+    static final class Previews {
+        private final LinkedHashMap<String,Partial> pending=new LinkedHashMap<>();
+        synchronized void update(String key,String text,long now){
+            if(text.trim().isEmpty())return;
+            pending.put(key,new Partial(text,now+30000));
+            if(pending.size()>8)pending.remove(pending.keySet().iterator().next());
+        }
+        synchronized void closeClip(String key,long now){
+            Partial last=pending.get(key);
+            if(last!=null)pending.put(key,new Partial(last.text,now+30000));
+        }
+        synchronized void clear(){pending.clear();}
+        synchronized void remove(String key){pending.remove(key);}
+        synchronized List<Partial> current(long now,org.json.JSONArray saved){
+            if(pending.isEmpty())return Collections.emptyList();
+            if(saved!=null){
+                for(int i=saved.length()-1;i>=0 && !pending.isEmpty();i--)
+                    pending.remove(saved.optJSONObject(i).optString("caption"));
+            }
+            pending.values().removeIf(p->now>=p.until);
+            return new ArrayList<>(pending.values());
+        }
+    }
+    static final Previews previews=new Previews();
     static volatile String listeningMode="";
     static volatile boolean speaking, bargeMode;
     static volatile boolean inChat, thinking;
@@ -482,7 +510,7 @@ public class Mic extends Service {
         ui.removeCallbacks(updates);
         ui.post(updates);
         sent=lastWake=0;
-        draft="";draftUntil=heardUntil=0;
+        previews.clear();warningUntil=heardUntil=0;
         reconnecting=false;
         int token=++generation;
         ui.post(()->{
@@ -497,7 +525,7 @@ public class Mic extends Service {
 
     private void receive(BufferedReader in,Socket current,int token) {
         String session=UUID.randomUUID().toString()+":";
-        int liveClip=0;
+        int liveClip=0, finalized=0;
         try{
             while(!finished){
                 String line=in.readLine();
@@ -505,10 +533,14 @@ public class Mic extends Service {
                 JSONObject event=new JSONObject(line);
                 if(event.has("draft") || event.has("transcribing")){
                     int id=event.optInt("clip_id",0);
-                    if(id>=liveClip && !speaking){
-                        liveClip=id;
-                        if(event.has("draft"))preview(event.optString("draft"),4500);
-                        else preview("正在整理…",10000);
+                    if(id>finalized && !speaking && Assistant.visible && Assistant.unlocked(this)){
+                        long now=SystemClock.elapsedRealtime();
+                        if(event.has("draft") && id>=liveClip){
+                            liveClip=id;
+                            previews.update(session+id,event.optString("draft"),now);
+                        }else if(event.has("transcribing")){
+                            previews.closeClip(session+id,now);
+                        }
                     }
                     continue;
                 }
@@ -553,7 +585,9 @@ public class Mic extends Service {
                         if(clip>=0 && clip<lastWake && !recordMode) continue;
                         if(event.has("spoken")) {
                             String caption=event.optString("display",event.getString("spoken"));
-                            if(clip>=liveClip){liveClip=clip;heardUntil=0;preview("",0);}
+                            finalized=Math.max(finalized,clip);
+                            // Keep the preview until Main binds the matching stored row.
+                            if(caption.trim().isEmpty())previews.remove(session+clip);
                             if(recordMode)SpeakerBook.receive(this,event.optJSONObject("speaker_book"));
                             SpeechLog.refineSpeakers(this,session,clip,event.optJSONArray("speaker_updates"),recordMode);
                             SpeechLog.caption(this,caption,recordMode,clip>0?session+clip:null,event.optString("source_uid"),
@@ -567,7 +601,12 @@ public class Mic extends Service {
                     String msg=event.getString("text");
                     String stage=event.optString("voice_stage");
                     if(!stage.isEmpty()) {
-                        if("error".equals(stage) || "unclear".equals(stage))preview(msg,5500);
+                        if("error".equals(stage) || "unclear".equals(stage)){
+                            warning=msg;
+                            warningUntil=SystemClock.elapsedRealtime()+5500;
+                            int failedClip=event.optInt("clip_id",0);
+                            if(failedClip>0)previews.remove(session+failedClip);
+                        }
                         if("error".equals(stage) || ("unclear".equals(stage) && inChat)) problem(msg,token);
                         continue;
                     }
@@ -608,7 +647,7 @@ public class Mic extends Service {
         stopForeground(STOP_FOREGROUND_REMOVE);
         capturing=false;
         inputLevel=0;
-        draft="";draftUntil=heardUntil=0;
+        previews.clear();warningUntil=heardUntil=0;
         active=false;
         listeningMode="";
         SpeechLog.clearTemporary();
