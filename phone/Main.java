@@ -19,6 +19,10 @@ public class Main extends LocalPage {
     private ListView history;
     private SettingsMenu settings;
     private int savedFirst=-1, savedTop, savedPages;
+    private int sourceTicket,returnFirst=-1,returnTop,returnCount;
+    private String marked="";
+    private SourceLink pendingLink;
+    private boolean returningFromSource;
     private final Lines lines=new Lines();
     private long displayed=-1, screen;
     private boolean loading;
@@ -54,17 +58,28 @@ public class Main extends LocalPage {
             style.setMarginStart(answer?0:dp(34));
             style.setMarginEnd(answer?dp(18):0);
             text.setLayoutParams(style);
-            text.setBackground(answer?null:surface("#29283A",19));
+            boolean highlighted=!marked.isEmpty() && marked.equals(entry.optString("caption"));
+            text.setBackground(answer?null:surface(highlighted?"#524074":"#29283A",19));
             text.setPadding(dp(answer?3:16),dp(11),dp(answer?3:16),dp(11));
             boolean details=entry.has("sources") || entry.has("detail");
             String stamp=entry.has("at")?new java.text.SimpleDateFormat("MM-dd HH:mm",java.util.Locale.CHINA)
                 .format(new java.util.Date(entry.optLong("at"))):"";
             String body=entry.optString("text");
-            String footer=stamp+(details?(entry.has("sources")?"    查看详情与出处  ›":"    展开全文  ›"):"");
+            String hint=entry.has("sources")?"查看详情与出处":"展开全文";
+            if(entry.has("sources")){
+                java.util.ArrayList<SourceLink> refs=SourceLink.parse(entry.optString("sources"));
+                if(refs.size()==1 && SourceLink.clean(entry.optString("sources")).isEmpty()){
+                    String kind=refs.get(0).kind;
+                    if("voice".equals(kind))hint="查看原话";
+                    if("memory".equals(kind))hint="查看记忆";
+                    if("diary".equals(kind))hint="查看日记";
+                }
+            }
+            String footer=stamp+(highlighted?"    原话 · 点此返回回答  ›":details?"    "+hint+"  ›":"");
             SpannableString msg=new SpannableString(footer.isEmpty()?body:body+"\n"+footer);
             if(!footer.isEmpty()){
                 msg.setSpan(new android.text.style.RelativeSizeSpan(0.72f),body.length()+1,msg.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                msg.setSpan(new android.text.style.ForegroundColorSpan(Color.parseColor(details?ACCENT:MUTED)),
+                msg.setSpan(new android.text.style.ForegroundColorSpan(Color.parseColor(details||highlighted?ACCENT:MUTED)),
                     body.length()+1,msg.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
             text.setText(msg);
@@ -82,7 +97,11 @@ public class Main extends LocalPage {
         displayed=version;
         lines.data=items;
         lines.notifyDataSetChanged();
-        if(savedFirst>=0 && savedFirst<items.length())
+        if(pendingLink!=null) {
+            SourceLink link=pendingLink;
+            pendingLink=null;
+            if(!reveal())openArchive(link);
+        } else if(savedFirst>=0 && savedFirst<items.length())
             history.setSelectionFromTop(savedFirst,savedTop);
         else if(follow && items.length()>0) history.setSelection(items.length()-1);
         else if(items.length()-previous>=SpeechLog.LIMIT/2)
@@ -101,6 +120,10 @@ public class Main extends LocalPage {
 
     private void hideConversation() {
         screen++;
+        sourceTicket++;
+        marked="";
+        pendingLink=null;
+        returnFirst=-1;
         loading=false;
         displayed=-1;
         lines.data=new org.json.JSONArray();
@@ -168,10 +191,12 @@ public class Main extends LocalPage {
         history.setOnItemClickListener((p,v,i,id)->{
             org.json.JSONObject row=lines.data.optJSONObject(i);
             if(row==null || !Assistant.visible || !Assistant.unlocked(this))return;
-            if(row.has("detail") || row.has("sources")){
-                String full=row.optString("detail",row.optString("text"));
-                String sources=row.optString("sources");
-                showSources(full+(sources.isEmpty()?"":"\n\n出处\n"+sources));
+            if(!marked.isEmpty() && marked.equals(row.optString("caption"))){
+                returnToAnswer();
+            } else if(row.has("detail") || row.has("sources")){
+                String full=row.optString("detail");
+                if(full.isEmpty() && row.optString("sources").startsWith("[voice/"))full=row.optString("text");
+                showSources(full,row.optString("sources"));
             }
         });
         history.setOnScrollListener(new AbsListView.OnScrollListener(){
@@ -192,7 +217,9 @@ public class Main extends LocalPage {
         history.setSelector(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
         history.setVerticalScrollBarEnabled(false);
         history.setStackFromBottom(true);
-        history.setTranscriptMode(AbsListView.TRANSCRIPT_MODE_NORMAL);
+        // present() follows new messages explicitly. Auto-follow would override a source jump
+        // when older rows are prepended while the answer is at the bottom.
+        history.setTranscriptMode(AbsListView.TRANSCRIPT_MODE_DISABLED);
         history.setPadding(0,dp(8),0,dp(22));
         history.setSaveEnabled(false);
         content.addView(history,-1,-1);
@@ -204,7 +231,7 @@ public class Main extends LocalPage {
         response.setSaveEnabled(false);
         response.setOnClickListener(v -> {
             if(!Assistant.sources.isEmpty() && Assistant.unlocked(this) && SystemClock.elapsedRealtime()<Assistant.until){
-                showSources(Assistant.sources);
+                showSources("",Assistant.sources);
                 return;
             }
             if (Assistant.reading!=null) {phoneActions.select(Assistant.reading);return;}
@@ -244,17 +271,93 @@ public class Main extends LocalPage {
 
     private AlertDialog privateDialog;
 
-    private void showSources(String sources) {
-        TextView text=new TextView(this);
-        text.setText(sources);
-        text.setTextIsSelectable(true);
-        text.setTextSize(15);
-        text.setPadding(dp(22),dp(12),dp(22),dp(16));
+    private boolean reveal(){
+        for(int i=0;i<lines.getCount();i++){
+            if(marked.equals(lines.data.optJSONObject(i).optString("caption"))){
+                lines.notifyDataSetChanged();
+                positionAfterLayout(i,dp(40));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void positionAfterLayout(int index,int offset){
+        long epoch=screen;
+        String target=marked;
+        history.setSelectionFromTop(index,offset);
+        history.post(()->{
+            if(epoch==screen && target.equals(marked) && index<lines.getCount() && Assistant.visible)
+                history.setSelectionFromTop(index,offset);
+        });
+    }
+
+    private void returnToAnswer(){
+        marked="";
+        lines.notifyDataSetChanged();
+        if(returnFirst>=0)positionAfterLayout(Math.max(0,returnFirst+lines.getCount()-returnCount),returnTop);
+        returnFirst=-1;
+    }
+
+    void located(SourceLink link,SourceLink.Hit hit,long epoch,int ticket){
+        if(epoch!=screen || ticket!=sourceTicket || !Assistant.visible || !Assistant.unlocked(this))return;
+        if(hit==null){openArchive(link);return;}
+        returnFirst=history.getFirstVisiblePosition();
+        returnTop=history.getChildCount()==0?0:history.getChildAt(0).getTop()-history.getPaddingTop();
+        returnCount=lines.getCount();
+        marked=hit.caption;
+        if(!reveal()){
+            pendingLink=link;
+            SpeechLog.requested=Math.max(SpeechLog.requested,hit.pages);
+            SpeechLog.revision++;
+        }
+    }
+
+    private void openArchive(SourceLink link){
+        if(!Assistant.visible || !Assistant.unlocked(this))return;
+        marked="";
+        returnFirst=-1;
+        returningFromSource=true;
+        if("memory".equals(link.kind)){
+            startActivity(new Intent(this,PcMemoriesPage.class).putExtra("memoryId",link.uid)
+                .putExtra("revision",link.version));
+        }else if("task".equals(link.kind)){
+            startActivity(new Intent(this,Today.class));
+        }else{
+            startActivity(new Intent(this,Today.class).putExtra("journalDay",link.day)
+                .putExtra("journalUid","voice".equals(link.kind)?link.uid:""));
+        }
+    }
+
+    private void follow(SourceLink link,String quote){
+        if(!Assistant.visible || !Assistant.unlocked(this))return;
+        sourceTicket++;
+        if("voice".equals(link.kind))SpeechLog.locate(this,link,quote,screen,sourceTicket);
+        else openArchive(link);
+    }
+
+    private void showSources(String detail,String sources){
+        java.util.ArrayList<SourceLink> refs=SourceLink.parse(sources);
+        String other=SourceLink.clean(sources);
+        String full=SourceLink.clean(detail);
+        if(refs.size()==1 && other.isEmpty() && !"task".equals(refs.get(0).kind)){
+            follow(refs.get(0),full);
+            return;
+        }
         ScrollView page=new ScrollView(this);
-        page.addView(text);
+        LinearLayout content=new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(22),dp(10),dp(22),dp(14));
+        page.addView(content);
+        if(!full.isEmpty())label(content,full,16).setTextIsSelectable(true);
+        if(!refs.isEmpty())label(content,"相关记录",14);
+        for(SourceLink link:refs) {
+            button(content,link.title()+"  ›",v->{privateDialog.dismiss();follow(link,"");});
+        }
+        if(!other.isEmpty())label(content,other,15).setTextIsSelectable(true);
+        if(content.getChildCount()==0)label(content,"这条旧记录没有可定位的出处。",15);
         privateDialog=prompt("note","回答详情").setView(page)
             .setPositiveButton("关闭",null).create();
-        privateDialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         privateDialog.show();
     }
 
@@ -557,8 +660,9 @@ public class Main extends LocalPage {
         Assistant.visible=true;
         Journey.page=this;
         Conditions.resume(this);
-        if(settings==null || !settings.showing()) savedFirst=-1;
+        if(!returningFromSource && (settings==null || !settings.showing())) savedFirst=-1;
         else if(savedFirst>=0) SpeechLog.requested=savedPages;
+        returningFromSource=false;
         nextCheck=0;
         updateListenTitle();
         refresh.run();
@@ -566,7 +670,7 @@ public class Main extends LocalPage {
 
     @Override protected void onPause() {
         // Only retain a numeric viewport while navigating from Settings.
-        if(settings!=null && settings.showing() && displayed>=0 && Assistant.unlocked(this)) {
+        if((returningFromSource || settings!=null && settings.showing()) && displayed>=0 && Assistant.unlocked(this)) {
             savedFirst=-1;
             if(history.getChildCount()>0 && history.getLastVisiblePosition()<lines.getCount()-1) {
                 savedFirst=history.getFirstVisiblePosition();

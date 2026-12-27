@@ -49,14 +49,18 @@ final class SpeechLog {
     }
 
     static void append(Context context,boolean answer,String text,boolean keep,String key) {
-        write(context,answer,text,keep,key,"","");
+        write(context,answer,text,keep,key,"","","");
+    }
+
+    static void caption(Context context,String text,boolean keep,String key,String uid){
+        write(context,false,text,keep,key,"","",uid);
     }
 
     static void reply(Context context,String summary,boolean keep,String full,String sources){
-        write(context,true,summary,keep,null,full.equals(summary)?"":full,sources);
+        write(context,true,summary,keep,null,full.equals(summary)?"":full,sources,"");
     }
 
-    private static void write(Context context,boolean answer,String text,boolean keep,String key,String detail,String sources) {
+    private static void write(Context context,boolean answer,String text,boolean keep,String key,String detail,String sources,String uid) {
         if(text.trim().isEmpty()) return;
         Context c=context.getApplicationContext();
         if(!keep && (!Assistant.visible || !Assistant.unlocked(c))) return;
@@ -79,6 +83,7 @@ final class SpeechLog {
                 if(!keep)while(rows.length()>=LIMIT)rows.remove(0);
                 JSONObject row=new JSONObject().put("answer",answer).put("text",text).put("caption",key)
                     .put("at",System.currentTimeMillis());
+                if(keep && uid.matches("[a-f0-9]{16}"))row.put("sourceUid",uid);
                 if(!detail.isEmpty())row.put("detail",detail);
                 if(!sources.isEmpty())row.put("sources",sources);
                 rows.put(row);
@@ -130,6 +135,18 @@ final class SpeechLog {
 
     static void clearTemporary() {
         NoteStore.IO.execute(()->{transientRows=new JSONArray();temporaryRound=false;revision++;});
+    }
+
+    static void locate(Main page,SourceLink source,String quote,long screen,int ticket) {
+        Context c=page.getApplicationContext();
+        NoteStore.IO.execute(()->{
+            if(temporaryRound){Assistant.UI.post(()->page.located(source,null,screen,ticket));return;}
+            SourceLink.Hit match=null;
+            try {match=source.find(c,quote);}
+            catch(Exception ignored) {}
+            SourceLink.Hit result=match;
+            Assistant.UI.post(()->page.located(source,result,screen,ticket));
+        });
     }
 
     static void load(Main page,long screen,long version) {

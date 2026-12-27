@@ -513,7 +513,7 @@ public class Mic extends Service {
                         if(clip>=0 && clip<lastWake && !recordMode) continue;
                         if(event.has("spoken")) {
                             String caption=event.optString("display",event.getString("spoken"));
-                            SpeechLog.append(this,false,caption,recordMode,clip>0?session+clip:null);
+                            SpeechLog.caption(this,caption,recordMode,clip>0?session+clip:null,event.optString("source_uid"));
                         } else if(clip>0) {
                             SpeechLog.revise(this,session+clip,event.getString("revise"),recordMode);
                         }

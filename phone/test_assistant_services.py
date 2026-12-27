@@ -166,9 +166,17 @@ class Full(unittest.IsolatedAsyncioTestCase):
         with patch("aiohttp.ClientSession.post", return_value=Response(dict(text="周末准备去湖边散步"))), \
                 patch("cloud_link.local_proxy", return_value=None), patch("skills80.reason", reason), \
                 patch("skills80.organize", organize):
+            writer = Mock(drain=AsyncMock())
             with self.assertRaises(asyncio.IncompleteReadError):
-                await self.lab.stream(Input(), Mock(drain=AsyncMock()), True, time.monotonic(),
+                await self.lab.stream(Input(), writer, True, time.monotonic(),
                                       True, True, True, b"assist-full/4")
+        events = [json.loads(call.args[0]) for call in writer.write.call_args_list]
+        caption, = [event for event in events if "spoken" in event]
+        self.assertRegex(caption["source_uid"], "^[a-f0-9]{16}$")
+        day = next(self.lab.day.base.rglob("*.txt"))
+        rows, start = self.lab.day.directory(day)
+        self.assertEqual(rows[0].uid, caption["source_uid"])
+        self.assertEqual(self.lab.day.original(day, start, rows[0]), caption["spoken"])
         reason.assert_awaited_once()
         organize.assert_awaited_once()
         self.assertEqual(self.s.status(True)["pending"], 2)

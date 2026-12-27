@@ -116,7 +116,6 @@ public final class ObsUpload extends LocalPage {
                     }
                 });
             }).create();
-        dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         dialog.show();
     }
 

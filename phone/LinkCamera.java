@@ -23,7 +23,6 @@ public class LinkCamera extends LocalPage implements SurfaceHolder.Callback {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         LinearLayout screen=new LinearLayout(this);
         screen.setFitsSystemWindows(true);
         screen.setOrientation(LinearLayout.VERTICAL);

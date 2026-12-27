@@ -148,7 +148,6 @@ public class Inbox extends LocalPage {
                 cache.clear();
                 render();
             }).create();
-        dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         dialog.show();
     }
 

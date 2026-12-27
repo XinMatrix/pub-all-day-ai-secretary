@@ -25,7 +25,6 @@ final class SettingsMenu {
         dialog=new Dialog(page,android.R.style.Theme_Material_NoActionBar);
         dialog.setOnDismissListener(d->page.settingsClosed(this));
         Window w=dialog.getWindow();
-        w.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         w.setStatusBarColor(Color.parseColor(LocalPage.BG));
         w.setNavigationBarColor(Color.parseColor(LocalPage.BG));
         LinearLayout root=new LinearLayout(page);

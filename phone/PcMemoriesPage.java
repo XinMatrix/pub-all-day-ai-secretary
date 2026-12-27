@@ -3,7 +3,6 @@ package top.xinmatrix.secretarylab;
 import android.app.AlertDialog;
 import android.os.Bundle;
 import android.text.InputFilter;
-import android.view.WindowManager;
 import android.widget.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -96,13 +95,23 @@ public class PcMemoriesPage extends LocalPage {
         if (items == null) return;
         body.removeAllViews();
         if (items.length() == 0) { status.setText("电脑上还没有当前手机的记忆。"); return; }
-        status.setText("共 " + items.length() + " 条 · 电脑加密保存");
+        String focus=getIntent().getStringExtra("memoryId");
+        int wanted=getIntent().getIntExtra("revision",0);
+        status.setText(focus==null?"共 " + items.length() + " 条 · 电脑加密保存":"引用的记忆已不在当前记忆库中。");
         for (int i = 0; i < items.length(); i++) {
             JSONObject item = items.optJSONObject(i);
             if (item == null) continue;
             final String id = item.optString("id");
             final String text = item.optString("text");
             LinearLayout box = card("", "");
+            if(id.equals(focus)) {
+                boolean same=wanted==item.optInt("revision",1);
+                String note=same?"这条回答引用的记忆":"记忆已更新 · 以下是当前版本";
+                status.setText(note);
+                label(box,note,14).setTextColor(android.graphics.Color.parseColor(ACCENT));
+                box.setBackground(surface("#393052",20));
+                scroll.post(()->scroll.scrollTo(0,Math.max(0,body.getTop()+box.getTop()-dp(16))));
+            }
             label(box, text, 18);
             label(box, "第 " + item.optInt("revision", 1) + " 版 · 来源 " + source(item.optString("source")), 14);
             button(box, "更正", v -> { if (!busy) edit(id, text); });
@@ -129,7 +138,6 @@ public class PcMemoriesPage extends LocalPage {
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("更正电脑上的这条记忆？")
             .setMessage("会生成新版本；手机里的记录和电脑旧版本不会被改写。")
             .setView(input).setNegativeButton("取消", null).setPositiveButton("保存", null).create();
-        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String value = input.getText().toString().trim();
@@ -146,7 +154,6 @@ public class PcMemoriesPage extends LocalPage {
             .setMessage(text + "\n\n电脑会删除正文并留下墓碑；手机里的记录不受影响。")
             .setNegativeButton("取消", null)
             .setPositiveButton("确认遗忘", null).create();
-        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             try {

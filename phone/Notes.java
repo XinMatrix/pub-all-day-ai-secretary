@@ -4,7 +4,6 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.os.Bundle;
 import android.text.*;
-import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.widget.*;
 import java.text.DateFormat;
@@ -138,7 +137,6 @@ public class Notes extends LocalPage {
             .setTitle(draft!=null ? "核对导入内容 · 最多 500 字" : index < 0 ? "手动记录 · 最多 500 字" : "更正记录 · 最多 500 字")
             .setView(input).setNegativeButton("取消", null)
             .setPositiveButton("核对", null).create();
-        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String text = input.getText().toString().trim();
@@ -169,7 +167,6 @@ public class Notes extends LocalPage {
                     exchange(changed);
                 } catch (JSONException e) { message.setText("内容格式异常，未写入"); }
             }).create();
-        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dialog.show();
     }
 }

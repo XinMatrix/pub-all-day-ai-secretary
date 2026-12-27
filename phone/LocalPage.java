@@ -17,7 +17,8 @@ abstract class LocalPage extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        // Hide automatic task previews without blocking screenshots chosen by the user.
+        if (android.os.Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false);
         getWindow().setStatusBarColor(Color.parseColor(BG));
         getWindow().setNavigationBarColor(Color.parseColor(BG));
         scroll = new ScrollView(this);
@@ -118,7 +119,6 @@ abstract class LocalPage extends Activity {
             @Override public AlertDialog create() {
                 AlertDialog dialog=super.create();
                 Window win=dialog.getWindow();
-                win.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
                 win.setBackgroundDrawable(new InsetDrawable(surface(PANEL,28),dp(10)));
                 win.setDimAmount(.64f);
                 win.getDecorView().setPadding(dp(10),dp(10),dp(10),dp(19));
@@ -155,7 +155,6 @@ abstract class LocalPage extends Activity {
 
     void showPicker(AlertDialog picker) {
         Window window=picker.getWindow();
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         window.setBackgroundDrawable(new InsetDrawable(surface(PANEL,24),dp(10)));
         window.setDimAmount(.64f);
         picker.show();

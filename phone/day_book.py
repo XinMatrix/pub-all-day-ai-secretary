@@ -238,7 +238,7 @@ class DayBook:
         finally:
             stage.unlink(missing_ok=True)
 
-    def record(self, raw, prompt, active, now, *, speech_only=False, annotated=False):
+    def record(self, raw, prompt, active, now, *, speech_only=False, annotated=False, uid=None):
         with self.lock:
             path = self.path(now)
             rows, start = self.directory(path)
@@ -250,8 +250,10 @@ class DayBook:
                 kind, topic, title = "提问", "对话", clean(prompt)[:18] or "语音"
             else:
                 kind, topic, title = classify(prompt, rows, active)
+            if uid is not None and (not re.fullmatch("[a-f0-9]{16}", uid) or any(r.uid == uid for r in rows)):
+                raise ValueError("Invalid or duplicate journal reference")
             row = Entry(stamp, kind, topic, title, "", "对话" if active else "听到",
-                        secrets.token_hex(8), len(line), sum(r.size for r in rows))
+                        uid or secrets.token_hex(8), len(line), sum(r.size for r in rows))
             rows.append(row)
             self.write(path, rows, start, line)
             return row

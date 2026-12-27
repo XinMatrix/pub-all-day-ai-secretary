@@ -28,7 +28,6 @@ final class Sync {
                     });
                 });
             }).create();
-        dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         dialog.show();
     }
 

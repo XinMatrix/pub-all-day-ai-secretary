@@ -1053,6 +1053,15 @@ class Lab:
 
                     stamp = datetime.datetime.now() - datetime.timedelta(seconds=ts-closed)
 
+                    # The caption arrives before journaling. Reserve the same identity for both.
+                    source_uid = secrets.token_hex(8) if day else None
+                    journal_uid = source_uid
+
+                    async def add_entry(*args, **kwargs):
+                        nonlocal journal_uid
+                        uid, journal_uid = journal_uid, None
+                        return await asyncio.to_thread(day.record, *args, uid=uid, **kwargs)
+
                     semantic = bool(research and getattr(research, "archive_rag", False))
                     pending_diary = None
 
@@ -1100,7 +1109,7 @@ class Lab:
                             pending_diary = (raw, prompt)
                         elif day:
                             try:
-                                row = await asyncio.to_thread(day.record, raw, prompt, True, stamp,
+                                row = await add_entry(raw, prompt, True, stamp,
                                                               speech_only=bool(reply or lookup))
                                 if not reply and not lookup:
                                     reply = day.confirm(row, prompt)
@@ -1152,7 +1161,7 @@ class Lab:
                                             decision.get("action") in ("archive", "agenda", "recall", "personal", "phone"))
                                 try:
                                     marked = isinstance(decision, dict) and decision.get("action") in ("schedule", "event_alarm", "remember")
-                                    row = await asyncio.to_thread(day.record, raw, prompt, True, stamp,
+                                    row = await add_entry(raw, prompt, True, stamp,
                                                                   speech_only=question, annotated=marked)
                                     if isinstance(decision, Decision) and decision.action == "reply":
                                         confirmation = day.confirm(row, prompt)
@@ -1209,7 +1218,7 @@ class Lab:
                             # Even when a later wake/cut invalidates a command, keep the speech record.
                             display = caption or polish.light(polish.food(text[5:]))
                             await send({"text": "转写完成", "spoken": text[5:], "clip_id": clip_id,
-                                        "display": display})
+                                        "display": display, "source_uid": source_uid or ""})
                             self.metrics.update(voice_status="已转写", voice_error="")
                         elif turn == generation:
                             if chat and text.startswith("转写 · "):
@@ -1236,7 +1245,7 @@ class Lab:
                                 (control or not prompted and
                                  (confirmed or prior is not None or wake_prompt(text[5:]) is not None))):
                             try:
-                                await asyncio.to_thread(day.record, text[5:], text[5:], True, stamp,
+                                await add_entry(text[5:], text[5:], True, stamp,
                                                         speech_only=True)
                             except Exception:
                                 self.note("日记不可用，未写入明文")
@@ -1246,7 +1255,7 @@ class Lab:
                                 not confirmed and prior is None and wake_prompt(text[5:]) is None):
                             raw = text[5:]
                             try:
-                                row = await asyncio.to_thread(day.record, raw, raw, False, stamp)
+                                row = await add_entry(raw, raw, False, stamp)
                                 self.enqueue_index(assistant_mode, row, raw, stamp)
                             except Exception:
                                 self.note("日记不可用，未写入明文")

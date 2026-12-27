@@ -140,7 +140,10 @@ public final class Today extends LocalPage {
         column.addView(body);
     }
     @Override protected void onResume() {
-        super.onResume(); visible=true;load("today",null);
+        super.onResume(); visible=true;
+        String date=getIntent().getStringExtra("journalDay");
+        if(date!=null)journal(date,"",getIntent().getStringExtra("journalUid"));
+        else load("today",null);
     }
     @Override protected void onPause() {
         visible=false;generation++;body.removeAllViews();phone.removeAllViews();status.setText("");
@@ -159,6 +162,16 @@ public final class Today extends LocalPage {
                     if(turn!=generation || !visible || !Assistant.unlocked(this)) return;
                     status.setText(date+" · 语音日记");
                     if(!uid.isEmpty()){
+                        if(getIntent().hasExtra("journalDay")){
+                            body.removeAllViews();
+                            phone.removeAllViews();
+                            label(body,msg.optString("time")+"  ·  电脑语音日记",14).setTextColor(android.graphics.Color.parseColor(ACCENT));
+                            label(body,msg.optString("raw"),18).setTextIsSelectable(true);
+                            label(body,"原话保存在电脑的语音日记中。",14);
+                            button(body,"查看当天日记",v->journal(date,"",""));
+                            scroll.scrollTo(0,0);
+                            return;
+                        }
                         prompt("note",msg.optString("time")+" · 原始转写")
                             .setMessage(msg.optString("raw")).setPositiveButton("返回目录",null).show();
                         return;

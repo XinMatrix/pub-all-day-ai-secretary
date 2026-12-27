@@ -4,7 +4,6 @@ import android.app.*;
 import android.content.*;
 import android.net.Uri;
 import android.os.SystemClock;
-import android.view.WindowManager;
 import android.widget.Toast;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -34,7 +33,6 @@ final class PhoneActions {
     private void show(AlertDialog.Builder b) {
         dismiss();
         dialog=b.create();
-        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dialog.show();
     }
     private void toast(String msg){Toast.makeText(page,msg,Toast.LENGTH_SHORT).show();}
