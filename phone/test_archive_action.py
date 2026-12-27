@@ -186,7 +186,7 @@ class LocalLookupTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("开会", got["text"])
         self.assertIn("[voice/", got["sources"])
 
-    async def voice_pair(self, words, actions):
+    async def voice_pair(self, words, actions, passive=0):
         init(self.root, "192.168.10.20")
         lab = Lab(self.root, "fixture")
         lab.metrics = dict(frames=0, segments=0, lost=0, db=-96, gap_ms=0, replies=0, saved=0, asr_ms=0)
@@ -195,6 +195,7 @@ class LocalLookupTest(unittest.IsolatedAsyncioTestCase):
         lab.research = self.r
         lab.day = self.lab.day
         lab.phone = self.lab.phone
+        total = len(words)
         words = iter(words)
         prompts, answers = [], []
         ready = asyncio.Event()
@@ -210,11 +211,14 @@ class LocalLookupTest(unittest.IsolatedAsyncioTestCase):
             seq = 0
 
             async def readexactly(self, size):
-                if self.seq in (10, 20):
+                if self.seq and self.seq % 10 == 0:
                     await asyncio.wait_for(ready.wait(), 4)
                     ready.clear()
-                    if self.seq == 20:
+                    if self.seq == 10 * total:
                         raise asyncio.IncompleteReadError(b"", size)
+                # Longer voice scenarios must respect the real 10 Hz frame rate.
+                if total > 2:
+                    await asyncio.sleep(.1)
                 self.seq += 1
                 pcm = struct.pack("<h", 4200)*1600 if (self.seq-1)%10 < 2 else bytes(FRAME)
                 return struct.pack(">I", self.seq) + pcm
@@ -222,6 +226,8 @@ class LocalLookupTest(unittest.IsolatedAsyncioTestCase):
         class Output:
             def write(self, packet):
                 msg = json.loads(packet)
+                if "spoken" in msg and 0 < msg.get("clip_id", 0) <= passive:
+                    ready.set()
                 if "assistant" in msg:
                     answers.append(msg["assistant"])
                     ready.set()
@@ -232,8 +238,43 @@ class LocalLookupTest(unittest.IsolatedAsyncioTestCase):
         with patch("aiohttp.ClientSession.post", side_effect=post), patch("cloud_link.local_proxy", return_value=None):
             with self.assertRaises(asyncio.IncompleteReadError):
                 await lab.stream(Input(), Output(), True, time.monotonic(), True, True, True, b"assist/4")
-        self.assertEqual(len(prompts), 2)
+        self.assertEqual(len(prompts), len(actions))
         return lab, prompts, answers
+
+    async def test_passive_introduction_to_active_short_questions(self):
+        words = ["我姐叫何岚。", "他现在在洛阳上班。", "何岚是设计师。",
+                 "马斯克，何岚是谁？", "那，她在哪上班？", "职业呢？"]
+        actions = [dict(action="archive", view="facts", query=q) for q in ("何岚", "她", "职业")]
+        lab, prompts, answers = await self.voice_pair(words, actions, passive=3)
+        self.assertEqual(len(answers), 3)
+        for answer, expected in zip(answers, ("姐姐", "洛阳", "设计师")):
+            self.assertIn(expected, answer["brief"])
+            self.assertEqual(answer["basis"]["entries"][0]["quote"], words[0])
+        self.assertEqual(answers[1]["basis"]["entries"][1]["quote"], words[1])
+        self.assertEqual(answers[2]["basis"]["entries"][1]["quote"], words[2])
+        self.assertNotIn("洛阳", json.dumps(prompts, ensure_ascii=False))
+        self.assertEqual(lab.operations["archive"], 3)
+
+    async def test_person_voice_followups_keep_local_evidence(self):
+        now = dt.datetime.now()
+        records = []
+        for i, raw in enumerate(("我妹妹叫余晴。", "他现在在湖州上班。", "余晴是一名会计。")):
+            records.append(self.lab.day.record(raw, raw, False, now-dt.timedelta(seconds=30-5*i)))
+        words = ["马斯克，余晴是谁？", "那他在哪？", "他的职业是什么？", "在哪里上班？", "那职业呢？"]
+        actions = [dict(action="archive", view="facts", query="余晴")]
+        actions += [dict(action="archive", view="facts", query="他")] * (len(words)-1)
+        lab, prompts, answers = await self.voice_pair(words, actions)
+        self.assertEqual(len(answers), len(words))
+        for i, expected in enumerate(("妹妹", "湖州", "会计", "湖州", "会计")):
+            with self.subTest(i=i):
+                self.assertIn(expected, answers[i]["brief"])
+                self.assertTrue(answers[i]["private"])
+                self.assertIn(records[0].uid, answers[i]["sources"])
+                if i:
+                    self.assertIn(records[1 if i % 2 else 2].uid, answers[i]["sources"])
+        self.assertEqual(lab.operations["archive"], len(words))
+        self.assertNotIn("湖州", json.dumps(prompts, ensure_ascii=False))
+        self.assertNotIn(records[0].uid, json.dumps(prompts, ensure_ascii=False))
 
     async def test_voice_uses_one_model_decision_and_never_sends_evidence_back(self):
         now = dt.datetime.now()

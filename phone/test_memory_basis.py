@@ -195,3 +195,95 @@ class MemoryBasis(unittest.IsolatedAsyncioTestCase):
             self.say("我的同事叫林河", -20)
             self.assertIn("同事", self.ask("林河是谁")["brief"])
             self.assertNotIn("弟弟", self.ask("林河是谁")["brief"])
+
+    def test_role_variants_and_single_utterance(self):
+        first = self.say("我姐姐的名字叫黎星。", -70)
+        second = self.say("我姐现在在成都上班，她是工程师。", -60)
+        for query, answer in (("黎星在哪个城市工作", "成都"), ("我姐姐是做什么工作的", "工程师"),
+                              ("黎星是干嘛的", "工程师")):
+            with self.subTest(query=query):
+                got = self.ask(query)
+                self.assertIn(answer, got["brief"])
+                for row in (first, second):
+                    self.assertIn(row.uid, got["sources"])
+        self.assertIn("没有查到", self.ask("黎星住哪里")["brief"])
+
+    def test_merged_clip_then_split_and_corrections(self):
+        first = self.say("我哥叫周寻，他在绍兴当老师。", -35)
+        self.assertIn("绍兴", self.ask("周寻在哪儿上班")["brief"])
+        got = self.ask("我哥哥做什么工作的")
+        self.assertIn("老师", got["brief"])
+        self.assertEqual(len(got["basis"]["entries"]), 1)
+        self.assertIn(first.uid, got["sources"])
+        self.assertNotIn("绍兴当老师", self.ask("周寻在哪")["brief"])
+        self.say("他现在在南昌工作。", -20)
+        self.assertIn("南昌", self.ask("我哥哥在哪里工作")["brief"])
+
+    def test_separate_people_and_ambiguous_role(self):
+        self.say("我哥哥叫季安。", -80)
+        self.say("我哥叫季川。", -75)
+        self.say("我哥在台州上班。", -70)
+        self.assertIn("哪一位", self.ask("季安在哪儿上班")["brief"])
+        self.say("我表姐叫梁宁，我表弟叫陆海。", -60)
+        self.say("他在漳州工作。", -58)
+        for name in ("梁宁", "陆海"):
+            self.assertNotIn("漳州", self.ask(name+"在哪儿上班")["brief"])
+
+    def test_same_sentence_then_omitted_subject(self):
+        raw = "我姑姑叫陆遥，她现在在大连上班，是一名会计。"
+        self.say(raw, -25)
+        for query, value in (("陆遥在哪上班", "大连"), ("陆遥的职业是什么", "会计")):
+            got = self.ask(query)
+            self.assertIn(value, got["brief"])
+            self.assertEqual(got["basis"]["entries"][0]["quote"], raw)
+        self.say("她的职业是审计师。", -21)
+        self.assertIn("审计师", self.ask("陆遥干什么工作")["brief"])
+
+    def test_guarded_job_and_location(self):
+        self.say("我妹妹叫陆欢", -90)
+        for n, raw in enumerate(("陆欢是个好学生", "陆欢是老师吗？", "陆欢是个热心人",
+                                 "据说陆欢在西宁当教师", "陆欢在公司当面解释", "陆欢在工作吗")):
+            self.say(raw, -60+n)
+        for ask in ("陆欢什么职业", "陆欢在哪"):
+            self.assertIn("没有查到", self.ask(ask)["brief"])
+
+    def test_short_followup_and_refocus(self):
+        from memory_basis import Focus
+        f = Focus()
+        for text, answer in (("沈湘是谁", None), ("那，她在哪里上班？", ("沈湘", "工作地点")),
+                             ("那职业呢", ("沈湘", "职业")), ("工作地点呢", ("沈湘", "工作地点")),
+                             ("贾明是谁", None), ("他做什么工作的", ("贾明", "职业")),
+                             ("换个话题", None), ("她在哪", ("", "位置"))):
+            with self.subTest(text=text):
+                self.assertEqual(f.observe(text, self.now, asking=True), answer)
+        self.assertIsNone(self.ask("那职业呢"))
+        f.observe("杨凡是谁", self.now, asking=True)
+        self.assertFalse(f.observe("什么工作", self.now+dt.timedelta(seconds=92), asking=True)
+                         and f.subject)
+
+    def test_role_correction_does_not_change_identity(self):
+        self.say("我弟叫成安", -60)
+        self.say("他是教师", -54)
+        self.say("我弟弟不是教师", -40)
+        self.assertIn("无法确认", self.ask("成安做什么工作")["brief"])
+        self.assertIn("弟弟", self.ask("成安是谁")["brief"])
+        self.say("成安现在的职业是摄影师", -24)
+        self.assertIn("摄影师", self.ask("我弟的职业是什么")["brief"])
+        self.say("成安不是我弟", -7)
+        self.assertIn("更正", self.ask("成安是谁")["brief"])
+
+    def test_ambiguous_conversation_never_silently_assigns_an_attribute(self):
+        self.say("我姐叫费晴", -30)
+        self.say("我姐和我哥在商量明天的行程", -26)
+        self.say("他在兰州当工程师", -20)
+        self.assertNotIn("兰州", self.ask("费晴在哪上班")["brief"])
+        self.assertNotIn("工程师", self.ask("费晴是什么职业")["brief"])
+
+    def test_missing_punctuation_and_past_occupation(self):
+        raw = "我的表妹叫许茵她现在在嘉兴上班"
+        self.say(raw, -60)
+        self.say("许茵在兰州当过护士", -22)
+        got = self.ask("许茵在哪工作")
+        self.assertIn("嘉兴", got["brief"])
+        self.assertEqual(got["basis"]["entries"][0]["quote"], raw)
+        self.assertIn("没有查到", self.ask("许茵做什么工作")["brief"])

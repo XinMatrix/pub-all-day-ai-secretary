@@ -1077,9 +1077,12 @@ class Lab:
                                 focus.subject = ""
                                 focus_epoch = chat.epoch
                             if speaker == "different":
+                                # Do not let another speaker seed the owner's next pronoun.
                                 focus.subject = ""
-                            follow_person = focus.observe(messages[-1]["content"] if prompted else polish.repair(text),
-                                                          stamp, asking=prompted)
+                            else:
+                                follow_person = focus.observe(
+                                    messages[-1]["content"] if prompted else polish.repair(text),
+                                    stamp, asking=prompted)
                         if prompted:
                             prompt = messages[-1]["content"]
                             fixed = polish.in_context(messages)
@@ -1209,7 +1212,7 @@ class Lab:
                                 person, field = follow_person
                                 if person:
                                     decision = dict(action="archive", view="facts", query=person, field=field)
-                                elif isinstance(decision, dict):
+                                else:
                                     decision = Decision("reply", "你指的是哪一位？", messages[-1]["content"])
                         finally:
                             if pending_diary:
@@ -1292,6 +1295,7 @@ class Lab:
                                     self.note("本次声纹学习不可用，已保留原话")
                             if label.startswith(("guest_", "person_")):
                                 speaker = "different"
+                                focus.subject = ""
                             await send({"text": "转写完成", "spoken": text[5:], "clip_id": clip_id,
                                         "display": display, "source_uid": source_uid or "",
                                         "said_at": int(stamp.timestamp()*1000), "speaker": speaker,
