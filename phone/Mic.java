@@ -22,18 +22,8 @@ public class Mic extends Service {
     static volatile boolean capturing, active, cloudMode, recordMode;
     static volatile int inputLevel;
     static volatile long heardUntil;
-    static volatile String warning="";
-    static volatile long warningUntil;
-    static String buttonStatus(long now){
-        if(!capturing)return usingHeadset?"正在连接耳麦板…":"麦克风准备中…";
-        if(reconnecting)return "正在重连电脑…";
-        if(speaking)return "秘书正在回答";
-        if(now<warningUntil && now>=heardUntil)return warning;
-        return "";
-    }
-
-    static boolean showWave(long now){
-        return capturing && !reconnecting && !speaking && now<heardUntil;
+    static int waveLevel(long now){
+        return capturing && !reconnecting && !speaking && now<heardUntil ? inputLevel : 0;
     }
 
     // Previews are volatile UI state, never an entry in the encrypted speech log.
@@ -510,7 +500,7 @@ public class Mic extends Service {
         ui.removeCallbacks(updates);
         ui.post(updates);
         sent=lastWake=0;
-        previews.clear();warningUntil=heardUntil=0;
+        previews.clear();heardUntil=0;
         reconnecting=false;
         int token=++generation;
         ui.post(()->{
@@ -602,12 +592,10 @@ public class Mic extends Service {
                     String stage=event.optString("voice_stage");
                     if(!stage.isEmpty()) {
                         if("error".equals(stage) || "unclear".equals(stage)){
-                            warning=msg;
-                            warningUntil=SystemClock.elapsedRealtime()+5500;
+                            problem(msg,token);
                             int failedClip=event.optInt("clip_id",0);
                             if(failedClip>0)previews.remove(session+failedClip);
                         }
-                        if("error".equals(stage) || ("unclear".equals(stage) && inChat)) problem(msg,token);
                         continue;
                     }
                     if(!event.has("answer") && !msg.startsWith("转写 · ")) log(msg);
@@ -647,7 +635,7 @@ public class Mic extends Service {
         stopForeground(STOP_FOREGROUND_REMOVE);
         capturing=false;
         inputLevel=0;
-        previews.clear();warningUntil=heardUntil=0;
+        previews.clear();heardUntil=0;
         active=false;
         listeningMode="";
         SpeechLog.clearTemporary();

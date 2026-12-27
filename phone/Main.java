@@ -19,8 +19,6 @@ public class Main extends LocalPage {
 
     private final class Meter extends TextView {
         private boolean waving;
-        private CharSequence title="";
-        private String words="";
         final int[] levels=new int[25];
         final android.graphics.Paint pen=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
         Meter(){
@@ -29,31 +27,25 @@ public class Main extends LocalPage {
             pen.setStrokeWidth(dp(3));
             pen.setStrokeCap(android.graphics.Paint.Cap.ROUND);
         }
-        void title(CharSequence label){
-            title=label;
+        void listening(boolean active,CharSequence label){
+            waving=active;
+            java.util.Arrays.fill(levels,0);
+            setText(active?"":label);
             setContentDescription(label.toString().trim());
-            if(words.isEmpty())setText(title);
-        }
-        void tick(String next,boolean visible,int level){
-            if(!words.equals(next)){
-                words=next;
-                setText(words.isEmpty()?title:words);
-            }
-            if(!visible || !words.isEmpty()){
-                if(waving){
-                    java.util.Arrays.fill(levels,0);
-                    waving=false;
-                    invalidate();
-                }
-                return;
-            }
-            waving=true;
-            for(int i=0;i<levels.length/2;i++){
-                levels[i]=levels[i+1];
-                levels[levels.length-1-i]=levels[i];
-            }
-            levels[levels.length/2]=Math.min(100,level*2);
             invalidate();
+        }
+        void tick(int level){
+            if(!waving)return;
+            boolean changed=false;
+            int mid=levels.length/2;
+            for(int i=0;i<mid;i++){
+                changed|=levels[i]!=levels[i+1];
+                levels[i]=levels[levels.length-1-i]=levels[i+1];
+            }
+            int next=Math.min(100,Math.max(0,level)*2);
+            changed|=levels[mid]!=next;
+            levels[mid]=next;
+            if(changed)invalidate();
         }
         @Override public void onDraw(android.graphics.Canvas c){
             if(!waving){
@@ -65,7 +57,9 @@ public class Main extends LocalPage {
             for(int i=0;i<levels.length;i++){
                 int offset=i-levels.length/2;
                 float x=getWidth()*.5f+offset*gap;
-                float h=dp(1)+levels[i]*dp(14)/100f*(1-Math.abs(offset)/16f);
+                // A low, stationary outline between phrases. Only microphone input moves it.
+                float base=dp(2)+dp(3)*(1f-Math.abs(offset)/13f)*(Math.abs(offset)%3==0?1f:.4f);
+                float h=base+levels[i]*dp(11)/100f*(1-Math.abs(offset)/16f);
                 c.drawLine(x,mid-h,x,mid+h,pen);
             }
         }
@@ -374,7 +368,7 @@ public class Main extends LocalPage {
         lines.data=new org.json.JSONArray();
         lines.notifyDataSetChanged();
         response.setText("");
-        meter.tick("",false,0);
+        updateListenTitle();
         response.setVisibility(View.GONE);
         actions.setVisibility(View.GONE);
         renderHistory(false,false);
@@ -1077,17 +1071,25 @@ public class Main extends LocalPage {
     }
 
     private void updateListenTitle() {
-        boolean active=Mic.active;
+        showListening(Mic.active);
+    }
+
+    private void showListening(boolean active) {
         String selected=selectedMode();
         String suffix=selected.isEmpty()?"":" · "+Mode.valueOf(selected).title;
         String ink=active?"#FFB9C8":DARK;
         listen.setTextColor(Color.parseColor(ink));
         listen.setBackground(surface(active?"#EA40232F":"#EFC4B6FF",48));
-        SpannableString title=new SpannableString((active?"   停止聆听":"   开始聆听")+suffix);
-        android.graphics.drawable.Drawable glyph=icon(active?"stop":"mic",ink);
+        if(active){
+            // Keep the stop action available to screen readers without drawing text.
+            meter.listening(true,"停止聆听"+suffix);
+            return;
+        }
+        SpannableString title=new SpannableString("   开始聆听"+suffix);
+        android.graphics.drawable.Drawable glyph=icon("mic",ink);
         glyph.setBounds(0,0,dp(21),dp(21));
         title.setSpan(new android.text.style.ImageSpan(glyph),0,1,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        meter.title(title);
+        meter.listening(false,title);
     }
 
     private void restoreConnection() {
@@ -1155,7 +1157,7 @@ public class Main extends LocalPage {
         if(!selected.isEmpty()){startSelected(Mode.valueOf(selected));return;}
         if(choices.getBoolean("full57",false)){permit(defaultMode());return;}
         prompt("mic","开始聆听？")
-            .setMessage("请先征得在场人的同意。离开页面仍会收音，拔耳机不保证停止，请点「停止聆听」。\n\n包括未唤醒时的有声片段也会交给 DeepSeek 转写、筛选记忆和整理，按量计费。联网查询会发送搜索词或链接，可能另计费。\n\n手机保留聊天和记忆，电脑加密保存录音和文字。新录音和转写会自动加密备份到配置的华为云 OBS，可能产生费用。断线期间仅补存录音，停止后继续处理已排队内容。")
+            .setMessage("请先征得在场人的同意。离开页面仍会收音，拔耳机不保证停止，再次点击底部波纹即可停止聆听。\n\n包括未唤醒时的有声片段也会交给 DeepSeek 转写、筛选记忆和整理，按量计费。联网查询会发送搜索词或链接，可能另计费。\n\n手机保留聊天和记忆，电脑加密保存录音和文字。新录音和转写会自动加密备份到配置的华为云 OBS，可能产生费用。断线期间仅补存录音，停止后继续处理已排队内容。")
             .setNegativeButton("取消",null).setPositiveButton("同意并开始",(x,w)->{
                 if(!ready() || !Assistant.unlocked(this) || !selectedMode().isEmpty())return;
                 choices.edit().putBoolean("full57",true).apply();
@@ -1203,7 +1205,6 @@ public class Main extends LocalPage {
     }
 
     private final Runnable refresh=new Runnable() {
-        boolean initialized, wasActive;
         public void run() {
             long now=SystemClock.elapsedRealtime();
             boolean active=Mic.active, online=!Mic.reconnecting && (connected || Mic.capturing);
@@ -1236,16 +1237,11 @@ public class Main extends LocalPage {
                 online || checking?"":"未连接");
             status.setVisibility(status.length()>0?View.VISIBLE:View.GONE);
             status.setTextColor(Color.parseColor(!active && !updateVersion.isEmpty()?ACCENT:MUTED));
-            boolean feedback=active && unlocked;
             if(unlocked)updatePreviews(now);
-            meter.tick(feedback?Mic.buttonStatus(now):"",feedback && Mic.showWave(now),Mic.inputLevel);
+            if(meter.waving!=active)updateListenTitle();
+            meter.tick(unlocked?Mic.waveLevel(now):0);
             renderHistory(unlocked,active);
             edge.awake(unlocked && active && !Mic.reconnecting && (Mic.inChat || Mic.speaking));
-            if (!initialized || wasActive!=active) {
-                initialized=true;
-                wasActive=active;
-                updateListenTitle();
-            }
             Assistant.UI.postDelayed(this,active?110:350);
         }
     };
@@ -1333,7 +1329,7 @@ public class Main extends LocalPage {
         Intent i=new Intent(this,Mic.class)
             .putExtra("mode",pendingMode).putExtra("headset",pendingHeadset);
         pendingMode=null;
-        try { startForegroundService(i); closeSettings(); }
+        try { startForegroundService(i); closeSettings(); showListening(true); }
         catch (IllegalStateException | SecurityException e) {
             Toast.makeText(this, "启动失败，请在前台确认权限后重试", Toast.LENGTH_LONG).show();
         }
