@@ -126,6 +126,12 @@ public class Main extends LocalPage {
     private SourceLink pendingLink;
     private boolean returningFromSource;
     private final Lines lines=new Lines();
+    private final BroadcastReceiver calendarChanged=new BroadcastReceiver(){
+        @Override public void onReceive(Context context,Intent intent){
+            // Redraw visible rows without reloading pages or moving the viewport.
+            lines.notifyDataSetChanged();
+        }
+    };
     private long displayed=-1, screen;
     private boolean loading;
     private LinearLayout actions;
@@ -226,8 +232,8 @@ public class Main extends LocalPage {
             row.bubble.setBackground(answer?null:surface(chosen?"#504376":highlighted?"#524074":"#29283A",19));
             row.bubble.setPadding(dp(answer?3:16),dp(11),dp(answer?3:16),dp(11));
             boolean details=entry.has("sources") || entry.has("detail");
-            String stamp=entry.has("at")?new java.text.SimpleDateFormat("MM-dd HH:mm",java.util.Locale.CHINA)
-                .format(new java.util.Date(entry.optLong("at"))):"";
+            java.time.ZoneId zone=java.time.ZoneId.systemDefault();
+            String stamp=entry.has("at")?ChatTime.format(entry.optLong("at"),java.time.LocalDate.now(zone),zone):"";
             String body=entry.optString("text");
             if(!answer && entry.has("caption")) body=body.replaceFirst("[。？?.]+\\s*$","");
             String hint=entry.has("sources")?"查看详情与出处":"展开全文";
@@ -240,7 +246,7 @@ public class Main extends LocalPage {
                     if("diary".equals(kind))hint="查看日记";
                 }
             }
-            if(entry.has("basis"))hint="查看记忆依据";
+            if(entry.has("basis"))hint="依据";
             String by=answer?"":chosen?"✓ 已选":speaker(entry);
             String footer=stamp+(highlighted?"    原话 · 点此返回回答  ›":details?"    "+hint+"  ›":"");
             row.body.setText(body);
@@ -1248,6 +1254,10 @@ public class Main extends LocalPage {
 
     @Override protected void onResume() {
         super.onResume();
+        IntentFilter calendar=new IntentFilter(Intent.ACTION_DATE_CHANGED);
+        calendar.addAction(Intent.ACTION_TIME_CHANGED);
+        calendar.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+        registerReceiver(calendarChanged,calendar);
         Assistant.retryReceipts(getApplicationContext());
         FollowUp.sync(this);
         Assistant.visible=true;
@@ -1262,6 +1272,7 @@ public class Main extends LocalPage {
     }
 
     @Override protected void onPause() {
+        unregisterReceiver(calendarChanged);
         // Only retain a numeric viewport while navigating from Settings.
         if((returningFromSource || settings!=null && settings.showing()) && displayed>=0 && Assistant.unlocked(this)) {
             savedFirst=-1;
