@@ -109,9 +109,11 @@ class DiaryIndex:
         self.day = day
         self.owner = owner
         self.cache = {}
+        self.excluded = {}
 
     def _load(self):
         self.cache.clear()
+        self.excluded.clear()
         folder = self.day.path(dt.date.today()).parent
         if folder.name != self.owner:
             raise PermissionError("Pairing changed")
@@ -151,6 +153,12 @@ class DiaryIndex:
             rows, start = self.day.directory(path)
             self.cache[date] = path, start, {r.uid: r for r in rows}
         path, start, by_id = self.cache[date]
+        if "fact" in ref:
+            import speaker_memory
+            if date not in self.excluded:
+                self.excluded[date] = speaker_memory.excluded(self.owner, date)
+            if ref["uid"] in self.excluded[date]:
+                return None
         row = by_id.get(ref["uid"])
         if not row or row.stamp != at.strftime("%H:%M:%S"):
             return None

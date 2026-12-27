@@ -481,6 +481,13 @@ class Lab:
             if recalled:
                 writer.write((json.dumps(present(recalled,prompt),ensure_ascii=False)+"\n").encode())
                 return
+            if (self.research and getattr(self.research, "long_memory", False)
+                    and self.research.archive_rag and not lookup_plan(prompt)):
+                local = await asyncio.to_thread(self.research.memory_basis, prompt, datetime.datetime.now(),
+                                                follow=True, typed=True)
+                if local:
+                    writer.write((json.dumps(present(local, prompt), ensure_ascii=False)+"\n").encode())
+                    return
             self.cloud_session(True)
             try:
                 async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20, connect=5), trust_env=False) as client:
@@ -1127,6 +1134,17 @@ class Lab:
                         lookup = None
                         if research:
                             lookup = lookup_plan(prompt) if semantic else web_answer.plan(prompt)
+                        # An exact, supported local read can skip the cloud decision.
+                        # The previous clip has finished journaling on this same queue.
+                        if (not reply and day and semantic and not lookup and speaker != "different"
+                                and getattr(research, "long_memory", False)):
+                            try:
+                                task = await asyncio.to_thread(research.memory_basis, prompt, stamp, follow=True)
+                                if task:
+                                    reply = task["text"]
+                            except (OSError, ValueError):
+                                task = web_answer.result("暂时无法核对原始记录。")
+                                reply = task["text"]
                         if not reply and semantic and lookup and lookup.kind == "clarify":
                             task = web_answer.result(lookup.query)
                             clarification.remember(task, prompt, stamp)
@@ -1639,6 +1657,7 @@ class Lab:
                                       "linked": bool(self.phone and self.phone.file.exists()),
                                       "index_pending": len(self.index_jobs),
                                       "semantic_ready": bool(self.research and self.research.encoder),
+                                      "long_memory": bool(getattr(self.research, "long_memory", False)),
                                       "archive_rag": bool(self.research and self.research.archive_rag),
                                       "archive_index": bool(self.research and getattr(self.research, "archive_index_dir", None)),
                                       "maintenance": self.maintenance_summary(),
@@ -2019,6 +2038,8 @@ def main(meter=None):
     parser.add_argument("--hybrid-model", type=Path)
     parser.add_argument("--archive-rag", action="store_true",
                         help="Opt in to evidence-first local RAG over this phone's archive")
+    parser.add_argument("--long-memory", action="store_true",
+                        help="Use all paired journal dates for local memory questions (requires archive RAG)")
     parser.add_argument("--archive-days", type=int, default=7,
                         help="Lookback days for --archive-rag (1..180, default 7)")
     parser.add_argument("--archive-index-dir", type=Path,
@@ -2102,6 +2123,8 @@ def main(meter=None):
                     lab.research.relations = None
         except Exception:
             lab.note("本地向量模型未就绪，使用关键词检索")
+    if lab.research:
+        lab.research.long_memory = bool(args.long_memory and lab.research.archive_rag)
     if args.background and not (args.library_dir and args.personal):
         parser.error("--background requires --personal and --library-dir")
     if args.library_dir:

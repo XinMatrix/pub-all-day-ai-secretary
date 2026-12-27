@@ -2,11 +2,8 @@
 import datetime as dt
 from dataclasses import dataclass
 import re
-from types import SimpleNamespace
 
-from archive_bridge import ArchiveBridge
-from transcript_polish import repair
-from diary_index import DiaryIndex, citation
+from diary_index import citation
 from web_answer import SECRET, result
 
 
@@ -89,27 +86,6 @@ class Evidence:
     cite: str
     at: dt.datetime
     quote: str
-
-
-def records(research, owner, now):
-    # Respect the existing, paired archive window. Confirmed indexed facts can
-    # outlive the window only while their original diary entries still verify.
-    day = research.lab.day
-    view = SimpleNamespace(day=day, memory=getattr(research.lab, "memory", None), agent=None)
-    reader = ArchiveBridge(view, owner, days=research.archive_days)
-    with day.lock:
-        rows = reader._load(now)
-        index = DiaryIndex(day, owner)
-        index._load()
-        for ref in index.current_facts():
-            at = dt.datetime.fromisoformat(ref["said"])
-            name = "voice-" + at.strftime("%Y%m%d-") + ref["uid"]
-            if name not in rows and at <= now:
-                yield Evidence(f"[voice/{ref['uid']} · {ref['said']}]", at, index._source(ref))
-        for row in rows.values():
-            if row.kind in ("voice", "memory") and row.at <= now:
-                yield Evidence(f"[{row.kind}/{row.id}@{row.revision} · {row.at:%Y-%m-%d %H:%M:%S}]",
-                               row.at, row.text)
 
 
 def clauses(raw, wake):
@@ -370,110 +346,10 @@ def annotated_answer(index, entry):
 
 
 def resolve(question_pair, evidence, wake="", known=()):
-    who, kind = question_pair
-    who = role_key(who)
-    links, values, denials = {}, [], []
-    focus = Focus()
-    linked, anchors = {}, {}
-    for row in sorted(evidence, key=lambda r:r.at):
-        if not row.quote or SECRET.search(row.quote):
-            focus = Focus()
-            continue
-        voice = row.cite.startswith("[voice/")
-        raw = row.quote.strip().removeprefix(wake).lstrip("，, ") if wake else row.quote
-        if voice:
-            raw = repair(raw)
-            focus.observe(raw, row.at)
-        parts = focus.statements if voice else ((s, "") for s in clauses(row.quote, wake))
-        for text, pronoun in parts:
-            if NEGATIVE.search(text):
-                denials.append((text, row))
-                continue
-            pair = relation(text)
-            if pair:
-                links[role_key(pair[0]), pair[1]] = row
-                if voice:
-                    anchors[pair[1]] = row
-                continue
-            for subject, field, value in properties(text):
-                subject = role_key(subject)
-                if pronoun:
-                    linked[row.cite, subject, field] = (pronoun, anchors.get(subject))
-                elif voice:
-                    anchors[subject] = row
-                values.append((subject, field, value, row))
-    candidates = [(role, name, row) for (role, name), row in links.items() if who in (role, name)]
-    if not candidates:
-        similar = [(name, row) for (_, name), row in links.items() if same_sound(who, name)]
-        if similar:
-            names = "、".join(dict.fromkeys(name for name, _ in similar[:4]))
-            return reply(f"你说的是之前提到的{names}吗？名字读音相同，写法不同，请确认一下。",
-                         "只找到了同音名字，尚未合并记录。", [("同音姓名", row) for _, row in similar])
-        return None
-    role, name, identity = candidates[-1]
-    family = [(r, n, row) for (r, n), row in links.items() if r == role or n == name]
-    if len(family) != 1 or len(known) > 1 or any(p.name != name for p in known):
-        return reply("这个称呼或姓名对应不止一个人，你指的是哪一位？",
-                     "现有记录不能唯一确定是同一个人。", [("身份待核对", item[2]) for item in family])
-    identity_label = f"{name}是你的{role}"
-    proof = [("人物关系", identity)]
-    related = [(s, r) for s, r in denials if name in s or role in s
-               or (role_key(role[:1]) == role and re.match(r"^(?:我的?)?" + re.escape(role[0]) + r"(?:不|已|离)", s))]
-    if any(("不叫" in s or ("不是" in s and not title(job_title(s.split("不是", 1)[1].removesuffix("了")))))
-           and r.at >= identity.at for s, r in related):
-        return reply("这段人物关系后来有过更正，需要你确认。", "后来的说法与之前的身份记录不一致。",
-                     proof + [("后来的说法", r) for s, r in related[-2:]])
-    if kind == "身份":
-        return reply(f"你提到过，{identity_label}。", "这条记录同时提到了姓名和称呼。", proof)
-    hits = [item for item in values if item[0] in (role, name) and item[1] == kind]
-    if not hits:
-        near = [(s, r) for s, k, _, r in values if k == kind and same_sound(name, s)]
-        if near:
-            other, record = near[-1]
-            return reply(f"有一条关于{other}的记录。{other}和{name}是同一个人吗？",
-                         "名字读音一样，写法不同，暂时分开保留。", proof + [("同音姓名待确认", record)])
-    workplace_only = kind == "位置" and not hits
-    if workplace_only:
-        kind = "工作地点"
-        hits = [item for item in values if item[0] in (role, name) and item[1] == kind]
-    if not hits:
-        if workplace_only:
-            kind = "位置"
-        return reply(f"你提到过，{identity_label}，但没有查到能核对的{kind}记录。",
-                     "只能确认之前提到过的关系，不能据此判断其他信息。", proof)
-    subject, _, value, latest = hits[-1]
-    proof.append((kind + "记录", latest))
-    contradict = [(s, r) for s, r in related if r.at >= latest.at and value in s]
-    if contradict or any(v != value and r.at == latest.at for _, _, v, r in hits):
-        return reply(f"关于{name}的{kind}，记录不一致，暂时无法确认。",
-                     "有相互冲突的说法。", proof + [("更正", r) for s, r in contradict] +
-                     [("其他记录", r) for _, _, _, r in hits if r.at == latest.at])
-    phrase = {"位置":"在", "工作地点":"的工作地点是", "职业":"的职业是", "住处":"住在", "偏好":"喜欢"}[kind]
-    if any(r.at > latest.at and ("离开" in s or "搬走" in s) for s, r in related) and kind in ("位置", "住处", "工作地点"):
-        return reply("后来的记录提到位置有变化，还不能确定现在在哪。", "后来的说法使原地点失效。",
-                     proof + [("位置变更", r) for s, r in related[-1:]])
-    summary = f"{identity_label}。"
-    if (latest.cite, subject, kind) in linked:
-        pronoun, anchor = linked[latest.cite, subject, kind]
-        if anchor and 0 <= (latest.at - anchor.at).total_seconds() <= 90:
-            proof.append(("前文指代", anchor))
-        summary += f"前后紧接着说到同一个人，把原话中的「{pronoun}」理解为{name}。"
-    if identity.cite == latest.cite:
-        summary += "同一条记录也提到了" + kind + "。"
-    elif subject == role:
-        summary += f"你还说过，你{role}{phrase}{value}。"
-    else:
-        summary += f"你还说过，{name}{phrase}{value}。"
-    if any(v != value for _, _, v, _ in hits):
-        summary += "有多次记录，采用最近一次的说法。"
-    if kind == "位置":
-        summary += "这是当时的位置，之后可能有变化。"
-    if workplace_only:
-        summary += "上班的地方只能说明工作地点。"
-        return reply(f"你说过，{name}在{value}上班。没有查到现在的具体位置。", summary, proof)
-    if kind == "职业":
-        # A postposed qualifier must be adjacent to this exact occupation.
-        site = re.search(re.escape(value) + r"[，,。]?\s*(" + SITE + r")的(?=[，,。！!；;\s]|$)", latest.quote)
-        if site:
-            return reply(f"你说过，{name}是{site[1]}的{value}。", summary, proof)
-    return reply(f"上次你提到，{name}{phrase}{value}。", summary, proof)
+    """In-memory adapter for callers that already supplied verified evidence."""
+    from memory_layers import Episodes, Query, Turn
+    episodes = Episodes()
+    for row in sorted(evidence, key=lambda r: r.at):
+        episodes.consume(Turn(row), wake)
+    who, field = question_pair
+    return episodes.knowledge.answer(Query(role_key(who), field), known, episodes)

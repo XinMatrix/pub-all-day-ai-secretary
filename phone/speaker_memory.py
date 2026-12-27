@@ -131,6 +131,20 @@ def _link(owner, refs):
         _write(path, doc)
 
 
+def excluded(owner, date):
+    """Only confirmed self links and unassigned clips may support owner facts."""
+    if not os.getenv("SECRETARY_VOICE_PROFILES"):
+        return set()
+    with _LOCK:
+        path = _link_file(owner, date.isoformat())
+        if not path.exists():
+            return set()
+        doc = _read(path, owner)
+        return set(doc.get("excluded", [])) | {
+            uid for uid, ref in doc["refs"].items() if ref["pid"] != "self"
+        }
+
+
 class Learning:
     """One authenticated listening stream. Only independently strong segments seed profiles."""
     def __init__(self, owner, engine):
@@ -279,6 +293,8 @@ def change(owner, request):
                         obj = _read(file, owner)
                         if obj["refs"].get(uid, {}).get("pid") == pid:
                             del obj["refs"][uid]
+                            # Losing a wrong label must not turn a guest into the owner.
+                            obj.setdefault("excluded", []).append(uid)
                             _write(file, obj)
                             break
         else:

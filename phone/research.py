@@ -186,6 +186,8 @@ class Research:
         # the real DayBook/MemoryStore/Planner.  Default behaviour stays 0.32.
         self.archive_rag = bool(archive_rag)
         self.archive_days = archive_days
+        self.long_memory = False
+        self.layers = None
         self.archive_index_dir = None
         self.document_dir = None
         self.relations = None
@@ -348,20 +350,45 @@ class Research:
         answer["brief"] = finish(short)
         return answer
 
-    def memory_basis(self, prompt, now, field=""):
+    def memory_basis(self, prompt, now, field="", *, follow=False, typed=False):
         """Only combine evidence in the current phone's own, enabled archive."""
         if not self.archive_rag or not self.lab.day:
             return None
         from conversation import ADDRESS
-        from memory_basis import question, records, resolve
-        request = question(prompt, field)
+        from memory_layers import Layers, parse
+        request = parse(prompt, field, now, follow=follow)
         if not request:
+            if typed and self.layers:
+                self.layers.typed = None
             return None
         owner = owner_id(self.lab.phone)
         store = self.active_relations(owner)
-        known = store.relations.resolve(request[0]) if store else ()
-        reply = resolve(request, records(self, owner, now), ADDRESS, known)
-        return reply if owner_id(self.lab.phone) == owner else None
+        with self.lab.day.lock:
+            if getattr(self, "layers", None) is None or self.layers.owner != owner:
+                self.layers = Layers(owner)
+            layers = self.layers
+            episodes = layers.sync(self, now, ADDRESS)
+            if follow and request.field != "原话" and request.who in ("", "他", "她"):
+                who = episodes.window.subject(now)
+                last_field = episodes.window.last_field
+                if typed and layers.typed:
+                    at, previous = layers.typed
+                    if (0 <= (now - at).total_seconds() <= 90 and
+                            (not episodes.window.focus.at or episodes.window.focus.at <= at)):
+                        who, last_field = previous.who, previous.field
+                if not who:
+                    return result("你指的是哪一位？")
+                if not request.field and not last_field:
+                    return result("你想问哪方面的变化？")
+                request = replace(request, who=who, field=request.field or last_field)
+            known = store.relations.resolve(request.who) if store else ()
+            reply = episodes.knowledge.answer(request, known, episodes)
+            if typed:
+                layers.typed = (now, request) if reply and request.field != "原话" else None
+            if reply and not layers.verify(self, reply):
+                self.layers = None
+                return result("原始记录有变化，请重新查询。")
+            return reply if owner_id(self.lab.phone) == owner else None
 
     def local_lookup(self, prompt, now, *, scope=None, refs=None):
         """Generic local-only lookup for an AI-chosen archive query.
@@ -518,6 +545,7 @@ class Research:
             return generation
 
     def close_archive_index(self):
+        self.layers = None
         pool = getattr(self, "_archive_pool", None)
         if pool is None:
             self._close_index_locked()

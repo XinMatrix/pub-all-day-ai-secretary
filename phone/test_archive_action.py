@@ -241,6 +241,18 @@ class LocalLookupTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(prompts), len(actions))
         return lab, prompts, answers
 
+    async def test_layered_wake_immediate_pronoun_without_chat_model(self):
+        self.r.long_memory = True
+        words = ["我堂姐叫辛夏。", "她在南昌工作。", "已经工作两年半了。", "是一名设计师。",
+                 "马斯克，她是做什么的？", "她在哪上班？", "工作多久了？"]
+        _, prompts, answers = await self.voice_pair(words, [], passive=4)
+        self.assertFalse(prompts)
+        self.assertEqual(len(answers), 3)
+        for answer, term in zip(answers, ("设计师", "南昌", "两年半")):
+            self.assertIn(term, answer["brief"])
+            self.assertTrue(answer["private"])
+            self.assertIn("[voice/voice-", answer["sources"])
+
     async def test_voice_workplace_duration_then_followup_job(self):
         words = ["我哥叫程朗，他现在在安徽上班。", "程朗在安徽已经上班一年多了。",
                  "他是那边的检验员，车间的。", "马斯克，我哥是谁？", "那他是做什么的？", "他现在在哪？"]
