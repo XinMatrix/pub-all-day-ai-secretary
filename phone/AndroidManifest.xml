@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="top.xinmatrix.secretarylab" android:versionCode="59" android:versionName="0.59">
+    package="top.xinmatrix.secretarylab" android:versionCode="60" android:versionName="0.60">
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION"/>
@@ -36,7 +36,7 @@
         <intent><action android:name="android.intent.action.OPEN_DOCUMENT"/><data android:mimeType="video/*"/></intent>
         <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent></queries>
     <application android:icon="@mipmap/ic_secretary" android:roundIcon="@mipmap/ic_secretary"
-        android:label="80号秘书" android:allowBackup="false" android:extractNativeLibs="true"
+        android:label="个人AI秘书" android:allowBackup="false" android:extractNativeLibs="true"
         android:usesCleartextTraffic="false" android:theme="@android:style/Theme.Material.NoActionBar">
         <activity android:name=".Main" android:launchMode="singleTop" android:exported="true" android:windowSoftInputMode="adjustResize">
             <intent-filter>
@@ -59,7 +59,7 @@
         <activity android:name=".PcDocumentsPage" android:exported="false"/>
         <activity android:name=".LinkCamera" android:exported="false"/>
         <activity android:name=".Inbox" android:exported="false"/>
-        <service android:name=".Inbox$Listener" android:label="80号秘书 · 已选通知"
+        <service android:name=".Inbox$Listener" android:label="个人AI秘书 · 已选通知"
             android:exported="false" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
         </service>

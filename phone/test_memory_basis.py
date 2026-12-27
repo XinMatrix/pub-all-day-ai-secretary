@@ -135,3 +135,63 @@ class MemoryBasis(unittest.IsolatedAsyncioTestCase):
         self.say("我的姐姐在昆明")
         self.assertIsNone(self.ask("陆琪在哪儿"))
         self.assertIsNone(self.ask("陆祺在哪儿"))
+
+    def test_work_and_occupation_followups_with_original_evidence(self):
+        a = self.say("我妹叫唐悦。", -65)
+        b = self.say("他现在在泉州上班。", -57)
+        c = self.say("唐悦是一名会计。", -49)
+        where = self.ask("唐悦在哪")
+        self.assertIn("在泉州上班", where["brief"])
+        self.assertIn("没有查到现在", where["brief"])
+        self.assertIn("理解为唐悦", where["basis"]["summary"])
+        self.assertEqual(where["basis"]["entries"][1]["quote"], "他现在在泉州上班。")
+        self.assertIn(a.uid, where["sources"])
+        self.assertIn(b.uid, where["sources"])
+        self.assertIn("泉州", self.ask("我妹在哪儿上班")["brief"])
+        for query in ("唐悦的职业是什么", "唐悦是做什么的", "我妹做什么工作"):
+            got = self.ask(query)
+            self.assertIn("会计", got["brief"])
+            self.assertIn(c.uid, got["sources"])
+            self.assertNotIn(b.uid, got["sources"])
+        self.assertIn("没有查到", self.ask("唐悦住哪儿")["brief"])
+
+    def test_short_focus_and_display(self):
+        from memory_basis import Focus
+        f = Focus()
+        f.observe("我表姐叫夏棠", self.now)
+        f.observe("他在南昌工作", self.now)
+        self.assertEqual(f.display("他在南昌工作"), "她在南昌工作")
+        f.observe("夏棠是谁？", self.now, asking=True)
+        self.assertEqual(f.observe("那他在哪？", self.now, asking=True), ("夏棠", "位置"))
+        self.assertEqual(f.display("那他在哪？"), "那她在哪？")
+        self.assertEqual(f.observe("他的职业是什么？", self.now, asking=True), ("夏棠", "职业"))
+        self.assertEqual(f.observe("她在哪？", self.now + dt.timedelta(seconds=91), asking=True), ("", "位置"))
+        f.observe("我同事叫林禾", self.now)
+        self.assertEqual(f.display("他在泉州"), "他在泉州")
+        f.observe("我弟弟叫杜林", self.now)
+        self.assertEqual(f.display("她在大连"), "他在大连")
+        f.observe("我姐叫夏棠，我弟叫杜林", self.now)
+        self.assertEqual(f.observe("他在哪？", self.now, asking=True), ("", "位置"))
+
+    def test_do_not_bridge_unrelated_or_stale_subjects(self):
+        self.say("我姐姐叫许宁", -250)
+        self.say("他在厦门上班", -110)
+        self.say("我的表弟叫沈青", -90)
+        self.say("接下来谈谈另一件事", -86)
+        self.say("他在北京工作", -84)
+        self.say("我的表妹叫周文", -70)
+        self.say("如果她在扬州上班", -65)
+        for name in ("许宁", "沈青", "周文"):
+            self.assertIn("没有查到", self.ask(name+"在哪里工作")["brief"])
+
+    def test_withdrawn_pronoun_and_homophone(self):
+        self.say("我弟弟叫林禾", -70)
+        self.say("她在扬州上班", -65)
+        self.say("他不在扬州上班了", -30)
+        self.assertIn("无法确认", self.ask("林禾在哪里工作")["brief"])
+        from memory_basis import same_sound
+        if same_sound("林禾", "林河"):
+            self.assertIn("确认", self.ask("林河是谁")["brief"])
+            self.say("我的同事叫林河", -20)
+            self.assertIn("同事", self.ask("林河是谁")["brief"])
+            self.assertNotIn("弟弟", self.ask("林河是谁")["brief"])

@@ -29,7 +29,7 @@ public class Main extends LocalPage {
     private LinearLayout actions;
     private boolean connected, checking, checked;
     private long nextCheck;
-    private String pendingMode, wake="马斯克", issue="", updateVersion="", route="";
+    private String pendingMode, wake="马斯克", issue="", updateVersion="", updateManifest="", route="";
     private org.json.JSONObject shown;
     private SharedPreferences choices;
 
@@ -65,6 +65,7 @@ public class Main extends LocalPage {
             String stamp=entry.has("at")?new java.text.SimpleDateFormat("MM-dd HH:mm",java.util.Locale.CHINA)
                 .format(new java.util.Date(entry.optLong("at"))):"";
             String body=entry.optString("text");
+            if(!answer && entry.has("caption")) body=body.replaceFirst("[。？?.]+\\s*$","");
             String hint=entry.has("sources")?"查看详情与出处":"展开全文";
             if(entry.has("sources")){
                 java.util.ArrayList<SourceLink> refs=SourceLink.parse(entry.optString("sources"));
@@ -166,13 +167,19 @@ public class Main extends LocalPage {
         LinearLayout toolbar=new LinearLayout(this);
         toolbar.setGravity(Gravity.CENTER_VERTICAL|Gravity.END);
         column.addView(toolbar,-1,-2);
+        TextView title=label(toolbar,getApplicationInfo().loadLabel(getPackageManager()).toString(),18);
+        title.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1f));
+        title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        title.setTextColor(Color.parseColor(INK));
         status=label(toolbar,"",14);
         status.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));
         status.setPadding(dp(12),0,dp(10),0);
         status.setMinHeight(dp(48));
         status.setGravity(Gravity.CENTER_VERTICAL);
         status.setOnClickListener(v->{
-            if(!Mic.active && !updateVersion.isEmpty()) open(Updater.class);
+            if(!Mic.active && !updateVersion.isEmpty()) startActivity(Updater.intent(this,updateManifest));
             else options();
         });
         ImageButton gear=new ImageButton(this);
@@ -475,7 +482,7 @@ public class Main extends LocalPage {
             catch(PackageManager.NameNotFoundException ignored) {}
             menu.section("应用更新");
             menu.row("download","检查更新",updateVersion.isEmpty()?"当前版本 "+version:"可更新至 "+updateVersion,
-                ()->open(Updater.class));
+                ()->startActivity(Updater.intent(this,updateManifest)));
             menu.section("聆听");
             menu.row("wave","耳麦中继",headsetSelected?"已选蓝牙耳麦板":"当前使用手机",
                 ()->startActivityForResult(new Intent(this,Headset.class),81));
@@ -539,7 +546,7 @@ public class Main extends LocalPage {
                 Peer.restoreDefault(this);
                 toast("已恢复默认连接");
                 connected=checked=false;
-                updateVersion=route=issue="";
+                updateVersion=updateManifest=route=issue="";
                 check();
             }).show();
     }
@@ -632,6 +639,7 @@ public class Main extends LocalPage {
             checking=false;
             connected=r.connected;
             updateVersion=r.update;
+            updateManifest=r.updateManifest;
             if (connected) Today.connected(this);
             issue=r.connected?"":r.summary;
             wake=r.wake;

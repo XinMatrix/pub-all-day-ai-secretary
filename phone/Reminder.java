@@ -258,7 +258,7 @@ public class Reminder extends BroadcastReceiver {
         NotificationManager nm=c.getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel("remind","提醒",NotificationManager.IMPORTANCE_DEFAULT));
         return new Notification.Builder(c,"remind").setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("80 号 · "+label(level)).setContentText("你有一件事到时间了，点开查看")
+            .setContentTitle("个人AI秘书 · "+label(level)).setContentText("你有一件事到时间了，点开查看")
             .setLocalOnly(true).setOngoing("alarm".equals(level)).setAutoCancel("normal".equals(level))
             .setVisibility(Notification.VISIBILITY_PRIVATE).setContentIntent(open(c,id))
             .addAction(new Notification.Action.Builder(null,"确认本次",button(c,id,time,"ack")).build())
@@ -330,7 +330,7 @@ public class Reminder extends BroadcastReceiver {
             NotificationManager nm=getSystemService(NotificationManager.class);
             nm.createNotificationChannel(new NotificationChannel("ring","持续响铃",NotificationManager.IMPORTANCE_LOW));
             startForeground(852,new Notification.Builder(this,"ring").setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-                .setContentTitle("80 号 · 闹钟响铃中").setContentText("请用语音或提醒通知确认、推迟")
+                .setContentTitle("个人AI秘书 · 闹钟响铃中").setContentText("请用语音或提醒通知确认、推迟")
                 .setContentIntent(PendingIntent.getActivity(this,852,new Intent(this,Notes.class),PendingIntent.FLAG_IMMUTABLE))
                 .setLocalOnly(true).setOngoing(true).build());
             if(!ringing(this)){stopSelf();return START_NOT_STICKY;}

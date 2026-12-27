@@ -140,7 +140,7 @@ public class Mic extends Service {
         PendingIntent stop=PendingIntent.getService(this,2,new Intent(this,Mic.class).setAction("stop"),PendingIntent.FLAG_IMMUTABLE);
         notice=new Notification.Builder(this,"mic").setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setCategory(Notification.CATEGORY_SERVICE).setOnlyAlertOnce(true).setLocalOnly(true)
-            .setContentTitle("80 号 · 正在连接电脑").setContentText(usingHeadset?"连接后使用耳麦板，不开手机麦克风":"连接后才会使用麦克风")
+            .setContentTitle("个人AI秘书 · 正在连接电脑").setContentText(usingHeadset?"连接后使用耳麦板，不开手机麦克风":"连接后才会使用麦克风")
             .setContentIntent(back).setOngoing(true).addAction(new Notification.Action.Builder(
                 (android.graphics.drawable.Icon)null,"停止收音",stop).build());
         if(Build.VERSION.SDK_INT>=31)
@@ -311,7 +311,7 @@ public class Mic extends Service {
             state=(recordMode?"电脑记录中":"收音中")+(cloud?" · 云端转写":" · 仅局域网");
             ui.post(()->{
                 if(finished) return;
-                notice.setContentTitle(recordMode?"80 号 · 收音并保存到电脑":"80 号 · 正在收音")
+                notice.setContentTitle(recordMode?"个人AI秘书 · 收音并保存到电脑":"个人AI秘书 · 正在收音")
                     .setContentText(cloud?"有声片段发送到 DeepSeek":"仅局域网传输")
                     .setWhen(System.currentTimeMillis()).setUsesChronometer(true);
                 try { getSystemService(NotificationManager.class).notify(80,notice.build()); }

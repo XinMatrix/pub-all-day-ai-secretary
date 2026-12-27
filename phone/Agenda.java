@@ -59,7 +59,7 @@ final class Agenda {
             PendingIntent open=PendingIntent.getActivity(c,81,calendar,PendingIntent.FLAG_IMMUTABLE);
             try {
                 nm.notify(81,new Notification.Builder(c,"remind")
-                    .setSmallIcon(android.R.drawable.ic_lock_idle_alarm).setContentTitle("80 号秘书")
+                    .setSmallIcon(android.R.drawable.ic_lock_idle_alarm).setContentTitle("个人AI秘书")
                     .setContentText("有日程快开始了").setVisibility(Notification.VISIBILITY_PRIVATE)
                     .setLocalOnly(true).setAutoCancel(true).setContentIntent(open).build());
                 prefs(c).edit().putLong("sent",soon).apply();

@@ -44,16 +44,16 @@ public final class Today extends LocalPage {
             "done".equals(transfer)?transfer:"")+(msg.optBoolean("reminders")?"":"check");
     }
 
-    private static String updateOffer(Context c) {
+    private static JSONObject updateOffer(Context c) {
         try (SSLSocket socket=Peer.connect(c,unused -> {})) {
             socket.setSoTimeout(8000);
             BufferedReader in=new BufferedReader(new InputStreamReader(socket.getInputStream(),StandardCharsets.UTF_8));
             OutputStream out=socket.getOutputStream();
             String ack=Peer.authenticate(in,out,"status/1");
-            if(ack==null || !ack.startsWith("{")) return "";
+            if(ack==null || !ack.startsWith("{")) return null;
             JSONObject offer=new JSONObject(ack).optJSONObject("update");
-            return Updater.newer(c,offer)?offer.optString("name"):"";
-        } catch(Exception ignored) { return ""; }
+            return Updater.newer(c,offer)?offer:null;
+        } catch(Exception ignored) { return null; }
     }
 
     private static void notifyIfNeeded(Context c) {
@@ -76,12 +76,13 @@ public final class Today extends LocalPage {
             }
             // Remote new-version hint: the periodic job checks status/1 and
             // notifies once per new version even when the app is in background.
-            String name=updateOffer(c);
+            JSONObject offer=updateOffer(c);
+            String name=offer==null?"":offer.optString("name");
             if(!name.isEmpty() && !name.equals(prefs.getString("updateSeen",""))) {
-                PendingIntent openUpdate=PendingIntent.getActivity(c,UPDATE_JOB,new Intent(c,Main.class),
+                PendingIntent openUpdate=PendingIntent.getActivity(c,UPDATE_JOB,Updater.intent(c,offer.toString()),
                     PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
                 nm.notify(UPDATE_JOB,new Notification.Builder(c,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_download)
-                    .setContentTitle("可更新至 "+name).setContentText("打开秘书 → 设置 → 检查更新")
+                    .setContentTitle("可更新至 "+name).setContentText("点开查看更新")
                     .setVisibility(Notification.VISIBILITY_PRIVATE).setLocalOnly(true)
                     .setAutoCancel(true).setContentIntent(openUpdate).build());
                 prefs.edit().putString("updateSeen",name).apply();

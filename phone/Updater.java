@@ -83,7 +83,7 @@ public final class Updater extends LocalPage {
         TextView version=label(hero,installed,32);
         version.setGravity(Gravity.CENTER);
         version.setPadding(0,0,0,0);
-        TextView caption=label(hero,"80 号秘书  ·  当前版本",14);
+        TextView caption=label(hero,"个人AI秘书  ·  当前版本",14);
         caption.setGravity(Gravity.CENTER);
         caption.setTextColor(Color.parseColor(ACCENT));
         LinearLayout box=card("","");
@@ -118,7 +118,20 @@ public final class Updater extends LocalPage {
         note.setGravity(Gravity.CENTER);
         note.setPadding(0,dp(18),0,0);
         if(pending>=0) installing();
-        if(pending<0) check();
+        else {
+            String manifest=getIntent().getStringExtra("updateManifest");
+            if(manifest!=null && !manifest.isEmpty()) {
+                try {
+                    JSONObject item=new JSONObject(manifest);
+                    if(newer(this,item)) {
+                        offer=item;
+                        showOffer();
+                        return;
+                    }
+                } catch(org.json.JSONException ignored) { }
+            }
+            check();
+        }
     }
 
     @Override protected void onResume() {
@@ -152,6 +165,10 @@ public final class Updater extends LocalPage {
 
     static long code(PackageInfo p) {
         return Build.VERSION.SDK_INT>=28?p.getLongVersionCode():p.versionCode;
+    }
+
+    static Intent intent(Context context,String manifest) {
+        return new Intent(context,Updater.class).putExtra("updateManifest",manifest);
     }
 
     static boolean newer(Context c,JSONObject item) {

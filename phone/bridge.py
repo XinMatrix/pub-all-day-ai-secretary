@@ -992,6 +992,9 @@ class Lab:
 
         source_times = None
         date_context = None
+        from memory_basis import Focus
+        focus = Focus()
+        focus_epoch = None
         clarification = Followup()
         passive_jobs = set()
 
@@ -1015,6 +1018,7 @@ class Lab:
                     prompted = False
                     calls = 0
                     caption = prefix = ""
+                    follow_person = None
                     corrected = False
                     control = False
 
@@ -1026,7 +1030,7 @@ class Lab:
                         phase = "转写解析" if kind == "asr" else "回答格式校验"
 
                     def prepare(text):
-                        nonlocal phase, prompted, caption, prefix, corrected, control
+                        nonlocal phase, prompted, caption, prefix, corrected, control, follow_person, focus_epoch
                         if turn != generation:
                             return []
                         old_epoch = chat.epoch
@@ -1038,6 +1042,12 @@ class Lab:
                             ticket = chat.ticket(at)
                         messages = chat.plan(text, ticket, at, confirmed)
                         prompted = bool(messages)
+                        if semantic:
+                            if focus_epoch != chat.epoch:
+                                focus.subject = ""
+                                focus_epoch = chat.epoch
+                            follow_person = focus.observe(messages[-1]["content"] if prompted else text,
+                                                          stamp, asking=prompted)
                         if prompted:
                             prompt = messages[-1]["content"]
                             fixed = polish.in_context(messages)
@@ -1045,7 +1055,7 @@ class Lab:
                             control = (direct_reply(prompt) is not None or
                                        len(messages) >= 2 and messages[-2]["role"] == "user")
                             prefix = text[:-len(prompt)] if text.endswith(prompt) else ""
-                            caption = polish.light(prefix + fixed)
+                            caption = polish.light(prefix + focus.display(fixed))
                         if chat.epoch != old_epoch and chat.active:
                             announce(clip_id, "转写", round(1000*(at-closed)))
                         phase = "对话请求"
@@ -1154,6 +1164,17 @@ class Lab:
                                                              project_count=getattr(research, "project_count", None),
                                                              date_context=(date_context[1] if date_context and
                                                                            date_context[0] == chat.epoch else ""))
+                            # Refine only an ordinary reply or an unscoped factual read.
+                            # Never use a caption correction to select a write or remote action.
+                            if follow_person and (
+                                    isinstance(decision, dict) and decision.get("action") == "archive" and
+                                    decision.get("view") in (None, "facts", "search") or
+                                    isinstance(decision, Decision) and decision.action == "reply"):
+                                person, field = follow_person
+                                if person:
+                                    decision = dict(action="archive", view="facts", query=person, field=field)
+                                elif isinstance(decision, dict):
+                                    decision = Decision("reply", "你指的是哪一位？", messages[-1]["content"])
                         finally:
                             if pending_diary:
                                 raw, prompt = pending_diary
@@ -1216,7 +1237,7 @@ class Lab:
                     async def deliver(text, answer=None):
                         if captions and text.startswith("转写 · "):
                             # Even when a later wake/cut invalidates a command, keep the speech record.
-                            display = caption or polish.light(polish.food(text[5:]))
+                            display = caption or polish.light(focus.display(polish.food(text[5:])))
                             await send({"text": "转写完成", "spoken": text[5:], "clip_id": clip_id,
                                         "display": display, "source_uid": source_uid or ""})
                             self.metrics.update(voice_status="已转写", voice_error="")
@@ -1273,7 +1294,7 @@ class Lab:
                                     result = Decision("wait", "", result.prompt, failed=True)
                                 chat.apply(result, time.monotonic())
                                 if captions and result.display and caption:
-                                    final = polish.light(prefix + result.display)
+                                    final = polish.light(prefix + focus.display(result.display))
                                     if final != caption:
                                         await send({"text":"转写已整理", "revise":final, "clip_id":clip_id})
                                 outcome = "未获得有效回答" if result.failed else {
