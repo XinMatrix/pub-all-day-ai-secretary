@@ -28,7 +28,7 @@ public class Mic extends Service {
         draftUntil=SystemClock.elapsedRealtime()+duration;
     }
     static String liveText(long now){
-        if(!capturing)return "麦克风准备中…";
+        if(!capturing)return usingHeadset?"正在连接耳麦板…":"麦克风准备中…";
         if(reconnecting)return "正在重连电脑…";
         if(now<draftUntil && !draft.isEmpty())return draft;
         if(speaking)return "秘书正在回答";

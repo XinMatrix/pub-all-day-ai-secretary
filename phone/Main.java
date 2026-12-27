@@ -13,11 +13,14 @@ import android.widget.*;
 public class Main extends LocalPage {
     private final PhoneActions phoneActions=new PhoneActions(this);
     private VoiceLight light;
-    private TextView status,response,listen,wakeButton,liveWords;
+    private TextView status,response,listen,wakeButton;
+    private LinearLayout controls;
     private Meter meter;
 
     private final class Meter extends TextView {
         private boolean waving;
+        private CharSequence title="";
+        private String words="";
         final int[] levels=new int[25];
         final android.graphics.Paint pen=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
         Meter(){
@@ -26,7 +29,16 @@ public class Main extends LocalPage {
             pen.setStrokeWidth(dp(3));
             pen.setStrokeCap(android.graphics.Paint.Cap.ROUND);
         }
-        void tick(boolean visible,int level){
+        void title(CharSequence label){
+            title=label;
+            setContentDescription(label.toString().trim());
+            if(words.isEmpty())setText(title);
+        }
+        void tick(String next,boolean visible,int level){
+            if(!words.equals(next)){
+                words=next;
+                setText(words.isEmpty()?title:words);
+            }
             if(!visible){
                 if(waving){
                     java.util.Arrays.fill(levels,0);
@@ -48,11 +60,19 @@ public class Main extends LocalPage {
                 super.onDraw(c);
                 return;
             }
-            float mid=getHeight()*.5f, gap=Math.min(dp(6),getWidth()/(levels.length+2f));
+            boolean withText=!words.isEmpty();
+            if(withText){
+                int save=c.save();
+                c.translate(0,dp(7));
+                super.onDraw(c);
+                c.restoreToCount(save);
+            }
+            float mid=withText?getHeight()*.24f:getHeight()*.5f;
+            float gap=Math.min(dp(withText?4:6),getWidth()/(levels.length+2f));
             for(int i=0;i<levels.length;i++){
                 int offset=i-levels.length/2;
                 float x=getWidth()*.5f+offset*gap;
-                float h=dp(1)+levels[i]*dp(14)/100f*(1-Math.abs(offset)/16f);
+                float h=dp(1)+levels[i]*dp(withText?5:14)/100f*(1-Math.abs(offset)/16f);
                 c.drawLine(x,mid-h,x,mid+h,pen);
             }
         }
@@ -60,7 +80,7 @@ public class Main extends LocalPage {
 
     private static String speaker(org.json.JSONObject entry){
         switch(entry.optString("speaker")){
-            case "self":return "像我";
+            case "self":return "我";
             case "different":return "可能是他人";
             case "short":return "语音太短";
             case "quiet":return "声音偏轻";
@@ -87,34 +107,49 @@ public class Main extends LocalPage {
     private org.json.JSONObject shown;
     private SharedPreferences choices;
 
+    private final class MessageRow extends FrameLayout {
+        final LinearLayout bubble=new LinearLayout(Main.this);
+        final LinearLayout footer=new LinearLayout(Main.this);
+        final TextView body=new TextView(Main.this), time=new TextView(Main.this), who=new TextView(Main.this);
+        MessageRow(){
+            super(Main.this);
+            setPadding(0,dp(6),0,dp(6));
+            bubble.setOrientation(LinearLayout.VERTICAL);
+            addView(bubble);
+            body.setSaveEnabled(false);
+            body.setTextSize(17);
+            body.setLineSpacing(dp(4),1);
+            body.setTextColor(Color.parseColor(INK));
+            bubble.addView(body,-2,-2);
+            footer.setGravity(Gravity.BOTTOM);
+            footer.setPadding(0,dp(5),0,0);
+            bubble.addView(footer,-1,-2);
+            time.setTextSize(12);
+            footer.addView(time,new LinearLayout.LayoutParams(-2,-2,1));
+            who.setTextSize(12);
+            who.setGravity(Gravity.END);
+            who.setPaddingRelative(dp(15),0,0,0);
+            footer.addView(who,-2,-2);
+        }
+    }
+
     private final class Lines extends BaseAdapter {
         org.json.JSONArray data=new org.json.JSONArray();
         public int getCount() {return data.length();}
         public Object getItem(int i) {return data.opt(i);}
         public long getItemId(int i) {return i;}
         public View getView(int i,View view,ViewGroup parent) {
-            FrameLayout row=(FrameLayout)view;
-            if(row==null) {
-                row=new FrameLayout(Main.this);
-                row.setPadding(0,dp(6),0,dp(6));
-                TextView text=new TextView(Main.this);
-                text.setTextSize(17);
-                text.setSaveEnabled(false);
-                text.setLineSpacing(dp(4),1);
-                text.setTextColor(Color.parseColor(INK));
-                row.addView(text);
-            }
-            TextView text=(TextView)row.getChildAt(0);
+            MessageRow row=view==null?new MessageRow():(MessageRow)view;
             org.json.JSONObject entry=data.optJSONObject(i);
             boolean answer=entry.optBoolean("answer");
             FrameLayout.LayoutParams style=new FrameLayout.LayoutParams(-2,-2,
                 answer?Gravity.START:Gravity.END);
             style.setMarginStart(answer?0:dp(34));
             style.setMarginEnd(answer?dp(18):0);
-            text.setLayoutParams(style);
+            row.bubble.setLayoutParams(style);
             boolean highlighted=!marked.isEmpty() && marked.equals(entry.optString("caption"));
-            text.setBackground(answer?null:surface(highlighted?"#524074":"#29283A",19));
-            text.setPadding(dp(answer?3:16),dp(11),dp(answer?3:16),dp(11));
+            row.bubble.setBackground(answer?null:surface(highlighted?"#524074":"#29283A",19));
+            row.bubble.setPadding(dp(answer?3:16),dp(11),dp(answer?3:16),dp(11));
             boolean details=entry.has("sources") || entry.has("detail");
             String stamp=entry.has("at")?new java.text.SimpleDateFormat("MM-dd HH:mm",java.util.Locale.CHINA)
                 .format(new java.util.Date(entry.optLong("at"))):"";
@@ -131,15 +166,15 @@ public class Main extends LocalPage {
                 }
             }
             if(entry.has("basis"))hint="查看记忆依据";
-            if(!answer && !speaker(entry).isEmpty())stamp+="   "+speaker(entry);
+            String by=answer?"":speaker(entry);
             String footer=stamp+(highlighted?"    原话 · 点此返回回答  ›":details?"    "+hint+"  ›":"");
-            SpannableString msg=new SpannableString(footer.isEmpty()?body:body+"\n"+footer);
-            if(!footer.isEmpty()){
-                msg.setSpan(new android.text.style.RelativeSizeSpan(0.72f),body.length()+1,msg.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                msg.setSpan(new android.text.style.ForegroundColorSpan(Color.parseColor(details||highlighted?ACCENT:MUTED)),
-                    body.length()+1,msg.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            }
-            text.setText(msg);
+            row.body.setText(body);
+            row.time.setText(footer);
+            row.time.setTextColor(Color.parseColor(details||highlighted?ACCENT:MUTED));
+            row.who.setText(by);
+            row.who.setTextColor(Color.parseColor("self".equals(entry.optString("speaker"))?ACCENT:MUTED));
+            row.who.setVisibility(by.isEmpty()?View.GONE:View.VISIBLE);
+            row.footer.setVisibility(by.isEmpty() && footer.isEmpty()?View.GONE:View.VISIBLE);
             return row;
         }
     }
@@ -186,6 +221,7 @@ public class Main extends LocalPage {
         lines.data=new org.json.JSONArray();
         lines.notifyDataSetChanged();
         response.setText("");
+        meter.tick("",false,0);
         response.setVisibility(View.GONE);
         actions.setVisibility(View.GONE);
         renderHistory(false,false);
@@ -193,7 +229,7 @@ public class Main extends LocalPage {
     }
 
     private TextView center(String text,int size) {
-        TextView t=label(column,text,size);
+        TextView t=label(controls,text,size);
         t.setGravity(Gravity.CENTER);
         return t;
     }
@@ -214,8 +250,12 @@ public class Main extends LocalPage {
         if(Build.VERSION.SDK_INT>=30) getWindow().setDecorFitsSystemWindows(false);
         else getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
             |View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        controls=new LinearLayout(this);
+        controls.setOrientation(LinearLayout.VERTICAL);
+        controls.setPadding(0,0,0,dp(20));
         column.setOnApplyWindowInsetsListener((v,insets)->{
-            column.setPadding(dp(22),dp(5)+insets.getSystemWindowInsetTop(),dp(22),dp(20)+insets.getSystemWindowInsetBottom());
+            column.setPadding(dp(22),dp(5)+insets.getSystemWindowInsetTop(),dp(22),0);
+            controls.setPadding(0,0,0,dp(20)+insets.getSystemWindowInsetBottom());
             return insets;
         });
         column.requestApplyInsets();
@@ -285,10 +325,23 @@ public class Main extends LocalPage {
         // present() follows new messages explicitly. Auto-follow would override a source jump
         // when older rows are prepended while the answer is at the bottom.
         history.setTranscriptMode(AbsListView.TRANSCRIPT_MODE_DISABLED);
-        history.setPadding(0,dp(8),0,dp(22));
+        history.setClipToPadding(false);
+        history.setCacheColorHint(Color.TRANSPARENT);
+        history.setPadding(0,0,0,dp(98));
         history.setSaveEnabled(false);
-        content.addView(history,-1,-1);
+        FrameLayout.LayoutParams bounds=new FrameLayout.LayoutParams(-1,-1);
+        bounds.topMargin=dp(8);
+        content.addView(history,bounds);
+        // Let the list paint under the floating controls, reserving enough
+        // scroll range to move the last message completely above them.
+        content.addView(controls,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
+        controls.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,oright,ob)->{
+            int space=b-t+dp(14);
+            if(history.getPaddingBottom()!=space) history.setPadding(0,0,0,space);
+        });
         response=center("",18);
+        response.setBackground(surface("#F01B1D25",16));
+        response.setPadding(dp(12),dp(8),dp(12),dp(8));
         response.setMaxHeight(getResources().getDisplayMetrics().heightPixels/3);
         response.setMovementMethod(new android.text.method.ScrollingMovementMethod());
         response.setGravity(Gravity.START);
@@ -306,7 +359,7 @@ public class Main extends LocalPage {
             } else if (Assistant.draft==null) Assistant.clear();
         });
         actions=new LinearLayout(this);
-        column.addView(actions,-1,-2);
+        controls.addView(actions,-1,-2);
         button(actions,"放弃",v -> {
             if (!Assistant.sending && shown==Assistant.draft) Assistant.clear();
         }).setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
@@ -320,19 +373,18 @@ public class Main extends LocalPage {
         wakeButton.setTextColor(Color.parseColor(ACCENT));
         wakeButton.setVisibility(View.GONE);
         wakeButton.setOnClickListener(v->Mic.wakeFromKey());
-        liveWords=center("",15);
-        liveWords.setMaxLines(2);
-        liveWords.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        liveWords.setTextColor(Color.parseColor(ACCENT));
-        liveWords.setVisibility(View.GONE);
-        // Only the drawing changes. Input, accessibility and long press use
-        // the same button and the same bounds throughout listening.
         meter=new Meter();
         listen=meter;
         listen.setGravity(Gravity.CENTER);
         listen.setTextSize(16);
-        column.addView(listen,-1,-2);
-        listen.setMinHeight(dp(58));
+        listen.setSingleLine(true);
+        listen.setHorizontallyScrolling(false);
+        listen.setEllipsize(TextUtils.TruncateAt.START);
+        listen.setSaveEnabled(false);
+        listen.setPadding(dp(18),0,dp(18),0);
+        listen.setElevation(dp(7));
+        int height=Math.max(dp(60),listen.getLineHeight()+dp(34));
+        controls.addView(listen,-1,height);
         listen.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         listen.setOnClickListener(v -> toggle());
         listen.setOnLongClickListener(v -> options());
@@ -655,12 +707,12 @@ public class Main extends LocalPage {
         String suffix=selected.isEmpty()?"":" · "+Mode.valueOf(selected).title;
         String ink=active?"#FFB9C8":DARK;
         listen.setTextColor(Color.parseColor(ink));
-        listen.setBackground(surface(active?"#40232F":ACCENT,32));
+        listen.setBackground(surface(active?"#EA40232F":"#EFC4B6FF",48));
         SpannableString title=new SpannableString((active?"   停止聆听":"   开始聆听")+suffix);
         android.graphics.drawable.Drawable glyph=icon(active?"stop":"mic",ink);
         glyph.setBounds(0,0,dp(21),dp(21));
         title.setSpan(new android.text.style.ImageSpan(glyph),0,1,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        listen.setText(title);
+        meter.title(title);
     }
 
     private void restoreConnection() {
@@ -806,15 +858,12 @@ public class Main extends LocalPage {
             wakeButton.setBackgroundColor(Color.parseColor(Mic.inChat?"#283E3C":BG));
             wakeButton.setTextColor(Color.parseColor(Mic.inChat?"#B4F3D6":ACCENT));
             wakeButton.setEnabled(!Mic.inChat || Mic.speaking);
-            update(status,external?(active && !Mic.capturing?"正在连接耳麦板…":"蓝牙耳麦板"):active?"":!updateVersion.isEmpty()?"更新至 "+updateVersion:
+            update(status,active?"":!updateVersion.isEmpty()?"更新至 "+updateVersion:external?"蓝牙耳麦板":
                 online || checking?"":"未连接");
             status.setVisibility(status.length()>0?View.VISIBLE:View.GONE);
             status.setTextColor(Color.parseColor(!active && !updateVersion.isEmpty()?ACCENT:MUTED));
             boolean feedback=active && unlocked;
-            String words=feedback?Mic.liveText(now):"";
-            liveWords.setVisibility(words.isEmpty()?View.GONE:View.VISIBLE);
-            update(liveWords,words.length()>32?"…"+words.substring(words.length()-32):words);
-            meter.tick(feedback && Mic.showWave(now),Mic.inputLevel);
+            meter.tick(feedback?Mic.liveText(now):"",feedback && Mic.showWave(now),Mic.inputLevel);
             renderHistory(unlocked,active);
             edge.awake(unlocked && active && !Mic.reconnecting && (Mic.inChat || Mic.speaking));
             if (!initialized || wasActive!=active) {
