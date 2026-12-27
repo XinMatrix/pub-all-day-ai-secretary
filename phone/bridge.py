@@ -35,7 +35,7 @@ from conversation_reply import present
 from voice_local_router import lookup_plan
 from diary_index import DiaryIndex
 from aiohttp import web
-from conversation import ADDRESS, Conversation, Decision, SYSTEM, SYLLABLES, wake_prompt, direct_reply
+from conversation import ADDRESS, Conversation, Decision, SYSTEM, SYLLABLES, wake_prompt, spoken_request, direct_reply
 from wake import Model, Receipts
 
 ASR = "https://api.deepseek.com/v1/tools/asr"
@@ -110,9 +110,9 @@ class Segmenter:
 
 
 def dialogue(text, prior=None):
-    prompt = question(text)
-    if prompt:
-        return [{"role": "user", "content": prompt}]
+    prompt = spoken_request(text)
+    if prompt is not None:
+        return [{"role": "user", "content": prompt}] if prompt else []
     if not prior or not text.strip():
         return []
     return [{"role": "user", "content": prior[0]},

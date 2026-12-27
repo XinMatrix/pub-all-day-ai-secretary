@@ -50,6 +50,54 @@ class VoiceRounds(unittest.IsolatedAsyncioTestCase):
             chat.apply(result, 4)
         return result, client, emit
 
+    async def test_wake_is_an_address_not_a_subject(self):
+        from bridge import dialogue
+        chat = Conversation()
+        for raw in ("马斯克", "马斯克，马斯克！", "马斯克马斯克", "马斯克啊。"):
+            with self.subTest(raw=raw):
+                result, client, emit = await self.ask(chat, raw, [])
+                self.assertIsNone(result)
+                self.assertTrue(chat.active)
+                self.assertFalse(chat.history)
+                self.assertEqual(client.post.call_count, 1)
+                emit.assert_awaited_once_with("转写 · " + raw)
+                self.assertEqual(dialogue(raw, ("之前的问题", "之前的回答")), [])
+        result, client, _ = await self.ask(chat, "现在几点", [])
+        self.assertEqual(result.action, "reply")
+        self.assertEqual(client.post.call_count, 1)
+
+    def test_detector_confirmed_call_and_missing_asr_prefix(self):
+        chat = Conversation()
+        chat.activate(1)
+        ticket = chat.ticket(2)
+        self.assertFalse(chat.plan("马斯克，马斯克！", ticket, 2, confirmed=True))
+        self.assertEqual(chat.plan("我刚才说了什么", ticket, 3, confirmed=True)[-1]["content"],
+                         "我刚才说了什么")
+        self.assertEqual(chat.plan("马斯克，那他呢", ticket, 4, confirmed=True)[-1]["content"], "那他呢")
+        chat.close()
+        self.assertFalse(chat.plan("马斯克，继续", ticket, 5, confirmed=True))
+
+    async def test_voice_address_instruction_on_normal_and_retry(self):
+        blank = {"finish_reason": "stop", "message": {"content": ""}}
+        chat = Conversation()
+        result, client, _ = await self.ask(chat, "马斯克，马斯克，介绍一下西湖", [
+            blank, choice(dict(action="reply", reply="西湖在杭州。"))])
+        self.assertEqual(result.reply, "西湖在杭州。")
+        for call in client.post.call_args_list[1:]:
+            messages = call.kwargs["json"]["messages"]
+            self.assertIn("「马斯克」是唤醒词", messages[0]["content"])
+            self.assertEqual(messages[-1]["content"], "介绍一下西湖")
+        self.assertEqual(list(chat.history), [("介绍一下西湖", "西湖在杭州。")])
+
+    def test_preserve_explicit_person_reference_and_quotes(self):
+        from bridge import dialogue
+        chat = Conversation()
+        for text in ("请介绍埃隆·马斯克", "我说的马斯克是唤醒词", "解释一下「马斯克」这个称呼"):
+            self.assertEqual(chat.plan("马斯克，" + text, None, 1)[-1]["content"], text)
+            self.assertEqual(dialogue("马斯克，" + text)[-1]["content"], text)
+        self.assertEqual(chat.plan("他提到了马斯克", chat.ticket(2), 2)[-1]["content"], "他提到了马斯克")
+        self.assertFalse(Conversation().plan("他说马斯克", None, 1))
+
     async def test_spoken_history_is_json_on_both_attempts_only_on_wire(self):
         chat = Conversation()
         clock, _, _ = await self.ask(chat, "马斯克，现在几点？", [])
