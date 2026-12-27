@@ -287,3 +287,63 @@ class MemoryBasis(unittest.IsolatedAsyncioTestCase):
         self.assertIn("嘉兴", got["brief"])
         self.assertEqual(got["basis"]["entries"][0]["quote"], raw)
         self.assertIn("没有查到", self.ask("许茵做什么工作")["brief"])
+
+    def test_work_tenure_and_qualified_job_preserve_sources(self):
+        identity = self.say("我哥哥叫郁川，他现在在福建上班。", -42)
+        tenure = self.say("郁川在福建已经上班一年多了。", -25)
+        raw = "他是那边的安全员，工地的。"
+        job = self.say(raw, -11)
+        for q in ("我哥是干什么的", "郁川的职业是什么"):
+            got = self.ask(q)
+            self.assertIn("安全员", got["brief"])
+            self.assertNotIn("那边的", got["brief"])
+            self.assertIn("工地", got["brief"])
+            self.assertIn("理解为郁川", got["basis"]["summary"])
+            self.assertIn(raw, [entry["quote"] for entry in got["basis"]["entries"]])
+            for r in (identity, tenure, job):
+                self.assertIn(r.uid, got["sources"])
+        self.assertIn("福建", self.ask("郁川在哪里工作")["brief"])
+        self.assertNotIn("工地", self.ask("郁川住哪儿")["brief"])
+
+    def test_tenure_forms_and_workplace_modifiers(self):
+        self.say("我的表妹叫唐竹", -80)
+        for i, (where, job, expected) in enumerate((
+                ("唐竹在海口工作了两年半", "她是医院的护士", "护士"),
+                ("唐竹已经在桂林上班3个月了", "她是那里的设计师", "设计师"),
+                ("唐竹在泉州工作快半年了", "她是当地的一名会计", "会计"))):
+            self.say(where, -70+i*10)
+            self.say(job, -66+i*10)
+            with self.subTest(where=where):
+                self.assertIn(expected, self.ask("唐竹做什么工作")["brief"])
+                self.assertIn(where.split("在")[-1][:2], self.ask("唐竹在哪工作")["brief"])
+
+    def test_work_history_guards(self):
+        self.say("我弟叫云帆", -80)
+        for i, raw in enumerate(("云帆是朋友的老师", "云帆是同事的助理", "云帆想当厂里的技术员",
+                                 "他可能是那里的保安员", "听说他是医院的医生", "他曾经在南京工作两年",
+                                 "云帆已经不在青岛上班了", "云帆是隔壁的店员吗？")):
+            self.say(raw, -75+i*5)
+        for query in ("云帆是什么职业", "云帆在哪儿工作"):
+            self.assertIn("没有查到", self.ask(query)["brief"])
+
+    def test_new_person_after_tenure_and_retraction(self):
+        self.say("我哥叫祁浩。", -90)
+        self.say("我同事叫罗青。", -81)
+        self.say("罗青在无锡工作了一年多。", -70)
+        self.say("她是那儿的工程师。", -66)
+        self.assertNotIn("工程师", self.ask("祁浩做什么工作")["brief"])
+        self.assertIn("工程师", self.ask("罗青做什么工作")["brief"])
+        self.say("罗青不是那儿的工程师。", -50)
+        self.assertNotIn("工程师", self.ask("罗青做什么工作")["brief"])
+        self.assertIn("同事", self.ask("罗青是谁")["brief"])
+
+    def test_job_afterthought_without_punctuation_and_next_pronoun(self):
+        self.say("我妹妹叫许婉", -26)
+        self.say("她是这边的管理员仓库的", -18)
+        self.say("她喜欢看书", -10)
+        self.assertIn("仓库的管理员", self.ask("我妹是什么职业")["brief"])
+        self.assertIn("看书", self.ask("许婉喜欢什么")["brief"])
+
+    def test_possessive_relation_still_not_a_profession(self):
+        self.say("陶青是我的老师", -20)
+        self.assertIn("没有查到", self.ask("陶青的职业是什么")["brief"])

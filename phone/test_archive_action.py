@@ -241,6 +241,19 @@ class LocalLookupTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(prompts), len(actions))
         return lab, prompts, answers
 
+    async def test_voice_workplace_duration_then_followup_job(self):
+        words = ["我哥叫程朗，他现在在安徽上班。", "程朗在安徽已经上班一年多了。",
+                 "他是那边的检验员，车间的。", "马斯克，我哥是谁？", "那他是做什么的？", "他现在在哪？"]
+        actions = [dict(action="archive", view="facts", query=q) for q in ("我哥", "他", "他")]
+        lab, prompts, answers = await self.voice_pair(words, actions, passive=3)
+        self.assertEqual(len(answers), 3)
+        self.assertIn("程朗", answers[0]["brief"])
+        self.assertIn("检验员", answers[1]["brief"])
+        self.assertIn("安徽", answers[2]["brief"])
+        self.assertIn("没有查到现在", answers[2]["brief"])
+        self.assertIn(words[2], [e["quote"] for e in answers[1]["basis"]["entries"]])
+        self.assertNotIn("检验员", json.dumps(prompts, ensure_ascii=False))
+
     async def test_passive_introduction_to_active_short_questions(self):
         words = ["我姐叫何岚。", "他现在在洛阳上班。", "何岚是设计师。",
                  "马斯克，何岚是谁？", "那，她在哪上班？", "职业呢？"]

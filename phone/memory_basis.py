@@ -154,6 +154,25 @@ AT_JOB = re.compile(r"(?P<who>" + WORD + r"?)(?:现在|目前|最近)?在(?P<pla
                     + r"?)(?:当|担任|做)(?:一名|一位|一个)?(?P<job>" + WORD + r")")
 
 
+# Work duration belongs to the event, not the place name. Only a positive
+# present-tense employment statement can keep a subject active for a follow-up.
+WORK = re.compile(
+    r"(?P<place>.+?)(?:已经|已|一共|总共)?(?:工作|上班|任职)"
+    r"(?:了|已有|有)?(?:将近|快|大约|差不多|满)?"
+    r"(?:[零一二两三四五六七八九十百半几多0-9]+(?:个|年零)?(?:多|半)?(?:年|月|周|天)(?:多|半|左右)?)?了?$")
+SITE = r"(?:工地|工厂|车间|厂里|厂区|公司|单位|学校|医院|门店|店里|银行|项目部|团队|部门|办公室|酒店|餐厅|仓库|园区|车站|机场|实验室|研究所)"
+QUALIFIER = re.compile(r"^(?:(?:[这那](?:边|里|儿)|当地)(?:的)?(?:" + SITE + r"的)?|" + SITE + r"的)")
+SITE_NOTE = re.compile(SITE + r"的$")
+
+
+def job_title(value):
+    # Strip a locative modifier, never an arbitrary possessive such as 我的.
+    value = QUALIFIER.sub("", value, count=1)
+    # A spoken afterthought sometimes arrives without a comma.
+    value = SITE_NOTE.sub("", value)
+    return re.sub(r"^(?:一名|一位|一个)", "", value)
+
+
 def title(value):
     return (len(value) >= 2 and TITLE.fullmatch(value)
             and not re.search(r"的|朋友|同学|[说叫和或]|不|想要|以前|好像|吗|过|了|曾|还没|准备|想当|想做|学过", value))
@@ -174,17 +193,18 @@ def properties(text):
 def attribute(text):
     job = JOB.fullmatch(text)
     if job and not NEGATIVE.search(text):
-        who, value = normalize(job["who"]), job["job"]
+        who, value = normalize(job["who"]), job_title(job["job"])
         if job["marker"] in ("是一个", "是个") and not title(value):
             return None
         if (who and who not in ("他", "她", "它", "你") and len(value) >= 2
                 and not re.search("的|朋友|同学|人$|[说叫和]|想要|以前", value)):
             return who, "职业", value
     bare = BARE_JOB.fullmatch(text)
-    if bare and title(bare["job"]) and not NEGATIVE.search(text):
-        who = normalize(bare["who"])
-        if who and who not in ("他", "她", "它", "你"):
-            return who, "职业", bare["job"]
+    if bare and not NEGATIVE.search(text):
+        who, value = normalize(bare["who"]), job_title(bare["job"])
+        if (who and who not in ("他", "她", "它", "你") and title(value)
+                and not who.endswith(("想", "希望", "打算", "要", "准备", "曾", "曾经"))):
+            return who, "职业", value
     m = PREDICATE.fullmatch(text)
     if not m:
         return None
@@ -201,8 +221,10 @@ def attribute(text):
         kind = "工作地点"
     elif verb in ("住在", "居住在", "住址是", "搬到", "搬到了"):
         kind = "住处"
-    elif verb == "在" and value.endswith(("工作", "上班")):
-        value = value[:-2]
+    elif verb == "在" and (work := WORK.fullmatch(value)):
+        value = work["place"]
+        if value in ("这里", "那里", "这边", "那边", "当地") or re.search("没|尚未|未曾", value):
+            return None
         kind = "工作地点"
     if kind != "偏好":
         if value.startswith(("看", "听", "跑", "走", "吃", "睡", "打", "等", "去", "赶", "开着")):
@@ -246,7 +268,13 @@ class Focus:
         # same turn. Never use the final person to rewrite earlier clauses.
         subjects = set()
         current = old
+        last_job = False
         for part in clauses(text, ""):
+            if last_job and SITE_NOTE.fullmatch(part):
+                # A trailing workplace clarification still describes that job.
+                last_job = False
+                continue
+            last_job = False
             pair = relation(part)
             if pair:
                 role, name = pair
@@ -266,6 +294,7 @@ class Focus:
             self.statements.append((part, pronoun))
             props = properties(part)
             if props:
+                last_job = any(field == "职业" for _, field, _ in props)
                 subject = props[0][0]
                 if role_key(subject) in self.roles.get(current, ()):
                     subject = current
@@ -345,7 +374,7 @@ def resolve(question_pair, evidence, wake="", known=()):
     who = role_key(who)
     links, values, denials = {}, [], []
     focus = Focus()
-    linked = {}
+    linked, anchors = {}, {}
     for row in sorted(evidence, key=lambda r:r.at):
         if not row.quote or SECRET.search(row.quote):
             focus = Focus()
@@ -363,11 +392,15 @@ def resolve(question_pair, evidence, wake="", known=()):
             pair = relation(text)
             if pair:
                 links[role_key(pair[0]), pair[1]] = row
+                if voice:
+                    anchors[pair[1]] = row
                 continue
             for subject, field, value in properties(text):
                 subject = role_key(subject)
                 if pronoun:
-                    linked[row.cite, subject, field] = pronoun
+                    linked[row.cite, subject, field] = (pronoun, anchors.get(subject))
+                elif voice:
+                    anchors[subject] = row
                 values.append((subject, field, value, row))
     candidates = [(role, name, row) for (role, name), row in links.items() if who in (role, name)]
     if not candidates:
@@ -386,7 +419,7 @@ def resolve(question_pair, evidence, wake="", known=()):
     proof = [("人物关系", identity)]
     related = [(s, r) for s, r in denials if name in s or role in s
                or (role_key(role[:1]) == role and re.match(r"^(?:我的?)?" + re.escape(role[0]) + r"(?:不|已|离)", s))]
-    if any(("不叫" in s or ("不是" in s and not title(s.split("不是", 1)[1].removesuffix("了"))))
+    if any(("不叫" in s or ("不是" in s and not title(job_title(s.split("不是", 1)[1].removesuffix("了")))))
            and r.at >= identity.at for s, r in related):
         return reply("这段人物关系后来有过更正，需要你确认。", "后来的说法与之前的身份记录不一致。",
                      proof + [("后来的说法", r) for s, r in related[-2:]])
@@ -421,7 +454,10 @@ def resolve(question_pair, evidence, wake="", known=()):
                      proof + [("位置变更", r) for s, r in related[-1:]])
     summary = f"{identity_label}。"
     if (latest.cite, subject, kind) in linked:
-        summary += f"前后紧接着说到同一个人，把原话中的「{linked[latest.cite, subject, kind]}」理解为{name}。"
+        pronoun, anchor = linked[latest.cite, subject, kind]
+        if anchor and 0 <= (latest.at - anchor.at).total_seconds() <= 90:
+            proof.append(("前文指代", anchor))
+        summary += f"前后紧接着说到同一个人，把原话中的「{pronoun}」理解为{name}。"
     if identity.cite == latest.cite:
         summary += "同一条记录也提到了" + kind + "。"
     elif subject == role:
@@ -435,4 +471,9 @@ def resolve(question_pair, evidence, wake="", known=()):
     if workplace_only:
         summary += "上班的地方只能说明工作地点。"
         return reply(f"你说过，{name}在{value}上班。没有查到现在的具体位置。", summary, proof)
+    if kind == "职业":
+        # A postposed qualifier must be adjacent to this exact occupation.
+        site = re.search(re.escape(value) + r"[，,。]?\s*(" + SITE + r")的(?=[，,。！!；;\s]|$)", latest.quote)
+        if site:
+            return reply(f"你说过，{name}是{site[1]}的{value}。", summary, proof)
     return reply(f"上次你提到，{name}{phrase}{value}。", summary, proof)
