@@ -2,6 +2,7 @@
 import argparse
 import os
 import speaker_live
+import speaker_memory
 import asyncio
 import collections
 import datetime
@@ -476,6 +477,10 @@ class Lab:
             if set(data) != {"text"}:
                 raise ValueError()
             prompt = skills80.short(data["text"], 500)
+            recalled = await asyncio.to_thread(speaker_memory.recall, self, prompt)
+            if recalled:
+                writer.write((json.dumps(present(recalled,prompt),ensure_ascii=False)+"\n").encode())
+                return
             self.cloud_session(True)
             try:
                 async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20, connect=5), trust_env=False) as client:
@@ -1108,6 +1113,10 @@ class Lab:
                         followup = SourceTimes.followup(prompt, stamp, source_times)
                         reply = followup
                         task = None
+                        if day and not reply:
+                            task = await asyncio.to_thread(speaker_memory.recall, self, prompt)
+                            if task:
+                                reply = task["text"]
                         if research:
                             prompt = clarification.resolve(prompt, stamp)
                         lookup = None
@@ -1267,18 +1276,25 @@ class Lab:
                             displayed = display
                             # Keep the old wire label for older phones. Revisions
                             # are display-only, never a command or a replay.
-                            label, updates = speaker, []
+                            label, updates, people = speaker, [], None
                             if live:
                                 try:
                                     label, updates = live.review(clip_id, closed, text[5:], speaker)
                                 except Exception:
                                     self.note("本段未能复核发言人，保留转写")
-                            if label.startswith("guest_"):
+                            if full and live and source_uid and live.learning and live.learning.owner == owner_id(self.phone):
+                                try:
+                                    label, updates, people = await asyncio.to_thread(
+                                        live.learning.review, live.turns, clip_id, stamp, source_uid, text[5:], label, updates)
+                                except Exception:
+                                    self.note("本次声纹学习不可用，已保留原话")
+                            if label.startswith(("guest_", "person_")):
                                 speaker = "different"
                             await send({"text": "转写完成", "spoken": text[5:], "clip_id": clip_id,
                                         "display": display, "source_uid": source_uid or "",
                                         "said_at": int(stamp.timestamp()*1000), "speaker": speaker,
-                                        "speaker_display": label, "speaker_updates": updates})
+                                        "speaker_display": label, "speaker_updates": updates,
+                                        "speaker_book": people})
                             self.metrics.update(voice_status="已转写", voice_error="")
                         elif turn == generation:
                             if chat and text.startswith("转写 · "):

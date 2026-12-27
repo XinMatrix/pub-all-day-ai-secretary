@@ -553,6 +553,7 @@ public class Mic extends Service {
                         if(event.has("spoken")) {
                             String caption=event.optString("display",event.getString("spoken"));
                             if(clip>=liveClip){liveClip=clip;preview("",0);}
+                            if(recordMode)SpeakerBook.receive(this,event.optJSONObject("speaker_book"));
                             SpeechLog.refineSpeakers(this,session,clip,event.optJSONArray("speaker_updates"),recordMode);
                             SpeechLog.caption(this,caption,recordMode,clip>0?session+clip:null,event.optString("source_uid"),
                                 event.getString("spoken"),event.optLong("said_at",0),

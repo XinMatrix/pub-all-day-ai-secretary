@@ -145,7 +145,7 @@ final class SpeechLog {
             if(update==null)continue;
             int clip=update.optInt("clip_id");
             String label=update.optString("speaker");
-            if(clip>0 && clip<current && label.matches("self|guest_[A-H]"))
+            if(clip>0 && clip<current && (label.matches("self|guest_[A-H]") || SpeakerBook.person(label)))
                 corrections.put(session+clip,label);
         }
         if(corrections.isEmpty())return;
@@ -270,6 +270,7 @@ final class SpeechLog {
     static void load(Main page,long screen,long version) {
         Context c=page.getApplicationContext();
         NoteStore.IO.execute(()->{
+            SpeakerBook.load(c);
             JSONArray items=new JSONArray();
             try {
                 JSONArray saved=temporaryRound?new JSONArray():new NoteStore(c,true).load();

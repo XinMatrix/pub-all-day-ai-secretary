@@ -34,6 +34,7 @@ final class NoteStore {
         store.load(null);
     }
 
+    static NoteStore speakers(Context c) throws Exception {return new NoteStore(c,"speakers.v1");}
     static NoteStore journeys(Context c) throws Exception {return new NoteStore(c,"journeys.v1");}
     static NoteStore speechPage(Context c,int n) throws Exception {
         if(n<=0)throw new IllegalArgumentException();

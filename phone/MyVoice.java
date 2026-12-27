@@ -52,15 +52,18 @@ public final class MyVoice extends LocalPage {
                 return;
             }
             if(Mic.active) {state.setText("请先停止聆听");return;}
-            start();
+            if(registered)prompt("mic","重新录入声纹？")
+                .setMessage("新登记成功后会清除学习样本和发言者档案，聊天原话保留。")
+                .setNegativeButton("取消",null).setPositiveButton("重新录入",(d,w)->start()).show();
+            else start();
         });
         tint(action,ACCENT,DARK);
         forget=button(column,"删除我的声纹",v->prompt("trash","删除我的声纹？")
-            .setMessage("将删除电脑上的声音特征。已有聊天记录会保留。")
+            .setMessage("将清除本人登记、学习样本和发言者档案。保留原有聊天记录。")
             .setNegativeButton("取消",null).setPositiveButton("删除",(d,i)->request("forget",null)).show());
         tint(forget,SOFT,"#FFB9C8");
         label(column,"请本人在安静处使用手机麦克风。三句自动切换，每句 6 秒。录音只传到配对电脑，提取特征后不保留登记录音。",14);
-        label(column,"声纹只辅助区分说话人，不能用于身份验证。",14);
+        label(column,"完整聆听会在电脑本地学习清晰的声音。发言人名字为金色表示已学习，点开原话可撤回。请在他人同意后使用。声纹不能用于身份验证。",14);
     }
 
     private ProgressBar bar(LinearLayout box,int max){
@@ -91,6 +94,7 @@ public final class MyVoice extends LocalPage {
         volume.setVisibility(View.GONE);
         progress.setVisibility(View.GONE);
         if(reply.equals("SET") || reply.equals("EMPTY")) registered=reply.equals("SET");
+        if(("SET".equals(reply) && "enroll".equals(op)) || "EMPTY".equals(reply))SpeakerBook.clear(this);
         forget.setVisibility(registered?View.VISIBLE:View.GONE);
         boolean ok=reply.equals("SET") || reply.equals("EMPTY") || reply.equals("RETRY");
         state.setText(reply.equals("RETRY")?"没听清三句一致的声音，请重录":

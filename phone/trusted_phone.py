@@ -17,7 +17,7 @@ VOICE_MODES = DAY_MODES | frozenset((b"assist/2", b"assist-auto/2", b"talk/2", b
 MODES = (VOICE_MODES | {prefix + name for name in VOICE_MODES for prefix in (b"opus1/", b"quiet1/")} |
          {b"headset-link/1", b"headset/1", b"headset-check/1", b"update/1", b"agent/1", b"offline/1", b"check/1", b"status/1", b"memory/1", b"text/1", b"confirm/1", b"ask/1",
           b"memory-list/1", b"memory-correct/1", b"memory-forget/1", b"document-list/1", b"alarm-ack/1", b"alarm-revisions/1",
-          b"speaker-status/1", b"speaker-enroll/1", b"speaker-forget/1"})
+          b"speaker-edit/1", b"speaker-status/1", b"speaker-enroll/1", b"speaker-forget/1"})
 
 
 class TrustedPhone:

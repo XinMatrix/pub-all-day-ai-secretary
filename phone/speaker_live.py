@@ -10,10 +10,11 @@ from pathlib import Path
 import threading
 
 from pc_archive import protect, unprotect
+import speaker_memory
 
 SECONDS = 6
 PART = 32000 * SECONDS
-MODES = {b"speaker-status/1", b"speaker-enroll/1", b"speaker-forget/1"}
+MODES = {b"speaker-edit/1", b"speaker-status/1", b"speaker-enroll/1", b"speaker-forget/1"}
 
 
 class Models:
@@ -293,6 +294,8 @@ async def session(lab, mode, reader, writer):
 
     if not os.getenv("SECRETARY_LIVE_MODELS") or not os.getenv("SECRETARY_VOICE_PROFILES"):
         return await respond(b"OFF")
+    if mode == b"speaker-edit/1":
+        return await speaker_memory.request(lab, reader, writer)
     if lab.busy or lab.updating or getattr(lab, "enrolling", False):
         return await respond(b"BUSY")
     lab.enrolling = True
@@ -302,6 +305,7 @@ async def session(lab, mode, reader, writer):
         if mode == b"speaker-status/1":
             return await respond(b"SET" if file.is_file() else b"EMPTY")
         if mode == b"speaker-forget/1":
+            await asyncio.to_thread(speaker_memory.clear, owner, True)
             file.unlink(missing_ok=True)
             return await respond(b"EMPTY")
         if mode != b"speaker-enroll/1":
@@ -315,6 +319,8 @@ async def session(lab, mode, reader, writer):
             return await respond(b"RETRY")
         if generation != lab.phone.generation or owner_id(lab.phone) != owner or lab.busy:
             return await respond(b"BUSY")
+        if file.is_file():
+            await asyncio.to_thread(speaker_memory.clear, owner, True)
         save(file, vector)
         await respond(b"SET")
     except (asyncio.IncompleteReadError, asyncio.TimeoutError, ConnectionError):
@@ -334,6 +340,7 @@ class Drafts:
         self.engine = self.profile = None
         self.recent = RecentVoice()
         self.turns = VoiceTurns()
+        self.learning = None
         self.sample = None
 
     def feed(self, number, pcm):
@@ -346,7 +353,10 @@ class Drafts:
             self.engine = await asyncio.to_thread(models)
             if os.getenv("SECRETARY_VOICE_PROFILES"):
                 try:
-                    self.profile = await asyncio.to_thread(load, path(owner_id(self.lab.phone)), self.engine)
+                    owner = owner_id(self.lab.phone)
+                    self.profile = await asyncio.to_thread(load, path(owner), self.engine)
+                    if self.profile is not None:
+                        self.learning = speaker_memory.Learning(owner, self.engine)
                 except Exception:
                     self.lab.note("无法读取声纹，请检查或重新录入")
             last, stream, shown = 0, None, ""

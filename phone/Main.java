@@ -81,6 +81,7 @@ public class Main extends LocalPage {
     private static String speaker(org.json.JSONObject entry){
         if(entry.has("speakerOverride"))return entry.optString("speakerOverride");
         String tag=entry.optString("speaker");
+        if(SpeakerBook.person(tag))return SpeakerBook.name(tag);
         if(tag.matches("guest_[A-H]"))return "其他人 "+tag.substring(6);
         switch(tag){
             case "self":return "我";
@@ -128,14 +129,14 @@ public class Main extends LocalPage {
             footer.setPadding(0,dp(5),0,0);
             bubble.addView(footer,-1,-2);
             time.setTextSize(12);
-            footer.addView(time,new LinearLayout.LayoutParams(-2,-2,1));
+            footer.addView(time,-2,-2);
             who.setTextSize(12);
             who.setGravity(Gravity.END);
             who.setMaxWidth(dp(116));
             who.setMaxLines(1);
             who.setEllipsize(TextUtils.TruncateAt.END);
             who.setPaddingRelative(dp(15),0,0,0);
-            footer.addView(who,-2,-2);
+            footer.addView(who,new LinearLayout.LayoutParams(-2,-2,1));
         }
     }
 
@@ -177,8 +178,16 @@ public class Main extends LocalPage {
             row.body.setText(body);
             row.time.setText(footer);
             row.time.setTextColor(Color.parseColor(details||highlighted?ACCENT:MUTED));
+            boolean learned=!answer && !SpeakerBook.learned(entry).isEmpty();
             row.who.setText(by);
-            row.who.setTextColor(Color.parseColor("我".equals(by)?ACCENT:MUTED));
+            row.who.setContentDescription(learned?by+"，这句话已用于声纹学习":null);
+            row.who.setTextColor(Color.parseColor(learned?"#FFCF77":"我".equals(by)?ACCENT:MUTED));
+            // A short utterance still needs room for the complete timestamp.
+            // Only the name is allowed to ellipsize on narrow screens.
+            int meta=(int)Math.ceil(row.time.getPaint().measureText(stamp))
+                +Math.min(row.who.getMaxWidth(),(int)Math.ceil(Layout.getDesiredWidth(
+                    row.who.getText(),row.who.getPaint()))+row.who.getPaddingStart());
+            row.bubble.setMinimumWidth(by.isEmpty()?0:meta+dp(36));
             row.who.setVisibility(by.isEmpty()?View.GONE:View.VISIBLE);
             row.footer.setVisibility(by.isEmpty() && footer.isEmpty()?View.GONE:View.VISIBLE);
             return row;
@@ -475,7 +484,7 @@ public class Main extends LocalPage {
             .format(new java.util.Date(row.optLong("at"))):"时间未保存";
     }
 
-    private void editSpeaker(org.json.JSONObject row){
+    private void editSpeaker(org.json.JSONObject row,boolean rename){
         if(!Assistant.visible || !Assistant.unlocked(this))return;
         ScrollView scroll=new ScrollView(this);
         LinearLayout box=new LinearLayout(this);
@@ -483,7 +492,10 @@ public class Main extends LocalPage {
         box.setPadding(dp(22),0,dp(22),dp(8));
         scroll.addView(box);
         String who=speaker(row);
-        label(box,"仅修改这条聊天记录，手动标记优先。",14);
+        boolean linked=SpeakerBook.known(row.optString("speaker"));
+        label(box,rename?"统一修改这位发言者的名字。手动标过的单条消息保持原样。":
+            !SpeakerBook.learned(row).isEmpty()?"改成其他人会同时撤回这条声纹样本。":
+            linked?"只改这一条，并取消原来的发言人关联。":"仅修改这条聊天记录，手动标记优先。",14);
         EditText name=new EditText(this);
         inputStyle(name);
         name.setSingleLine(true);
@@ -493,60 +505,157 @@ public class Main extends LocalPage {
         name.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE |
                 android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         name.setFilters(new InputFilter[]{new InputFilter.LengthFilter(16)});
-        name.setText(who);
+        name.setText(rename && who.startsWith("发言者 ")?"":who);
         name.setSelectAllOnFocus(true);
         box.addView(name,-1,-2);
-        for(String option:new String[]{"我","其他人","未确定"}){
+        if(!rename)for(String option:new String[]{"我","其他人","未确定"}){
             TextView choice=label(box,option,16);
             choice.setMinHeight(dp(46));
             choice.setGravity(Gravity.CENTER_VERTICAL);
             choice.setOnClickListener(v->{name.setText(option);name.selectAll();});
         }
-        AlertDialog dialog=prompt("mic","修改发言人").setView(scroll)
-            .setNeutralButton("恢复自动",(d,w)->SpeechLog.setSpeaker(this,row,""))
+        AlertDialog dialog=prompt("mic",rename?"统一改名":"修改发言人").setView(scroll)
+            .setNeutralButton(rename?"恢复编号":"恢复自动",(d,w)->{
+                if(rename)SpeakerBook.edit(this,row,"rename","");
+                else SpeechLog.setSpeaker(this,row,"");
+            })
             .setNegativeButton("取消",null).setPositiveButton("保存",null).create();
         privateDialog=dialog;
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             String value=name.getText().toString().replaceAll("[\\p{Cc}\\p{Cf}]","").trim();
             if(value.isEmpty()){name.setError("请选择或填写发言人");return;}
-            SpeechLog.setSpeaker(this,row,value);
+            if(rename)SpeakerBook.edit(this,row,"rename",value);
+            else if(!value.equals(who))SpeakerBook.edit(this,row,"incorrect",value);
             dialog.dismiss();
         });
     }
 
+    private LinearLayout speechSection(LinearLayout parent,int gap,String color){
+        LinearLayout section=new LinearLayout(this);
+        section.setOrientation(LinearLayout.VERTICAL);
+        section.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+        lp.topMargin=dp(gap);
+        if(color!=null){
+            section.setBackground(surface(color,19));
+            section.setPadding(dp(16),dp(10),dp(16),dp(12));
+        }
+        parent.addView(section,lp);
+        return section;
+    }
+
+    private TextView speechLabel(LinearLayout parent,String text,int size,String color){
+        TextView t=label(parent,text,size);
+        t.setTextColor(Color.parseColor(color));
+        t.setGravity(Gravity.CENTER);
+        t.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
+        t.setPadding(0,dp(3),0,dp(3));
+        return t;
+    }
+
+    private void speechAction(LinearLayout parent,String title,boolean gold,View.OnClickListener click){
+        TextView action=speechLabel(parent,title,14,gold?"#FFCF77":ACCENT);
+        LinearLayout.LayoutParams cell=new LinearLayout.LayoutParams(0,-2,1);
+        if(parent.getChildCount()>1)cell.setMarginStart(dp(7));
+        action.setLayoutParams(cell);
+        action.setMinHeight(dp(44));
+        action.setBackground(surface(gold?"#392F25":"#302D43",15));
+        action.setOnClickListener(click);
+    }
+
+    private void speechText(LinearLayout parent,String text,int size,String color){
+        TextView line=speechLabel(parent,text,size,color);
+        line.setTextIsSelectable(true);
+        line.setLineSpacing(dp(4),1);
+        if(text.length()>36){
+            line.setGravity(Gravity.START);
+            line.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
+        }
+    }
+
     private void showSpeech(org.json.JSONObject row){
+        LinearLayout root=new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(18),dp(18),dp(18),dp(16));
+        root.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout heading=new LinearLayout(this);
+        heading.setGravity(Gravity.CENTER);
+        root.addView(heading,-1,-2);
+        ImageView mic=new ImageView(this);
+        mic.setImageDrawable(icon("mic",ACCENT));
+        heading.addView(mic,dp(21),dp(21));
+        TextView title=speechLabel(heading,"语音详情",18,ACCENT);
+        title.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));
+        title.setPadding(dp(7),0,0,0);
+
         ScrollView page=new ScrollView(this);
+        page.setVerticalScrollBarEnabled(false);
+        LinearLayout.LayoutParams area=new LinearLayout.LayoutParams(-1,-2,1);
+        area.topMargin=dp(12);
+        area.bottomMargin=dp(12);
+        root.addView(page,area);
         LinearLayout box=new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(22),0,dp(22),dp(10));
-        page.addView(box);
-        String who=speaker(row);
-        label(box,fullTime(row),14);
+        page.addView(box,-1,-2);
+        String who=speaker(row),learned=SpeakerBook.learned(row);
+        boolean named=SpeakerBook.known(row.optString("speaker")) && !row.has("speakerOverride");
+        boolean trained=!learned.isEmpty();
+        String person=who.isEmpty()?"未确定":who;
+        if(row.has("speakerOverride"))person+=" · 手动";
+        if(trained)person+=" · 已学习";
+        TextView author=speechLabel(box,person,19,trained?"#FFCF77":INK);
+        author.setTypeface(android.graphics.Typeface.create("sans-serif-medium",0));
+        speechLabel(box,fullTime(row),13,MUTED);
+
+        LinearLayout main=speechSection(box,13,"#29273B");
+        speechLabel(main,"整理后",13,ACCENT);
+        speechText(main,row.optString("text").replaceFirst("[。？?.]+\\s*$",""),18,INK);
+        View divider=new View(this);
+        divider.setBackgroundColor(Color.parseColor("#454258"));
+        LinearLayout.LayoutParams rule=new LinearLayout.LayoutParams(-1,dp(1));
+        rule.setMargins(dp(6),dp(11),dp(6),dp(9));
+        main.addView(divider,rule);
+        speechLabel(main,"原始转写",13,MUTED);
+        speechText(main,row.optString("raw","这条旧消息未单独保存原始转写"),15,"#D7D5E4");
+
         if(!row.optString("caption").isEmpty()){
-            TextView person=label(box,"发言人    "+(who.isEmpty()?"未确定":who)
-                    +(row.has("speakerOverride")?" · 手动":"")+"    ›",16);
-            person.setTextColor(Color.parseColor(ACCENT));
-            person.setMinHeight(dp(48));
-            person.setGravity(Gravity.CENTER_VERTICAL);
-            person.setOnClickListener(v->{privateDialog.dismiss();editSpeaker(row);});
-        }else if(!who.isEmpty())label(box,who,14);
-        label(box,"整理后",14).setTextColor(Color.parseColor(ACCENT));
-        label(box,row.optString("text").replaceFirst("[。？?.]+\\s*$",""),17).setTextIsSelectable(true);
-        label(box,"原始转写",14).setTextColor(Color.parseColor(ACCENT));
-        label(box,row.optString("raw","这条旧消息未单独保存原始转写"),16).setTextIsSelectable(true);
+            LinearLayout actions=speechSection(box,12,null);
+            actions.setOrientation(LinearLayout.HORIZONTAL);
+            speechAction(actions,"改发言人",false,v->{privateDialog.dismiss();editSpeaker(row,false);});
+            if(named)speechAction(actions,"统一改名",false,v->{privateDialog.dismiss();editSpeaker(row,true);});
+            if(trained)speechAction(actions,"撤回学习",true,v->{
+                privateDialog.dismiss();
+                privateDialog=prompt("mic","撤回这条声纹学习？")
+                    .setMessage("只撤回声音样本，原话和发言人保持不变。")
+                    .setNegativeButton("取消",null)
+                    .setPositiveButton("撤回",(d,w)->SpeakerBook.edit(this,row,"withdraw","")).create();
+                privateDialog.show();
+            });
+        }
         String uid=row.optString("sourceUid");
-        label(box,"引用这句话的回答",14).setTextColor(Color.parseColor(ACCENT));
-        TextView note=label(box,uid.isEmpty()?"这条消息没有可核对的引用编号":"正在查找本机聊天记录…",14);
-        final android.app.AlertDialog dialog=prompt("mic","语音详情").setView(page)
-            .setPositiveButton("关闭",null).create();
+        LinearLayout references=speechSection(box,15,null);
+        speechLabel(references,"引用这句话的回答",14,ACCENT);
+        TextView note=speechLabel(references,uid.isEmpty()?"暂无可查的引用":"正在查找…",13,MUTED);
+        final AlertDialog dialog=new AlertDialog.Builder(this,android.R.style.Theme_Material_Dialog_Alert)
+            .setView(root).create();
         privateDialog=dialog;
+        TextView close=speechLabel(root,"关闭",16,DARK);
+        close.setMinHeight(dp(48));
+        close.setBackground(surface(ACCENT,22));
+        close.setOnClickListener(v->dialog.dismiss());
+        Window window=dialog.getWindow();
+        window.setBackgroundDrawable(surface(PANEL,28));
+        window.getDecorView().setPadding(0,0,0,0);
+        window.setDimAmount(.65f);
+        window.setGravity(Gravity.CENTER);
         dialog.show();
+        window.setLayout(Math.min(dp(420),getResources().getDisplayMetrics().widthPixels-dp(36)),-2);
         if(uid.isEmpty())return;
         SpeechLog.citations(this,uid,rows->{
             if(!dialog.isShowing() || privateDialog!=dialog || !Assistant.visible || !Assistant.unlocked(this))return;
             if(rows==null || rows.length()==0){
-                note.setText(rows==null?"暂时无法读取聊天记录":"本机还没有明确引用这句话的回答");
+                note.setText(rows==null?"暂时无法读取聊天记录":"暂未被引用");
                 return;
             }
             note.setText("共 "+rows.length()+" 条，点开查看依据");
@@ -558,9 +667,11 @@ public class Main extends LocalPage {
                 block.setBackground(surface(SOFT,16));
                 LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);
                 p.topMargin=dp(8);
-                box.addView(block,p);
-                label(block,fullTime(answer)+"    ›",13);
-                label(block,answer.optString("text"),15);
+                references.addView(block,p);
+                speechLabel(block,fullTime(answer)+"    ›",13,MUTED);
+                TextView summary=speechLabel(block,answer.optString("text"),15,INK);
+                summary.setMaxLines(3);
+                summary.setEllipsize(TextUtils.TruncateAt.END);
                 block.setOnClickListener(v->{
                     dialog.dismiss();
                     showSources(answer.optString("detail",answer.optString("text")),
