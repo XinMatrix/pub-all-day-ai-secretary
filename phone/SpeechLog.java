@@ -176,6 +176,57 @@ final class SpeechLog {
         });
     }
 
+    static boolean canMarkMine(JSONObject row){
+        if(row==null || row.optBoolean("answer") || row.optString("caption").isEmpty()
+                || row.has("speakerOverride") || !SpeakerBook.learned(row).isEmpty())return false;
+        String tag=row.optString("speaker");
+        return tag.equals("unknown") || tag.equals("short") || tag.equals("quiet")
+                || tag.equals("different") || tag.startsWith("guest_");
+    }
+
+    // Only change selected, still-unresolved rows. Never feed a bulk edit
+    // into the voice model, rewrite a transcript or cross a deleted page.
+    static void markMine(Context context,java.util.Map<String,Long> targets){
+        Context c=context.getApplicationContext();
+        long screen=Assistant.screen;
+        if(targets.isEmpty())return;
+        NoteStore.IO.execute(()->{
+            int saved=0;
+            try{
+                if(!Assistant.visible || !Assistant.unlocked(c) || screen!=Assistant.screen)return;
+                NoteStore store=temporaryRound?null:new NoteStore(c,true);
+                JSONArray rows=store==null?transientRows:store.load();
+                int page=store!=null && rows.length()>0?rows.getJSONObject(0).optInt("older"):0;
+                while(true){
+                    int changed=0;
+                    for(int n=rows.length()-1;n>=0;n--){
+                        JSONObject row=rows.getJSONObject(n);
+                        String key=row.optString("caption");
+                        Long at=targets.get(key);
+                        if(at==null || at.longValue()!=row.optLong("at"))continue;
+                        targets.remove(key);
+                        if(!canMarkMine(row))continue;
+                        row.put("speakerOverride","我");
+                        changed++;
+                    }
+                    if(changed>0){
+                        if(store!=null)store.save(rows);
+                        saved+=changed;
+                    }
+                    if(targets.isEmpty() || page<=0)break;
+                    store=NoteStore.speechPage(c,page--);
+                    rows=store.load();
+                }
+                final int count=saved;
+                Assistant.UI.post(()->{
+                    if(Assistant.visible && screen==Assistant.screen && Assistant.unlocked(c))
+                        Toast.makeText(c,count==0?"发言人已更新，请重新核对":"已将 "+count+" 条改成我",Toast.LENGTH_SHORT).show();
+                });
+            }catch(Exception e){failed(c);}
+            finally{if(saved>0)revision++;}
+        });
+    }
+
     static void setSpeaker(Context context,JSONObject target,String name){
         String key=target.optString("caption");
         if(key.isEmpty() || name.length()>16 || target.optBoolean("answer"))return;

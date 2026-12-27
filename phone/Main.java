@@ -39,7 +39,7 @@ public class Main extends LocalPage {
                 words=next;
                 setText(words.isEmpty()?title:words);
             }
-            if(!visible){
+            if(!visible || !words.isEmpty()){
                 if(waving){
                     java.util.Arrays.fill(levels,0);
                     waving=false;
@@ -60,19 +60,12 @@ public class Main extends LocalPage {
                 super.onDraw(c);
                 return;
             }
-            boolean withText=!words.isEmpty();
-            if(withText){
-                int save=c.save();
-                c.translate(0,dp(7));
-                super.onDraw(c);
-                c.restoreToCount(save);
-            }
-            float mid=withText?getHeight()*.24f:getHeight()*.5f;
-            float gap=Math.min(dp(withText?4:6),getWidth()/(levels.length+2f));
+            float mid=getHeight()*.5f;
+            float gap=Math.min(dp(6),getWidth()/(levels.length+2f));
             for(int i=0;i<levels.length;i++){
                 int offset=i-levels.length/2;
                 float x=getWidth()*.5f+offset*gap;
-                float h=dp(1)+levels[i]*dp(withText?5:14)/100f*(1-Math.abs(offset)/16f);
+                float h=dp(1)+levels[i]*dp(14)/100f*(1-Math.abs(offset)/16f);
                 c.drawLine(x,mid-h,x,mid+h,pen);
             }
         }
@@ -92,6 +85,40 @@ public class Main extends LocalPage {
             default:return "";
         }
     }
+    private final java.util.Map<String,Long> selected=new java.util.LinkedHashMap<>();
+    private LinearLayout toolbar,selectionBar;
+    private TextView selectionCount;
+
+    private void selectSpeech(org.json.JSONObject row){
+        if(!Assistant.visible || !Assistant.unlocked(this))return;
+        if(!SpeechLog.canMarkMine(row)){
+            Toast.makeText(this,"只可多选未认准的语音，其他消息请单独修改",Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String key=row.optString("caption");
+        if(selected.remove(key)==null)selected.put(key,row.optLong("at"));
+        syncSelection();
+    }
+
+    private void syncSelection(){
+        boolean active=!selected.isEmpty();
+        toolbar.setVisibility(active?View.GONE:View.VISIBLE);
+        selectionBar.setVisibility(active?View.VISIBLE:View.GONE);
+        selectionCount.setText("已选 "+selected.size()+" 条");
+        lines.notifyDataSetChanged();
+    }
+
+    private void endSelection(){
+        if(selected.isEmpty())return;
+        selected.clear();
+        syncSelection();
+    }
+
+    @Override public void onBackPressed(){
+        if(!selected.isEmpty())endSelection();
+        else super.onBackPressed();
+    }
+
     private boolean headsetSelected,pendingHeadset;
     private WakeEdge edge;
     private ListView history;
@@ -155,7 +182,8 @@ public class Main extends LocalPage {
             style.setMarginEnd(answer?dp(18):0);
             row.bubble.setLayoutParams(style);
             boolean highlighted=!marked.isEmpty() && marked.equals(entry.optString("caption"));
-            row.bubble.setBackground(answer?null:surface(highlighted?"#524074":"#29283A",19));
+            boolean chosen=selected.containsKey(entry.optString("caption"));
+            row.bubble.setBackground(answer?null:surface(chosen?"#504376":highlighted?"#524074":"#29283A",19));
             row.bubble.setPadding(dp(answer?3:16),dp(11),dp(answer?3:16),dp(11));
             boolean details=entry.has("sources") || entry.has("detail");
             String stamp=entry.has("at")?new java.text.SimpleDateFormat("MM-dd HH:mm",java.util.Locale.CHINA)
@@ -173,7 +201,7 @@ public class Main extends LocalPage {
                 }
             }
             if(entry.has("basis"))hint="查看记忆依据";
-            String by=answer?"":speaker(entry);
+            String by=answer?"":chosen?"✓ 已选":speaker(entry);
             String footer=stamp+(highlighted?"    原话 · 点此返回回答  ›":details?"    "+hint+"  ›":"");
             row.body.setText(body);
             row.time.setText(footer);
@@ -189,6 +217,13 @@ public class Main extends LocalPage {
                     row.who.getText(),row.who.getPaint()))+row.who.getPaddingStart());
             row.bubble.setMinimumWidth(by.isEmpty()?0:meta+dp(36));
             row.who.setVisibility(by.isEmpty()?View.GONE:View.VISIBLE);
+            row.who.setOnClickListener(v->{
+                if(!selected.isEmpty())selectSpeech(entry);
+                else if(highlighted)returnToAnswer();
+                else if(!entry.optString("caption").isEmpty())editSpeaker(entry,false);
+                else showSpeech(entry);
+            });
+            row.who.setOnLongClickListener(v->{selectSpeech(entry);return true;});
             row.footer.setVisibility(by.isEmpty() && footer.isEmpty()?View.GONE:View.VISIBLE);
             return row;
         }
@@ -203,7 +238,15 @@ public class Main extends LocalPage {
         int top=history.getChildCount()==0?0:history.getChildAt(0).getTop()-history.getPaddingTop();
         displayed=version;
         lines.data=items;
-        lines.notifyDataSetChanged();
+        if(!selected.isEmpty()){
+            java.util.Set<String> available=new java.util.HashSet<>();
+            for(int n=0;n<items.length();n++){
+                org.json.JSONObject item=items.optJSONObject(n);
+                if(SpeechLog.canMarkMine(item))available.add(item.optString("caption"));
+            }
+            selected.keySet().retainAll(available);
+            syncSelection();
+        }else lines.notifyDataSetChanged();
         if(pendingLink!=null) {
             SourceLink link=pendingLink;
             pendingLink=null;
@@ -226,6 +269,7 @@ public class Main extends LocalPage {
     }
 
     private void hideConversation() {
+        endSelection();
         screen++;
         sourceTicket++;
         marked="";
@@ -274,7 +318,7 @@ public class Main extends LocalPage {
             return insets;
         });
         column.requestApplyInsets();
-        LinearLayout toolbar=new LinearLayout(this);
+        toolbar=new LinearLayout(this);
         toolbar.setGravity(Gravity.CENTER_VERTICAL|Gravity.END);
         column.addView(toolbar,-1,-2);
         TextView title=label(toolbar,getApplicationInfo().loadLabel(getPackageManager()).toString(),18);
@@ -299,6 +343,17 @@ public class Main extends LocalPage {
             android.content.res.ColorStateList.valueOf(0x27ffffff),null,surface("#FFFFFF",24)));
         gear.setOnClickListener(v->options());
         toolbar.addView(gear,dp(48),dp(48));
+        selectionBar=new LinearLayout(this);
+        selectionBar.setGravity(Gravity.CENTER_VERTICAL);
+        selectionBar.setVisibility(View.GONE);
+        column.addView(selectionBar,-1,dp(48));
+        speechAction(selectionBar,"取消",false,v->endSelection());
+        selectionCount=speechLabel(selectionBar,"",15,INK);
+        selectionCount.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1.4f));
+        speechAction(selectionBar,"改成我",false,v->{
+            if(!selected.isEmpty())SpeechLog.markMine(this,new java.util.LinkedHashMap<>(selected));
+            endSelection();
+        });
         FrameLayout content=new FrameLayout(this);
         column.addView(content,new LinearLayout.LayoutParams(-1,0,1));
         light=new VoiceLight(this);
@@ -306,10 +361,18 @@ public class Main extends LocalPage {
         content.addView(light,new FrameLayout.LayoutParams(-1,dp(270),Gravity.CENTER));
         history=new ListView(this);
         history.setAdapter(lines);
+        history.setOnItemLongClickListener((p,v,i,id)->{
+            org.json.JSONObject row=lines.data.optJSONObject(i);
+            if(row==null || row.optBoolean("answer") || !marked.isEmpty())return false;
+            selectSpeech(row);
+            return true;
+        });
         history.setOnItemClickListener((p,v,i,id)->{
             org.json.JSONObject row=lines.data.optJSONObject(i);
             if(row==null || !Assistant.visible || !Assistant.unlocked(this))return;
-            if(!marked.isEmpty() && marked.equals(row.optString("caption"))){
+            if(!selected.isEmpty()){
+                selectSpeech(row);
+            } else if(!marked.isEmpty() && marked.equals(row.optString("caption"))){
                 returnToAnswer();
             } else if(!row.optBoolean("answer")){
                 showSpeech(row);
@@ -493,9 +556,12 @@ public class Main extends LocalPage {
         scroll.addView(box);
         String who=speaker(row);
         boolean linked=SpeakerBook.known(row.optString("speaker"));
-        label(box,rename?"统一修改这位发言者的名字。手动标过的单条消息保持原样。":
-            !SpeakerBook.learned(row).isEmpty()?"改成其他人会同时撤回这条声纹样本。":
-            linked?"只改这一条，并取消原来的发言人关联。":"仅修改这条聊天记录，手动标记优先。",14);
+        boolean protectedRow=linked || !SpeakerBook.learned(row).isEmpty();
+        if(rename || protectedRow)speechLabel(box,rename?"同步修改同一编号的称呼":
+            !SpeakerBook.learned(row).isEmpty()?"修改会同时撤回这条学习样本":"仅修改这一条，取消原关联",14,MUTED);
+        LinearLayout options=speechSection(box,4,null);
+        options.setOrientation(LinearLayout.HORIZONTAL);
+        options.setVisibility(rename?View.GONE:View.VISIBLE);
         EditText name=new EditText(this);
         inputStyle(name);
         name.setSingleLine(true);
@@ -507,13 +573,9 @@ public class Main extends LocalPage {
         name.setFilters(new InputFilter[]{new InputFilter.LengthFilter(16)});
         name.setText(rename && who.startsWith("发言者 ")?"":who);
         name.setSelectAllOnFocus(true);
-        box.addView(name,-1,-2);
-        if(!rename)for(String option:new String[]{"我","其他人","未确定"}){
-            TextView choice=label(box,option,16);
-            choice.setMinHeight(dp(46));
-            choice.setGravity(Gravity.CENTER_VERTICAL);
-            choice.setOnClickListener(v->{name.setText(option);name.selectAll();});
-        }
+        LinearLayout.LayoutParams nameLayout=new LinearLayout.LayoutParams(-1,-2);
+        nameLayout.topMargin=dp(12);
+        box.addView(name,nameLayout);
         AlertDialog dialog=prompt("mic",rename?"统一改名":"修改发言人").setView(scroll)
             .setNeutralButton(rename?"恢复编号":"恢复自动",(d,w)->{
                 if(rename)SpeakerBook.edit(this,row,"rename","");
@@ -521,6 +583,43 @@ public class Main extends LocalPage {
             })
             .setNegativeButton("取消",null).setPositiveButton("保存",null).create();
         privateDialog=dialog;
+        if(!rename){
+            String[] labels={"我","其他人","未确定"};
+            Runnable highlight=()->{
+                for(int i=0;i<options.getChildCount();i++){
+                    TextView button=(TextView)options.getChildAt(i);
+                    boolean active=labels[i].equals(name.getText().toString().trim());
+                    button.setSelected(active);
+                    button.setText((active?"✓ ":"")+labels[i]);
+                    button.setTextColor(Color.parseColor(active?DARK:INK));
+                    button.setBackground(surface(active?ACCENT:SOFT,15));
+                }
+            };
+            for(String option:labels){
+                speechAction(options,option,false,v->{
+                    name.setText(option);
+                    name.selectAll();
+                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                    if(!protectedRow){
+                        for(int n=0;n<options.getChildCount();n++)options.getChildAt(n).setEnabled(false);
+                        name.setEnabled(false);
+                        v.postDelayed(()->{
+                            if(dialog.isShowing() && name.getText().toString().equals(option))
+                                dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+                        },190);
+                    }
+                });
+                TextView item=(TextView)options.getChildAt(options.getChildCount()-1);
+                item.setContentDescription(option);
+                item.setMinHeight(dp(48));
+            }
+            name.addTextChangedListener(new TextWatcher(){
+                public void beforeTextChanged(CharSequence s,int a,int b,int c){}
+                public void onTextChanged(CharSequence s,int a,int b,int c){highlight.run();}
+                public void afterTextChanged(Editable s){}
+            });
+            highlight.run();
+        }
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             String value=name.getText().toString().replaceAll("[\\p{Cc}\\p{Cf}]","").trim();
@@ -622,7 +721,18 @@ public class Main extends LocalPage {
         if(!row.optString("caption").isEmpty()){
             LinearLayout actions=speechSection(box,12,null);
             actions.setOrientation(LinearLayout.HORIZONTAL);
-            speechAction(actions,"改发言人",false,v->{privateDialog.dismiss();editSpeaker(row,false);});
+            if(SpeechLog.canMarkMine(row)){
+                speechAction(actions,"改成我",false,v->{
+                    privateDialog.dismiss();
+                    java.util.Map<String,Long> one=new java.util.HashMap<>();
+                    one.put(row.optString("caption"),row.optLong("at"));
+                    SpeechLog.markMine(this,one);
+                });
+                TextView quick=(TextView)actions.getChildAt(0);
+                quick.setBackground(surface(ACCENT,15));
+                quick.setTextColor(Color.parseColor(DARK));
+            }
+            speechAction(actions,SpeechLog.canMarkMine(row)?"其他发言人":"改发言人",false,v->{privateDialog.dismiss();editSpeaker(row,false);});
             if(named)speechAction(actions,"统一改名",false,v->{privateDialog.dismiss();editSpeaker(row,true);});
             if(trained)speechAction(actions,"撤回学习",true,v->{
                 privateDialog.dismiss();

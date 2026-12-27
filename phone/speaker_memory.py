@@ -100,8 +100,13 @@ def _winner(scores, sample):
     candidates = []
     for pid, sims in scores.items():
         if pid == "self":
-            if sample.score >= .45 and sims[0] >= .78 and sample.seconds >= 1.2:
-                candidates.append((sims[0], pid))
+            # Strong agreement with two saved examples can help recover short
+            # phrases. This is only attribution: sample admission stays stricter.
+            supported = len(sims) >= 2 and (
+                (sample.seconds >= 1.2 and sample.score >= .59 and sims[0] >= .64 and sims[1] >= .59)
+                or (sample.seconds >= .55 and sample.score >= .72 and sims[1] >= .70))
+            if supported or (sample.score >= .45 and sims[0] >= .78 and sample.seconds >= 1.2):
+                candidates.append((sims[0] if not supported else .5*(sims[0]+sims[1]), pid))
         elif (len(sims) >= 2 and sample.score < .59 and sample.seconds >= 1.2 and
               sims[0] >= .75 and sims[1] >= .64 and sims[0] >= sample.score + .19):
             candidates.append((.5*(sims[0]+sims[1]), pid))

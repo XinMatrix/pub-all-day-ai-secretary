@@ -162,3 +162,10 @@ class LearningTest(unittest.TestCase):
             with self.assertRaises(OSError):
                 self.add(1,self.me,.93)
         self.assertFalse(memory.change(self.owner,dict(op="view"))["stars"])
+
+    def test_short_consensus_requires_two_saved_samples_and_margin(self):
+        brief=live.Sample(self.me,.74,.6,-20)
+        self.assertEqual(memory._winner({"self":[.75,.71]},brief),"self")
+        self.assertEqual(memory._winner({"self":[.80]},brief),"")
+        self.assertEqual(memory._winner({"self":[.75,.71],"other":[.68,.67]},brief),"")
+        self.assertEqual(memory._winner({"self":[.75,.71]},live.Sample(self.me,.4,.6,-20)),"")

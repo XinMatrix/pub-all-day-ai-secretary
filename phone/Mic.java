@@ -36,7 +36,8 @@ public class Mic extends Service {
     }
 
     static boolean showWave(long now){
-        return capturing && !reconnecting && !speaking && now<heardUntil;
+        return capturing && !reconnecting && !speaking && now<heardUntil &&
+                (now>=draftUntil || draft.isEmpty());
     }
     static volatile String listeningMode="";
     static volatile boolean speaking, bargeMode;
@@ -552,7 +553,7 @@ public class Mic extends Service {
                         if(clip>=0 && clip<lastWake && !recordMode) continue;
                         if(event.has("spoken")) {
                             String caption=event.optString("display",event.getString("spoken"));
-                            if(clip>=liveClip){liveClip=clip;preview("",0);}
+                            if(clip>=liveClip){liveClip=clip;heardUntil=0;preview("",0);}
                             if(recordMode)SpeakerBook.receive(this,event.optJSONObject("speaker_book"));
                             SpeechLog.refineSpeakers(this,session,clip,event.optJSONArray("speaker_updates"),recordMode);
                             SpeechLog.caption(this,caption,recordMode,clip>0?session+clip:null,event.optString("source_uid"),

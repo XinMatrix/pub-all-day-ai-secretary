@@ -197,3 +197,25 @@ class SpeakerReviewTest(unittest.TestCase):
         self.add(1, self.owner,.82,"self")
         for i,label in enumerate(["quiet", "short", "unknown", ""],2):
             self.assertEqual(self.turns.add(i,i*3,"我",label,None), (label,[]))
+
+    def test_two_independent_turns_can_resolve_but_not_train(self):
+        import numpy as np
+        weak=.615*self.owner + np.sqrt(1-.615**2)*self.b
+        self.add(1,self.owner,.8,"self")
+        self.assertEqual(self.add(2,weak,.51)[0],"unknown")
+        self.assertEqual(self.add(3,self.owner,.82,"self")[1],[{"clip_id":2,"speaker":"self"}])
+        self.assertFalse(self.turns.recent[1].anchor)
+        self.assertNotEqual(self.add(4,weak,.51,at=35)[0],"self")
+
+    def test_similar_guest_blocks_consensus(self):
+        import numpy as np
+        weak=.615*self.owner + np.sqrt(1-.615**2)*self.b
+        self.add(1,self.owner,.8,"self")
+        self.add(2,self.b,.1,"different")
+        self.add(3,self.owner,.82,"self")
+        self.assertNotEqual(self.add(4,weak,.51)[0],"self")
+
+    def test_moderate_soft_phrase_requires_strong_similarity(self):
+        self.assertEqual(live.decide(.63,1.8,True,self.owner),"self")
+        for score,secs,soft in [(.6,1.8,True),(.63,1.,True),(.63,1.8,False)]:
+            self.assertNotEqual(live.decide(score,secs,soft,self.owner),"self")

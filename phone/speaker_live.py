@@ -103,7 +103,12 @@ class Models:
             if high < .003:
                 return "quiet"
             if high < 2.5*low:
-                return "unknown"
+                # Continuous speech or noise suppression can remove every long
+                # pause. Require modulation inside the 50 ms windows instead.
+                fine = self.np.sqrt((x.reshape(-1, 160)**2).mean(axis=1))
+                floor, peak = self.np.percentile(fine, [10, 90])
+                if seconds < 1.2 or peak < 3*floor:
+                    return "unknown"
             vector = self._extract(x, voiced)
             score = float(vector @ profile)
             if observe is not None:
@@ -156,13 +161,21 @@ class VoiceTurns:
     def _resolve(self, turn):
         sample = turn.sample
         choices = {}
+        owner_support = []
+        rival = 0.
         for ref in self.recent:
             if not ref.anchor or ref is turn:
                 continue
             owner = ref.label == "self"
+            sim = float(sample.vector @ ref.sample.vector)
+            if not owner:
+                rival = max(rival, sim)
             if (owner and sample.score < .35) or (not owner and sample.score > .59):
                 continue
-            sim = float(sample.vector @ ref.sample.vector)
+            if (owner and sample.score >= .49 and sample.seconds >= .85 and
+                    abs(sample.db-ref.sample.db) <= 8 and sim >= .58 and
+                    not (ref.question and ref.number+1 == turn.number)):
+                owner_support.append(sim)
             if sim < (.64 if sample.seconds >= 1 else .70):
                 continue
             if not owner and sim < sample.score + .18:
@@ -176,6 +189,11 @@ class VoiceTurns:
             elif owner and sample.score >= .45:
                 weight += .02
             choices[ref.label] = max(choices.get(ref.label, 0), weight)
+        # Two independent nearby owner turns, never an inference chain.
+        if len(owner_support) >= 2:
+            first, second = sorted(owner_support, reverse=True)[:2]
+            if first + second >= 1.22 and second - rival >= .12:
+                choices["self"] = max(choices.get("self", 0.), .78)
         ranking = sorted(((v, k) for k, v in choices.items()), reverse=True)
         if ranking and ranking[0][0] >= (.70 if sample.seconds >= 1 else .77):
             if len(ranking) == 1 or ranking[0][0] - ranking[1][0] >= .09:
@@ -244,7 +262,8 @@ class RecentVoice:
 def decide(score, seconds, soft, vector, context=None, at=None):
     # Similar timbres can overlap on short samples. Lower the threshold only
     # with substantial active speech under attenuation, not just low gain.
-    independent = score >= .65 or (soft and seconds >= 2.5 and score >= .56)
+    independent = score >= .65 or (soft and (
+        (seconds >= 2.5 and score >= .56) or (seconds >= 1.6 and score >= .62)))
     if independent:
         if context is not None and at is not None and seconds >= 2:
             context.example, context.when = vector, at
