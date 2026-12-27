@@ -4,7 +4,7 @@ import android.content.Context;
 import android.widget.Toast;
 import org.json.*;
 
-/** Phone-only history. A small hot page and immutable, encrypted older pages. */
+/** Phone-only history. A small hot page and encrypted older pages. */
 final class SpeechLog {
     static final int LIMIT=200;
     static volatile long revision=1;
@@ -132,6 +132,79 @@ final class SpeechLog {
                     return;
                 }
             } catch(Exception e) {failed(c);}
+        });
+    }
+
+    // Updates travel with a later transcript on the same socket. They cannot
+    // create messages, cross rounds, or replace a user-selected label.
+    static void refineSpeakers(Context context,String session,int current,JSONArray updates,boolean keep){
+        if(updates==null || updates.length()==0 || updates.length()>16 || current<=1 || session.isEmpty())return;
+        java.util.Map<String,String> corrections=new java.util.HashMap<>();
+        for(int i=0;i<updates.length();i++){
+            JSONObject update=updates.optJSONObject(i);
+            if(update==null)continue;
+            int clip=update.optInt("clip_id");
+            String label=update.optString("speaker");
+            if(clip>0 && clip<current && label.matches("self|guest_[A-H]"))
+                corrections.put(session+clip,label);
+        }
+        if(corrections.isEmpty())return;
+        Context c=context.getApplicationContext();
+        long screen=Assistant.screen;
+        NoteStore.IO.execute(()->{
+            try{
+                if(!keep && (screen!=Assistant.screen || !Assistant.visible || !Assistant.unlocked(c)))return;
+                NoteStore store=keep?new NoteStore(c,true):null;
+                JSONArray rows=keep?store.load():transientRows;
+                boolean changed=false;
+                for(int i=rows.length()-1;i>=0 && !corrections.isEmpty();i--){
+                    JSONObject row=rows.getJSONObject(i);
+                    if(row.optBoolean("endOfRound"))break;
+                    if(row.optBoolean("answer"))continue;
+                    String label=corrections.remove(row.optString("caption"));
+                    if(label!=null && !label.equals(row.optString("speaker"))){
+                        // Keep the latest estimate separately for "恢复自动".
+                        row.put("speaker",label);
+                        changed=true;
+                    }
+                }
+                if(changed){
+                    if(keep)store.save(rows);
+                    revision++;
+                }
+            }catch(Exception e){failed(c);}
+        });
+    }
+
+    static void setSpeaker(Context context,JSONObject target,String name){
+        String key=target.optString("caption");
+        if(key.isEmpty() || name.length()>16 || target.optBoolean("answer"))return;
+        Context c=context.getApplicationContext();
+        long screen=Assistant.screen;
+        NoteStore.IO.execute(()->{
+            try{
+                if(!Assistant.visible || !Assistant.unlocked(c) || screen!=Assistant.screen)return;
+                NoteStore store=temporaryRound?null:new NoteStore(c,true);
+                JSONArray rows=store==null?transientRows:store.load();
+                int page=store!=null && rows.length()>0?rows.getJSONObject(0).optInt("older"):0;
+                // A message may have moved to an older page since the tap.
+                while(true){
+                    for(int i=rows.length()-1;i>=0;i--){
+                        JSONObject row=rows.getJSONObject(i);
+                        if(row.optBoolean("answer") || !key.equals(row.optString("caption"))
+                                || target.optLong("at")!=row.optLong("at"))continue;
+                        if(name.isEmpty())row.remove("speakerOverride");
+                        else row.put("speakerOverride",name);
+                        if(store!=null)store.save(rows);
+                        revision++;
+                        return;
+                    }
+                    if(page<=0)break;
+                    store=NoteStore.speechPage(c,page--);
+                    rows=store.load();
+                }
+                failed(c);
+            }catch(Exception e){failed(c);}
         });
     }
 

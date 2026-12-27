@@ -1260,14 +1260,25 @@ class Lab:
                         return Decision("reply", "已转交设备处理，结果以设备回执为准。", messages[-1]["content"])
 
                     async def deliver(text, answer=None):
-                        nonlocal displayed
+                        nonlocal displayed, speaker
                         if captions and text.startswith("转写 · "):
                             # Even when a later wake/cut invalidates a command, keep the speech record.
                             display = caption or polish.light(focus.display(polish.food(polish.repair(text[5:]))))
                             displayed = display
+                            # Keep the old wire label for older phones. Revisions
+                            # are display-only, never a command or a replay.
+                            label, updates = speaker, []
+                            if live:
+                                try:
+                                    label, updates = live.review(clip_id, closed, text[5:], speaker)
+                                except Exception:
+                                    self.note("本段未能复核发言人，保留转写")
+                            if label.startswith("guest_"):
+                                speaker = "different"
                             await send({"text": "转写完成", "spoken": text[5:], "clip_id": clip_id,
                                         "display": display, "source_uid": source_uid or "",
-                                        "said_at": int(stamp.timestamp()*1000), "speaker": speaker})
+                                        "said_at": int(stamp.timestamp()*1000), "speaker": speaker,
+                                        "speaker_display": label, "speaker_updates": updates})
                             self.metrics.update(voice_status="已转写", voice_error="")
                         elif turn == generation:
                             if chat and text.startswith("转写 · "):

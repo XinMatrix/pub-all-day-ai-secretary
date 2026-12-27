@@ -2,7 +2,9 @@
 Enrolment is independent of the diary, backup queue and network ASR.
 """
 import asyncio
+from dataclasses import dataclass
 import functools
+import math
 import os
 from pathlib import Path
 import threading
@@ -78,7 +80,7 @@ class Models:
             raise ValueError("inconsistent speaker")
         return self.unit(sum(samples))
 
-    def match(self, profile, audio, context=None, at=None):
+    def match(self, profile, audio, context=None, at=None, observe=None):
         if profile is None:
             return ""
         try:
@@ -95,7 +97,7 @@ class Models:
                 return "quiet"
             voiced = self.np.flatnonzero(levels > max(.001, high*.10))
             seconds = len(voiced)*.05
-            if seconds < .65:
+            if seconds < .65 and (observe is None or seconds < .45):
                 return "short"
             if high < .003:
                 return "quiet"
@@ -103,9 +105,129 @@ class Models:
                 return "unknown"
             vector = self._extract(x, voiced)
             score = float(vector @ profile)
+            if observe is not None:
+                observe(Sample(vector, score, seconds, 20*math.log10(high)))
+            if seconds < .65:
+                return "short"
             return decide(score, seconds, high < .04, vector, context, at)
         except Exception:
             return "unknown"
+
+
+@dataclass
+class Sample:
+    vector: object
+    score: float
+    seconds: float
+    db: float
+
+
+@dataclass
+class Turn:
+    number: int
+    at: float
+    sample: Sample
+    question: bool
+    label: str
+    anchor: bool = False
+
+
+class VoiceTurns:
+    """One connection only. Keep acoustic features and turn shape, never words or PCM."""
+    def __init__(self):
+        self.recent = []
+        self.guests = {}
+
+    def _guest(self, sample, create):
+        # Only strong independent evidence may start a new cluster. A weak
+        # match never trains the registered profile or a guest prototype.
+        matches = sorted(((float(sample.vector @ vector), key)
+                          for key, vector in self.guests.items()), reverse=True)
+        if matches and matches[0][0] >= .64 and matches[0][0] >= sample.score + .18:
+            if len(matches) == 1 or matches[0][0] - matches[1][0] >= .09:
+                return matches[0][1]
+        elif create and len(matches) < 8 and (not matches or matches[0][0] < .50):
+            key = "guest_" + chr(65 + len(matches))
+            self.guests[key] = sample.vector
+            return key
+        return ""
+
+    def _resolve(self, turn):
+        sample = turn.sample
+        choices = {}
+        for ref in self.recent:
+            if not ref.anchor or ref is turn:
+                continue
+            owner = ref.label == "self"
+            if (owner and sample.score < .35) or (not owner and sample.score > .59):
+                continue
+            sim = float(sample.vector @ ref.sample.vector)
+            if sim < (.64 if sample.seconds >= 1 else .70):
+                continue
+            if not owner and sim < sample.score + .18:
+                continue
+            # Relative level is a weak cue, not an estimate of distance.
+            gap = abs(sample.db - ref.sample.db)
+            weight = sim + (.035 if gap <= 5 else -.05 if gap > 13 else 0)
+            earlier, later = sorted((ref, turn), key=lambda t: t.number)
+            if later.number == earlier.number + 1 and earlier.question and not later.question:
+                weight -= .06
+            elif owner and sample.score >= .45:
+                weight += .02
+            choices[ref.label] = max(choices.get(ref.label, 0), weight)
+        ranking = sorted(((v, k) for k, v in choices.items()), reverse=True)
+        if ranking and ranking[0][0] >= (.70 if sample.seconds >= 1 else .77):
+            if len(ranking) == 1 or ranking[0][0] - ranking[1][0] >= .09:
+                return ranking[0][1]
+        return ""
+
+    def add(self, number, at, text, label, sample):
+        if self.recent and (number <= self.recent[-1].number or at < self.recent[-1].at):
+            self.recent.clear()
+            self.guests.clear()
+        self.recent = [t for t in self.recent[-15:] if at - t.at <= 25]
+        if sample is None:
+            return label, []
+        question = text.rstrip(" 。.！!").endswith(("?", "？", "吗", "么", "呢"))
+        turn = Turn(number, at, sample, question, label)
+        self.recent.append(turn)
+        if label == "self":
+            turn.anchor = sample.seconds >= 2 and decide(
+                sample.score, sample.seconds, sample.db < 20*math.log10(.04), sample.vector) == "self"
+        elif sample.seconds >= 1.3 and sample.score < .59:
+            guest = self._guest(sample, label == "different")
+            if not guest and sample.seconds >= 1.8:
+                # Two independently clear utterances well away from the owner
+                # can establish another voice, even when quiet on a headset.
+                for prev in self.recent[:-1]:
+                    if prev.anchor or prev.label == "self" or prev.sample.seconds < 1.8:
+                        continue
+                    other = prev.sample
+                    similarity = float(other.vector @ sample.vector)
+                    separate = other.score < .45 and sample.score < .45 and other.score + sample.score < .82
+                    # For voices closer to the profile require a clear contrast
+                    # with actual, independently recognised speech nearby.
+                    if not separate and other.score < .59:
+                        owners = [r.sample.vector for r in self.recent if r.anchor and r.label == "self"]
+                        if owners:
+                            nearest = max(max(float(v @ other.vector), float(v @ sample.vector)) for v in owners)
+                            separate = nearest < .60 and similarity >= .78 and similarity - max(
+                                nearest, other.score, sample.score) >= .21
+                    if separate and similarity >= .71:
+                        guest = self._guest(sample, True)
+                        break
+            if guest:
+                turn.label, turn.anchor = guest, sample.seconds >= 1.8
+        updates = []
+        for item in self.recent:
+            if item.anchor or item.label == "self" or item.label.startswith("guest_"):
+                continue
+            resolved = self._resolve(item)
+            if resolved and (item.label != "different" or resolved != "self"):
+                item.label = resolved
+                if item is not turn:
+                    updates.append({"clip_id": item.number, "speaker": resolved})
+        return turn.label, updates
 
 
 class RecentVoice:
@@ -211,6 +333,8 @@ class Drafts:
         self.closed = 0
         self.engine = self.profile = None
         self.recent = RecentVoice()
+        self.turns = VoiceTurns()
+        self.sample = None
 
     def feed(self, number, pcm):
         if not self.pending.full():
@@ -240,6 +364,15 @@ class Drafts:
             self.lab.note("本地字幕或声纹暂不可用，保留正常转写")
 
     async def identify(self, audio, at):
+        self.sample = None
         if self.engine is not None and self.profile is not None:
-            return await asyncio.to_thread(self.engine.match, self.profile, audio, self.recent, at)
+            samples = []
+            label = await asyncio.to_thread(self.engine.match, self.profile, audio,
+                                            self.recent, at, samples.append)
+            self.sample = samples[0] if samples else None
+            return label
         return ""
+
+    def review(self, number, at, text, label):
+        sample, self.sample = self.sample, None
+        return self.turns.add(number, at, text, label, sample)

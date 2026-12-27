@@ -139,3 +139,61 @@ class VoiceDraftTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(live.decide(.19, 3, False, b, c, 32), "different")
         self.assertNotEqual(live.decide(.45, 1.4, False, a, c, 35), "self")
         self.assertIsNone(live.RecentVoice().example)
+
+
+class SpeakerReviewTest(unittest.TestCase):
+    def setUp(self):
+        import numpy as np
+        self.turns = live.VoiceTurns()
+        self.owner, self.a, self.b = np.eye(3)
+
+    def add(self, i, v, score, label="unknown", secs=3, db=-19, text="陈述。", at=None):
+        return self.turns.add(i, i*3 if at is None else at, text, label, live.Sample(v, score, secs, db))
+
+    def test_later_owner_resolves_short_and_never_trains_from_revision(self):
+        self.add(1, self.owner, .48, "short", .55)
+        self.assertEqual(self.add(2, self.owner, .82, "self"),
+                         ("self", [{"clip_id": 1, "speaker":"self"}]))
+        self.assertFalse(self.turns.recent[0].anchor)
+        self.assertEqual(self.add(3, self.owner, .43, at=32), ("unknown", []))
+
+    def test_conversation_and_relative_level_need_voice_evidence(self):
+        import numpy as np
+        match = .67*self.owner + np.sqrt(1-.67**2)*self.a
+        self.add(1, self.owner, .82, "self", text="你什么时候出发？")
+        self.assertEqual(self.add(2, match, .45)[0], "unknown")
+        self.assertEqual(self.add(3, self.b, .45)[0], "unknown")
+        self.assertEqual(self.add(4, match, .45, db=-40)[0], "unknown")
+        self.assertEqual(self.add(5, match, .45)[0], "self")
+
+    def test_different_speakers_never_merge_or_inherit_owner_from_text(self):
+        self.assertEqual(self.add(1, self.a, .12, "different")[0], "guest_A")
+        self.assertEqual(self.add(2, self.b, .10, "different")[0], "guest_B")
+        self.assertEqual(self.add(3, self.a, .31, "short", .8)[0], "guest_A")
+        self.assertEqual(self.add(4, self.b, .24)[0], "guest_B")
+        self.assertEqual(self.add(5, self.owner, .8, "self"), ("self", []))
+        self.assertEqual(live.VoiceTurns().add(1,1,"", "short",None), ("short",[]))
+
+    def test_guest_pair_and_boundary(self):
+        self.assertEqual(self.add(1, self.b, .38), ("unknown",[]))
+        self.assertEqual(self.add(2, self.b, .39),
+                         ("guest_A",[{"clip_id":1, "speaker":"guest_A"}]))
+        self.assertEqual(self.add(1, self.b, .39), ("unknown",[]))
+        self.assertFalse(self.turns.guests)
+        for i in range(2,33):
+            self.add(i,self.a,.5,at=4+i/10)
+        self.assertLessEqual(len(self.turns.recent),16)
+
+    def test_no_retag_without_clear_acoustic_separation(self):
+        self.add(1,self.owner,.88,"self")
+        self.add(2,self.owner,.51,"unknown",db=-44)
+        self.assertFalse(self.turns.guests)
+        self.assertEqual(self.add(3,self.a,.52)[0],"unknown")
+        self.assertEqual(self.add(4,self.a,.53)[0],"guest_A")
+        self.assertEqual(self.add(5,self.b,.51)[0],"unknown")
+        self.assertEqual(self.add(6,self.b,.53)[0],"guest_B")
+
+    def test_tiny_or_missing_audio_does_not_inherit_identity(self):
+        self.add(1, self.owner,.82,"self")
+        for i,label in enumerate(["quiet", "short", "unknown", ""],2):
+            self.assertEqual(self.turns.add(i,i*3,"我",label,None), (label,[]))

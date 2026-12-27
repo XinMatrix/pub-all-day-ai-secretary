@@ -79,7 +79,10 @@ public class Main extends LocalPage {
     }
 
     private static String speaker(org.json.JSONObject entry){
-        switch(entry.optString("speaker")){
+        if(entry.has("speakerOverride"))return entry.optString("speakerOverride");
+        String tag=entry.optString("speaker");
+        if(tag.matches("guest_[A-H]"))return "其他人 "+tag.substring(6);
+        switch(tag){
             case "self":return "我";
             case "different":return "可能是他人";
             case "short":return "语音太短";
@@ -128,6 +131,9 @@ public class Main extends LocalPage {
             footer.addView(time,new LinearLayout.LayoutParams(-2,-2,1));
             who.setTextSize(12);
             who.setGravity(Gravity.END);
+            who.setMaxWidth(dp(116));
+            who.setMaxLines(1);
+            who.setEllipsize(TextUtils.TruncateAt.END);
             who.setPaddingRelative(dp(15),0,0,0);
             footer.addView(who,-2,-2);
         }
@@ -172,7 +178,7 @@ public class Main extends LocalPage {
             row.time.setText(footer);
             row.time.setTextColor(Color.parseColor(details||highlighted?ACCENT:MUTED));
             row.who.setText(by);
-            row.who.setTextColor(Color.parseColor("self".equals(entry.optString("speaker"))?ACCENT:MUTED));
+            row.who.setTextColor(Color.parseColor("我".equals(by)?ACCENT:MUTED));
             row.who.setVisibility(by.isEmpty()?View.GONE:View.VISIBLE);
             row.footer.setVisibility(by.isEmpty() && footer.isEmpty()?View.GONE:View.VISIBLE);
             return row;
@@ -469,6 +475,46 @@ public class Main extends LocalPage {
             .format(new java.util.Date(row.optLong("at"))):"时间未保存";
     }
 
+    private void editSpeaker(org.json.JSONObject row){
+        if(!Assistant.visible || !Assistant.unlocked(this))return;
+        ScrollView scroll=new ScrollView(this);
+        LinearLayout box=new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22),0,dp(22),dp(8));
+        scroll.addView(box);
+        String who=speaker(row);
+        label(box,"仅修改这条聊天记录，手动标记优先。",14);
+        EditText name=new EditText(this);
+        inputStyle(name);
+        name.setSingleLine(true);
+        name.setSaveEnabled(false);
+        name.setHint("输入姓名或称呼");
+        name.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        name.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE |
+                android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        name.setFilters(new InputFilter[]{new InputFilter.LengthFilter(16)});
+        name.setText(who);
+        name.setSelectAllOnFocus(true);
+        box.addView(name,-1,-2);
+        for(String option:new String[]{"我","其他人","未确定"}){
+            TextView choice=label(box,option,16);
+            choice.setMinHeight(dp(46));
+            choice.setGravity(Gravity.CENTER_VERTICAL);
+            choice.setOnClickListener(v->{name.setText(option);name.selectAll();});
+        }
+        AlertDialog dialog=prompt("mic","修改发言人").setView(scroll)
+            .setNeutralButton("恢复自动",(d,w)->SpeechLog.setSpeaker(this,row,""))
+            .setNegativeButton("取消",null).setPositiveButton("保存",null).create();
+        privateDialog=dialog;
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            String value=name.getText().toString().replaceAll("[\\p{Cc}\\p{Cf}]","").trim();
+            if(value.isEmpty()){name.setError("请选择或填写发言人");return;}
+            SpeechLog.setSpeaker(this,row,value);
+            dialog.dismiss();
+        });
+    }
+
     private void showSpeech(org.json.JSONObject row){
         ScrollView page=new ScrollView(this);
         LinearLayout box=new LinearLayout(this);
@@ -476,7 +522,15 @@ public class Main extends LocalPage {
         box.setPadding(dp(22),0,dp(22),dp(10));
         page.addView(box);
         String who=speaker(row);
-        label(box,fullTime(row)+(who.isEmpty()?"":"    "+who),14);
+        label(box,fullTime(row),14);
+        if(!row.optString("caption").isEmpty()){
+            TextView person=label(box,"发言人    "+(who.isEmpty()?"未确定":who)
+                    +(row.has("speakerOverride")?" · 手动":"")+"    ›",16);
+            person.setTextColor(Color.parseColor(ACCENT));
+            person.setMinHeight(dp(48));
+            person.setGravity(Gravity.CENTER_VERTICAL);
+            person.setOnClickListener(v->{privateDialog.dismiss();editSpeaker(row);});
+        }else if(!who.isEmpty())label(box,who,14);
         label(box,"整理后",14).setTextColor(Color.parseColor(ACCENT));
         label(box,row.optString("text").replaceFirst("[。？?.]+\\s*$",""),17).setTextIsSelectable(true);
         label(box,"原始转写",14).setTextColor(Color.parseColor(ACCENT));
