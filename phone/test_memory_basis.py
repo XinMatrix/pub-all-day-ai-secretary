@@ -1,0 +1,137 @@
+"""Paired, synthetic records only. No account or live network required."""
+import collections
+import datetime as dt
+import json
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from day_book import DayBook
+from research import Research
+from skills80 import reason
+from test_skills80 import Response, choice
+
+
+class MemoryBasis(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        phone = SimpleNamespace(file=self.root / "device")
+        phone.file.write_bytes(b"fixture")
+        self.day = DayBook(self.root, phone.file)
+        self.lab = SimpleNamespace(phone=phone, day=self.day, memory=None, agent=None,
+                                   operations=collections.Counter(), desk=None)
+        self.r = self.lab.research = Research(self.lab, archive_rag=True)
+        self.addCleanup(self.r.close_archive_index)
+        self.now = dt.datetime(2031, 4, 12, 12)
+        provider = patch("day_book.encrypted")
+        provider.start()
+        self.addCleanup(provider.stop)
+
+    def say(self, text, offset=-1):
+        return self.day.record(text, text, False, self.now + dt.timedelta(seconds=offset))
+
+    def ask(self, text):
+        return self.r.memory_basis(text, self.now)
+
+    async def test_cross_day_implicit_voice_and_typed(self):
+        a = self.say("我姐姐叫林禾。", -86400)
+        b = self.say("我姐姐在厦门。", -4)
+        query = "林禾现在在哪儿？"
+        task = dict(action="archive", view="facts", query="林禾", field="位置")
+        with patch("aiohttp.ClientSession.post", return_value=Response(dict(choices=[choice(task)]))):
+            import aiohttp
+            async with aiohttp.ClientSession() as client:
+                decision = await reason(client, "test", [{"role":"user","content":query}],
+                                        False, None, None, stamp=self.now, voice=True)
+        self.assertEqual(decision, task)
+        reply = self.r.local_lookup(decision["query"], self.now, scope=decision)
+        self.assertIn("林禾在厦门", reply["brief"])
+        self.assertIn("当时", reply["basis"]["summary"])
+        self.assertIn("姐姐", reply["basis"]["summary"])
+        self.assertEqual(len(reply["basis"]["entries"]), 2)
+        for row in (a, b):
+            self.assertIn(row.uid, reply["sources"])
+        direct, _ = await self.r.answer(None, query, self.now, None, typed=True)
+        self.assertEqual(direct, reply)
+        self.assertTrue(reply["private"])
+        self.assertNotIn("voice/", reply["brief"])
+        self.assertEqual(len(self.day.directory(self.day.path(self.now.date()))[0]), 1)
+
+    def test_spoken_order_and_same_day(self):
+        self.say("我的妹妹在泉州。", -90)
+        self.say("我妹妹的名字是唐悦。", -30)
+        result = self.ask("唐悦在哪儿")
+        self.assertIn("泉州", result["brief"])
+        self.assertEqual(len(result["basis"]["entries"]), 2)
+
+    def test_reverse_and_property_types(self):
+        self.say("余青是我的教练", -100)
+        self.say("我的教练住在青岛", -12)
+        self.say("我教练在济南工作", -11)
+        self.say("我教练喜欢爬山", -9)
+        for query, value in (("余青住在哪儿", "青岛"), ("余青在哪里工作", "济南"),
+                             ("余青喜欢什么", "爬山"), ("我的教练叫什么", "余青")):
+            self.assertIn(value, self.ask(query)["brief"])
+        self.assertIn("没有查到", self.ask("余青在哪")["brief"])
+
+    def test_competing_people_and_paired_owner(self):
+        self.say("我的同事叫周文", -60)
+        self.say("我同事叫余晴", -50)
+        self.say("我同事在苏州", -10)
+        got = self.ask("周文在哪")
+        self.assertIn("哪一位", got["brief"])
+        self.assertNotIn("苏州", json.dumps(got, ensure_ascii=False))
+        self.lab.phone.file.write_bytes(b"new-device")
+        self.assertIsNone(self.ask("周文在哪"))
+
+    def test_name_collision(self):
+        self.say("我表哥叫刘雨", -90)
+        self.say("刘雨是我导师", -40)
+        self.say("我导师在广州")
+        self.assertIn("哪一位", self.ask("刘雨在哪里")["text"])
+
+    def test_locations_and_retraction(self):
+        self.say("我弟弟叫周桐", -200)
+        self.say("我弟弟在南京", -100)
+        self.say("周桐现在在合肥", -20)
+        self.assertIn("合肥", self.ask("我弟弟现在在哪")["brief"])
+        self.say("周桐不在合肥了")
+        self.assertIn("无法确认", self.ask("周桐在哪儿")["brief"])
+
+    def test_do_not_join_questions_uncertainty_or_actions(self):
+        self.say("我的导师叫杜林", -500)
+        for n, raw in enumerate(["听说我导师在南通", "我的导师在看书", "我导师在西安吗？", "如果我导师在宁波",
+                                 "他在成都", "我导师不在三亚", "他告诉我，导师在上海", "我同学在北京"]):
+            self.say(raw, -40 + n)
+        self.assertIn("没有查到", self.ask("杜林在哪")["brief"])
+        self.assertIsNone(self.ask("如果杜林在上海，我该怎么做？"))
+        self.assertIsNone(self.ask("他在哪儿"))
+        self.r.archive_rag = False
+        self.assertIsNone(self.ask("杜林在哪"))
+
+    def test_existing_indexed_role_and_named_preference(self):
+        from diary_index import DiaryIndex
+        from research import owner_id
+        import os
+        if os.name != "nt":
+            self.skipTest("Windows archive")
+        index = DiaryIndex(self.day, owner_id(self.lab.phone))
+        for kind, value, field in [("person", "领队", "关系"), ("preference", "钢琴", "乐器")]:
+            text = "记一下，林瑶的" + field + "是" + value
+            row = self.say(text)
+            index.append(self.now - dt.timedelta(seconds=1), row.uid, text,
+                         fact=dict(subject="林瑶", field=field, value=value, kind=kind))
+        got = self.r.local_lookup("领队", self.now, scope=dict(view="facts", field="乐器"))
+        self.assertIn("钢琴", got["text"])
+        self.assertEqual(len(got["basis"]["entries"]), 2)
+        self.assertIn("领队", got["basis"]["entries"][1]["quote"])
+
+    def test_old_and_unrelated_data_do_not_leak(self):
+        self.say("我姐姐叫陆琪", -10 * 86400)
+        self.say("我的姐姐在昆明")
+        self.assertIsNone(self.ask("陆琪在哪儿"))
+        self.assertIsNone(self.ask("陆祺在哪儿"))

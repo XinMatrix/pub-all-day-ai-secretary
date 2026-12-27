@@ -351,6 +351,14 @@ query 为空。其他日期说明范围限制，不能把计划当成已发生�
     picked = await completion(client, key, payload, usage, counts,
                             lambda choice: parse(choice, messages[-1]["content"], passive, now, personal),
                             passive=passive, voice=voice)
+    # Preserve a requested attribute when a read-only search omitted it. Never
+    # infer a new person, start an action, or widen an explicit time window.
+    if (archive and not passive and isinstance(picked, dict) and picked.get("action") == "archive"
+            and picked.get("view", "search") in ("facts", "search") and not picked.get("field")):
+        from memory_basis import normalize, question
+        asked = question(messages[-1]["content"])
+        if asked and asked[1] != "身份" and asked[0] == normalize(picked.get("query", "")):
+            picked = dict(picked, view="facts", field=asked[1])
     if (archive and not passive and stamp is not None and isinstance(picked, dict)
             and picked.get("action") == "remember" and "fact" not in picked):
         # A second read may label an already selected note. It cannot select an action.

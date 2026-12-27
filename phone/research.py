@@ -304,7 +304,9 @@ class Research:
         if not self.archive_rag or not self.lab.day or SECRET.search(prompt):
             return False
         from diary_index import DiaryIndex
-        return DiaryIndex(self.lab.day, owner_id(self.lab.phone)).mentions(prompt)
+        if DiaryIndex(self.lab.day, owner_id(self.lab.phone)).mentions(prompt):
+            return True
+        return bool(self.memory_basis(prompt, dt.datetime.now()))
 
     def ambient_match(self, owner, subject, field, items, now, refs):
         """Read-only hint after structured lookup misses. Do not promote ambient speech to facts."""
@@ -346,6 +348,21 @@ class Research:
         answer["brief"] = finish(short)
         return answer
 
+    def memory_basis(self, prompt, now, field=""):
+        """Only combine evidence in the current phone's own, enabled archive."""
+        if not self.archive_rag or not self.lab.day:
+            return None
+        from conversation import ADDRESS
+        from memory_basis import question, records, resolve
+        request = question(prompt, field)
+        if not request:
+            return None
+        owner = owner_id(self.lab.phone)
+        store = self.active_relations(owner)
+        known = store.relations.resolve(request[0]) if store else ()
+        reply = resolve(request, records(self, owner, now), ADDRESS, known)
+        return reply if owner_id(self.lab.phone) == owner else None
+
     def local_lookup(self, prompt, now, *, scope=None, refs=None):
         """Generic local-only lookup for an AI-chosen archive query.
 
@@ -361,6 +378,11 @@ class Research:
         from archive_request import WINDOWS
         view = scope["view"] if scope else None
         owner = owner_id(self.lab.phone)
+        if view in (None, "facts", "search"):
+            field = (scope or {}).get("field", "")
+            combined = self.memory_basis(prompt, now, field or ("身份" if view == "facts" else ""))
+            if combined:
+                return combined
         if view == "direct_messages":
             from daily_work import chat_lookup
             if not self.document_dir or not self.archive_rag:
@@ -383,6 +405,10 @@ class Research:
                     entry = index.facts(prompt, scope.get("field", ""),
                                         store.relations if store else None, items=view == "items",
                                         encoder=self.encoder)
+            if entry and view in ("facts", "items"):
+                from memory_basis import annotated_answer
+                answer = annotated_answer(index, entry)
+                return answer if owner_id(self.lab.phone) == owner else None
             if entry or view == "history":
                 return result(*entry) if entry else None
             if view == "facts":
@@ -654,6 +680,13 @@ class Research:
                 index.close()
 
     async def answer(self, client, prompt, now, counts, live=lambda: True, typed=False):
+        if self.archive_rag:
+            from voice_local_router import lookup_plan
+            explicit = lookup_plan(prompt)
+            local = explicit.query if explicit and explicit.kind == "local" else prompt
+            combined = await asyncio.to_thread(self.memory_basis, local, now)
+            if combined and live():
+                return combined, None
         if self.relations is not None:
             # Structured people/item relations (explicit, user-confirmed only):
             # location questions and warmth-by-tag questions are answered here

@@ -277,7 +277,8 @@ final class Assistant {
                         shortReply=fact.optString("subject")+"的"+fact.optString("field")+"是"+fact.optString("value")+"。";
                     else if(reply.length()>80)shortReply="找到了这条记忆，完整内容在手机上。";
                 }
-                SpeechLog.reply(c,shortReply,keep,reply,refs);
+                JSONObject basis=result && !refs.isEmpty() ? task.optJSONObject("basis") : null;
+                SpeechLog.reply(c,shortReply,keep,reply,refs,basis);
                 if (turn==screen && visible && unlocked(c)) {
                     if ("draft".equals(task.optString("action"))) {
                         expiry=SystemClock.elapsedRealtime()+180000;

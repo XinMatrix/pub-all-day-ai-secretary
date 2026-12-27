@@ -49,18 +49,22 @@ final class SpeechLog {
     }
 
     static void append(Context context,boolean answer,String text,boolean keep,String key) {
-        write(context,answer,text,keep,key,"","","");
+        write(context,answer,text,keep,key,"","","",null);
     }
 
     static void caption(Context context,String text,boolean keep,String key,String uid){
-        write(context,false,text,keep,key,"","",uid);
+        write(context,false,text,keep,key,"","",uid,null);
     }
 
     static void reply(Context context,String summary,boolean keep,String full,String sources){
-        write(context,true,summary,keep,null,full.equals(summary)?"":full,sources,"");
+        reply(context,summary,keep,full,sources,null);
     }
 
-    private static void write(Context context,boolean answer,String text,boolean keep,String key,String detail,String sources,String uid) {
+    static void reply(Context context,String summary,boolean keep,String full,String sources,JSONObject basis){
+        write(context,true,summary,keep,null,full.equals(summary)?"":full,sources,"",basis);
+    }
+
+    private static void write(Context context,boolean answer,String text,boolean keep,String key,String detail,String sources,String uid,JSONObject basis) {
         if(text.trim().isEmpty()) return;
         Context c=context.getApplicationContext();
         if(!keep && (!Assistant.visible || !Assistant.unlocked(c))) return;
@@ -86,6 +90,8 @@ final class SpeechLog {
                 if(keep && uid.matches("[a-f0-9]{16}"))row.put("sourceUid",uid);
                 if(!detail.isEmpty())row.put("detail",detail);
                 if(!sources.isEmpty())row.put("sources",sources);
+                if(basis!=null && basis.optJSONArray("entries")!=null && basis.toString().length()<=4096)
+                    row.put("basis",basis);
                 rows.put(row);
                 if(keep) store.save(rows);
                 warned=false;

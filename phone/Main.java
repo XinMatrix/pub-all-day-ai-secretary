@@ -75,6 +75,7 @@ public class Main extends LocalPage {
                     if("diary".equals(kind))hint="查看日记";
                 }
             }
+            if(entry.has("basis"))hint="查看记忆依据";
             String footer=stamp+(highlighted?"    原话 · 点此返回回答  ›":details?"    "+hint+"  ›":"");
             SpannableString msg=new SpannableString(footer.isEmpty()?body:body+"\n"+footer);
             if(!footer.isEmpty()){
@@ -196,7 +197,7 @@ public class Main extends LocalPage {
             } else if(row.has("detail") || row.has("sources")){
                 String full=row.optString("detail");
                 if(full.isEmpty() && row.optString("sources").startsWith("[voice/"))full=row.optString("text");
-                showSources(full,row.optString("sources"));
+                showSources(full,row.optString("sources"),row.optJSONObject("basis"));
             }
         });
         history.setOnScrollListener(new AbsListView.OnScrollListener(){
@@ -231,7 +232,7 @@ public class Main extends LocalPage {
         response.setSaveEnabled(false);
         response.setOnClickListener(v -> {
             if(!Assistant.sources.isEmpty() && Assistant.unlocked(this) && SystemClock.elapsedRealtime()<Assistant.until){
-                showSources("",Assistant.sources);
+                showSources("",Assistant.sources,null);
                 return;
             }
             if (Assistant.reading!=null) {phoneActions.select(Assistant.reading);return;}
@@ -336,8 +337,43 @@ public class Main extends LocalPage {
         else openArchive(link);
     }
 
-    private void showSources(String detail,String sources){
+    private void showBasis(org.json.JSONObject basis,java.util.ArrayList<SourceLink> links){
+        ScrollView page=new ScrollView(this);
+        LinearLayout content=new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(20),dp(6),dp(20),dp(8));
+        page.addView(content);
+        label(content,basis.optString("summary"),16).setTextIsSelectable(true);
+        org.json.JSONArray entries=basis.optJSONArray("entries");
+        for(int i=0;i<links.size();i++){
+            SourceLink link=links.get(i);
+            org.json.JSONObject entry=entries.optJSONObject(i);
+            if(entry==null)continue;
+            LinearLayout item=new LinearLayout(this);
+            item.setOrientation(LinearLayout.VERTICAL);
+            item.setPadding(dp(14),dp(9),dp(14),dp(9));
+            item.setBackground(surface(SOFT,18));
+            LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);
+            p.topMargin=dp(12);
+            content.addView(item,p);
+            String quote=entry.optString("quote");
+            TextView title=label(item,entry.optString("label")+"  ·  "+("memory".equals(link.kind)?"电脑记忆":"语音原话")+"  ›",15);
+            title.setTextColor(Color.parseColor(ACCENT));
+            label(item,quote,16);
+            label(item,link.day+"  "+link.time,13);
+            item.setOnClickListener(v->{privateDialog.dismiss();follow(link,quote);});
+        }
+        privateDialog=prompt("note","记忆依据").setView(page).setPositiveButton("关闭",null).create();
+        privateDialog.show();
+    }
+
+    private void showSources(String detail,String sources,org.json.JSONObject basis){
         java.util.ArrayList<SourceLink> refs=SourceLink.parse(sources);
+        if(basis!=null && basis.optJSONArray("entries")!=null && !refs.isEmpty()
+                && basis.optJSONArray("entries").length()==refs.size()){
+            showBasis(basis,refs);
+            return;
+        }
         String other=SourceLink.clean(sources);
         String full=SourceLink.clean(detail);
         if(refs.size()==1 && other.isEmpty() && !"task".equals(refs.get(0).kind)){
