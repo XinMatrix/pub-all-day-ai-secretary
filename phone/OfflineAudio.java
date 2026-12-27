@@ -25,7 +25,10 @@ final class OfflineAudio {
     private int frames;
     private long start;
 
-    OfflineAudio(Context c) throws Exception {
+    private final boolean full;
+
+    OfflineAudio(Context c,boolean full) throws Exception {
+        this.full=full;
         context=c.getApplicationContext();
         dir=new File(context.getNoBackupFilesDir(),"offline");
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Storage unavailable");
@@ -67,7 +70,8 @@ final class OfflineAudio {
             ByteArrayOutputStream payload=new ByteArrayOutputStream();
             DataOutputStream data=new DataOutputStream(payload);
             data.writeLong(start);
-            data.writeShort(frames);
+            // Mark only confirmed full sessions, inside the authenticated payload.
+            data.writeShort(frames | (full?0x8000:0));
             block.writeTo(data);
             Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.ENCRYPT_MODE,secret);

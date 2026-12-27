@@ -10,7 +10,7 @@ from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
-DAY_MODES = frozenset((b"assist/3", b"assist-ai/3", b"assist-auto/3", b"assist-both/3"))
+DAY_MODES = frozenset((b"assist/3", b"assist-ai/3", b"assist-auto/3", b"assist-both/3", b"assist-full/3"))
 RESEARCH_MODES = frozenset(m[:-1]+b'4' for m in DAY_MODES)
 DAY_MODES = DAY_MODES | RESEARCH_MODES
 VOICE_MODES = DAY_MODES | frozenset((b"assist/2", b"assist-auto/2", b"talk/2", b"assist/1", b"assist-auto/1", b"cloud-barge-chat", b"record", b"local"))

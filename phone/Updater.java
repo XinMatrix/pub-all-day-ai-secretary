@@ -7,6 +7,10 @@ import android.net.Uri;
 import android.os.*;
 import android.provider.Settings;
 import android.view.View;
+import android.view.Gravity;
+import android.graphics.*;
+import android.graphics.drawable.GradientDrawable;
+import android.content.res.ColorStateList;
 import android.widget.*;
 import java.io.*;
 import java.lang.ref.WeakReference;
@@ -24,7 +28,8 @@ public final class Updater extends LocalPage {
     private static Intent approval;
     private static volatile int pending=-1;
     private static final long LIMIT=128L*1024*1024;
-    private TextView status;
+    private TextView status,headline,percent;
+    private ImageView stateIcon;
     private static final int VIEW_INSTALL=401;
     private Button action,alternate;
     private boolean useSession;
@@ -39,16 +44,80 @@ public final class Updater extends LocalPage {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         label(column,"应用更新",27);
-        LinearLayout box=card("检查更新","");
-        status=label(box,getIntent().getBooleanExtra("linked",false)?"已连接电脑，正在检查版本…":"正在检查版本…",16);
+        String installed="—";
+        try {installed=getPackageManager().getPackageInfo(getPackageName(),0).versionName;}
+        catch(PackageManager.NameNotFoundException ignored){}
+        LinearLayout hero=card("","");
+        hero.setPadding(dp(14),dp(16),dp(14),dp(21));
+        hero.setGravity(Gravity.CENTER_HORIZONTAL);
+        GradientDrawable sky=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            new int[]{0xff343054,0xff25213f,0xff1d1c2c});
+        sky.setCornerRadius(dp(24));
+        sky.setStroke(dp(1),0x26c4b6ff);
+        hero.setBackground(sky);
+        FrameLayout mark=new FrameLayout(this);
+        hero.addView(mark,-1,dp(112));
+        mark.addView(new View(this) {
+            @Override protected void onDraw(Canvas canvas) {
+                float x=getWidth()/2f,y=getHeight()/2f;
+                Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+                paint.setShader(new RadialGradient(x,y,dp(56),0xcc8f75ff,0x008f75ff,Shader.TileMode.CLAMP));
+                canvas.drawRect(0,0,getWidth(),getHeight(),paint);
+                paint.setShader(null);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(dp(1));
+                paint.setColor(0x45c4b6ff);
+                canvas.rotate(-12,x,y);
+                canvas.drawOval(x-dp(102),y-dp(30),x+dp(102),y+dp(30),paint);
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(0xffc4b6ff);
+                canvas.drawCircle(x-dp(91),y+dp(14),dp(3),paint);
+                canvas.drawCircle(x+dp(75),y-dp(20),dp(2),paint);
+                paint.setColor(0xff82f0d4);
+                canvas.drawCircle(x+dp(102),y,dp(3),paint);
+            }
+        },-1,-1);
+        ImageView logo=new ImageView(this);
+        logo.setImageDrawable(getApplicationInfo().loadIcon(getPackageManager()));
+        mark.addView(logo,new FrameLayout.LayoutParams(dp(78),dp(78),Gravity.CENTER));
+        TextView version=label(hero,installed,32);
+        version.setGravity(Gravity.CENTER);
+        version.setPadding(0,0,0,0);
+        TextView caption=label(hero,"80 号秘书  ·  当前版本",14);
+        caption.setGravity(Gravity.CENTER);
+        caption.setTextColor(Color.parseColor(ACCENT));
+        LinearLayout box=card("","");
+        box.setPadding(dp(20),dp(18),dp(20),dp(19));
+        LinearLayout heading=new LinearLayout(this);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        box.addView(heading,-1,-2);
+        stateIcon=new ImageView(this);
+        stateIcon.setScaleType(ImageView.ScaleType.FIT_XY);
+        heading.addView(stateIcon,dp(26),dp(26));
+        headline=label(heading,"",19);
+        headline.setPadding(dp(11),0,0,0);
+        headline.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+        headline.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        percent=label(heading,"",16);
+        percent.setTextColor(Color.parseColor(ACCENT));
+        percent.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));
+        status=label(box,"",14);
+        status.setPadding(0,dp(11),0,dp(10));
+        status.setLineSpacing(dp(4),1);
         bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
-        box.addView(bar,-1,-2);
-        bar.setVisibility(View.GONE);
-        action=button(box,"检查更新",v->check());
-        action.setVisibility(View.GONE);
+        bar.setProgressTintList(ColorStateList.valueOf(Color.parseColor(ACCENT)));
+        bar.setIndeterminateTintList(ColorStateList.valueOf(Color.parseColor(ACCENT)));
+        bar.setProgressBackgroundTintList(ColorStateList.valueOf(0xff424051));
+        bar.setMax(100);
+        box.addView(bar,-1,dp(20));
+        action=button(box,"",null);
+        tint(action,ACCENT,DARK);
+        action.setTypeface(Typeface.DEFAULT_BOLD);
         alternate=button(box,"使用另一种安装方式",v->request(true));
-        alternate.setVisibility(View.GONE);
-        label(column,"从已连接的电脑获取安装包。更新会保留配对和手机里的记录。",14);
+        TextView note=label(column,"更新会保留配对和本机聊天记录",13);
+        note.setGravity(Gravity.CENTER);
+        note.setPadding(0,dp(18),0,0);
+        if(pending>=0) installing();
         if(pending<0) check();
     }
 
@@ -61,7 +130,7 @@ public final class Updater extends LocalPage {
             approval=null;
             confirmSession(next);
         } else if(pending>=0) {
-            status.setText("请在系统页面确认更新。");
+            installing();
         } else if(settings) {
             settings=false;
             if(getPackageManager().canRequestPackageInstalls()) prepare(useSession);
@@ -99,9 +168,62 @@ public final class Updater extends LocalPage {
         return new BufferedReader(new InputStreamReader(socket.getInputStream(),StandardCharsets.UTF_8));
     }
 
+    private void state(String symbol,String color,String title,String message) {
+        stateIcon.setImageDrawable(icon(symbol,color));
+        headline.setText(title);
+        status.setText(message);
+        status.setVisibility(message.isEmpty()?View.GONE:View.VISIBLE);
+        percent.setVisibility(View.GONE);
+        bar.setVisibility(View.GONE);
+        action.setVisibility(View.GONE);
+        alternate.setVisibility(View.GONE);
+    }
+
+    private void primary(String title,View.OnClickListener click) {
+        action.setText(title);
+        action.setOnClickListener(click);
+        action.setVisibility(View.VISIBLE);
+    }
+
+    private void busy(String icon,String title,String hint) {
+        state(icon,ACCENT,title,hint);
+        bar.setIndeterminate(true);
+        bar.setVisibility(View.VISIBLE);
+    }
+
+    private void latest() {
+        state("shield","#79E1AF","已是最新版本","已与配对电脑核对版本。");
+        primary("检查更新",v->check());
+    }
+
+    private void installing() {
+        state("download",ACCENT,"等待安装确认","请在系统安装页确认更新。");
+    }
+
+    private void verifying() {
+        busy("shield","正在校验安装包","检查文件完整性和应用签名。");
+    }
+
+    private static String size(long bytes) {
+        return String.format(Locale.ROOT,"%.1f MB",bytes/1e6);
+    }
+
+    private void progress(long bytes,long total) {
+        int value=(int)(100*bytes/total);
+        if(bar.getVisibility()!=View.VISIBLE || bar.isIndeterminate()) {
+            state("download",ACCENT,"正在下载 "+offer.optString("name")," ");
+            bar.setIndeterminate(false);
+            bar.setVisibility(View.VISIBLE);
+            percent.setVisibility(View.VISIBLE);
+        }
+        status.setText(size(bytes)+"  /  "+size(total));
+        percent.setText(value+"%");
+        bar.setProgress(value);
+    }
+
     private void check() {
         offer=null;
-        action.setVisibility(View.GONE);
+        busy("retry","正在检查更新","正在向配对电脑获取版本信息…");
         IO.execute(()->{
             try(SSLSocket s=Peer.connect(this,unused->{})) {
                 active=s;
@@ -113,7 +235,7 @@ public final class Updater extends LocalPage {
                     else if(newer(this,item)) {offer=item;showOffer();}
                     else if(getPackageName().equals(item.optString("package")) && item.optLong("code")>0
                             && item.optLong("code")<=code(installed))
-                        status.setText("电脑已连接 · 当前版本 "+installed.versionName+"\n已是最新版本。");
+                        latest();
                     else failed("安装包信息不匹配，请检查电脑上的版本。");
                 });
             } catch(Exception e) {ui(()->failed("联系不上电脑，请检查连接后再试。"));}
@@ -122,26 +244,19 @@ public final class Updater extends LocalPage {
     }
 
     private void failed(String text) {
-        status.setText(text);
-        alternate.setVisibility(View.GONE);
-        bar.setVisibility(View.GONE);
-        action.setText("重新检查");
-        action.setOnClickListener(v->{status.setText("正在检查版本…");check();});
-        action.setVisibility(View.VISIBLE);
+        state("retry","#FFABAC","更新未完成",text);
+        primary("重新检查",v->check());
     }
 
     private void showOffer() {
         if(offer==null) {check();return;}
         if(UpdateFile.cached(this,offer.optString("sha256")).isFile()) {
-            retry("已下载 "+offer.optString("name")+"，可以继续安装。");
+            retry("无需重新下载。");
             return;
         }
-        status.setText("发现新版本 "+offer.optString("name")+
-            String.format(Locale.ROOT,"  ·  %.1f MB",offer.optLong("size")/1e6)+
-            "\n使用当前网络下载，可能消耗移动流量。首次更新请允许本应用安装更新。");
-        action.setText("下载并更新");
-        action.setVisibility(View.VISIBLE);
-        action.setOnClickListener(v->request(false));
+        state("download",ACCENT,"发现新版本 "+offer.optString("name"),
+            size(offer.optLong("size"))+"  ·  使用当前网络下载。首次安装可能需要系统授权。");
+        primary("下载并更新",v->request(false));
     }
 
     private void request(boolean session) {
@@ -159,14 +274,12 @@ public final class Updater extends LocalPage {
         preparing=false;
         bar.setVisibility(View.GONE);
         if(offer==null) {failed(reason);return;}
-        if(!newer(this,offer)) {status.setText("版本已更新。");return;}
+        if(!newer(this,offer)) {latest();return;}
         if(!UpdateFile.cached(this,offer.optString("sha256")).isFile()) {
             failed(reason+" 缓存已清理，请重新检查。");return;
         }
-        status.setText(reason+"\n安装包已保留，重试不用再次下载。");
-        action.setText("打开系统安装页");
-        action.setOnClickListener(v->request(false));
-        action.setVisibility(View.VISIBLE);
+        state("download",ACCENT,"继续安装 "+offer.optString("name"),reason+" 安装包已保留。");
+        primary("打开系统安装页",v->request(false));
         alternate.setVisibility(View.VISIBLE);
     }
 
@@ -178,9 +291,8 @@ public final class Updater extends LocalPage {
         JSONObject selected=offer;
         File target=UpdateFile.cached(this,selected.optString("sha256"));
         boolean reuse=target.isFile();
-        bar.setVisibility(reuse?View.GONE:View.VISIBLE);
-        bar.setProgress(0);
-        status.setText(reuse?"正在核对已下载的安装包…":"正在从电脑下载…");
+        if(reuse) verifying();
+        else progress(0,selected.optLong("size"));
         IO.execute(()->{
             File temp=null;
             try {
@@ -195,7 +307,7 @@ public final class Updater extends LocalPage {
                 } else {
                     temp=File.createTempFile("download-",".apk",getCacheDir());
                     fetch(temp,selected);
-                    ui(()->status.setText("正在核对安装包和签名…"));
+                    ui(this::verifying);
                     verify(this,temp,selected);
                     if(!temp.renameTo(target)) throw new IOException();
                     File[] old=getCacheDir().listFiles((dir,name)->name.matches("update-[0-9a-f]{64}\\.apk"));
@@ -235,7 +347,7 @@ public final class Updater extends LocalPage {
                 retry("没有找到可直接打开的系统安装页，请使用另一种安装方式。");return;
             }
             intent.setClassName(target.activityInfo.packageName,target.activityInfo.name);
-            status.setText("请在系统安装页确认更新。");
+            installing();
             startActivityForResult(intent,VIEW_INSTALL);
         } catch(Exception e) {retry("系统安装页未能打开，请使用另一种安装方式。");}
     }
@@ -283,7 +395,8 @@ public final class Updater extends LocalPage {
                 int percent=(int)(100*received/total);
                 if(shown!=percent) {
                     shown=percent;
-                    ui(()->{bar.setProgress(percent);status.setText("正在下载  "+percent+"%");});
+                    long transferred=received;
+                    ui(()->progress(transferred,total));
                 }
             }
         }
@@ -343,7 +456,7 @@ public final class Updater extends LocalPage {
 
     private void confirmSession(Intent next) {
         try {
-            status.setText("请在系统安装页确认更新。");
+            installing();
             startActivity(next);
         } catch(Exception e) {
             int id=pending;

@@ -20,6 +20,7 @@ import org.json.JSONObject;
 public class Mic extends Service {
     static volatile String state="等待连接", metrics="等待电脑回执";
     static volatile boolean capturing, active, cloudMode, recordMode;
+    static volatile String listeningMode="";
     static volatile boolean speaking, bargeMode;
     static volatile boolean inChat, thinking;
     static volatile String conversation="";
@@ -119,7 +120,7 @@ public class Mic extends Service {
         wakeLabel="";
         String mode=i.getStringExtra("mode");
         if(mode==null){stopSelf();return START_NOT_STICKY;}
-        assistantMode="assist-both/3".equals(mode) || "assist/3".equals(mode) || "assist-ai/3".equals(mode) || "assist-auto/3".equals(mode);
+        assistantMode="assist-full/3".equals(mode) || "assist-both/3".equals(mode) || "assist/3".equals(mode) || "assist-ai/3".equals(mode) || "assist-auto/3".equals(mode);
         cloudMode=bargeMode=assistantMode || mode.endsWith("-chat");
         recordMode="record".equals(mode);
         mediaGuard.reset();
@@ -127,6 +128,7 @@ public class Mic extends Service {
         inChat=thinking=leaveRequested=leaving=false;
         conversation="正在连接";
         speaking=manualCut=false;
+        listeningMode=mode;
         active=true;
         synchronized(Mic.class){lines.clear();}
         state="正在连接";
@@ -154,6 +156,8 @@ public class Mic extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
+        // Consume the one-shot selection only after foreground startup succeeded.
+        getSharedPreferences("choices",MODE_PRIVATE).edit().remove("nextListeningMode").apply();
         lock=getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Secretary:Mic");
         lock.acquire(86410000L);
         if(usingHeadset)device=new LiveHeadset(this);
@@ -300,7 +304,7 @@ public class Mic extends Service {
             if(finished) return;
             capturing=device==null;
             running=this;
-            if (assistantMode) log("assist-both/3".equals(mode) ?
+            if (assistantMode) log("assist-full/3".equals(mode) ? "完整聆听 · 备份状态和费用请在电脑查看" : "assist-both/3".equals(mode) ?
                 "后台 AI 整理和本轮长期记忆筛选已开启" : "assist-auto/3".equals(mode) ?
                 "已开启日常记忆筛选 · 长期记录仅存手机" : "assist-ai/3".equals(mode) ?
                 "已开启后台 AI 整理" : "日记使用本地索引");
@@ -558,6 +562,7 @@ public class Mic extends Service {
         stopForeground(STOP_FOREGROUND_REMOVE);
         capturing=false;
         active=false;
+        listeningMode="";
         SpeechLog.clearTemporary();
         state="已停止";
         log("收音已停止");

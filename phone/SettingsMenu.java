@@ -15,6 +15,10 @@ final class SettingsMenu {
     private LinearLayout group;
     private final TextView state;
     private String rowsKey;
+    private final java.util.Map<String,Switch> modes=new java.util.LinkedHashMap<>();
+    boolean extra;
+    private TextView modeHint;
+    private boolean syncing;
 
     SettingsMenu(Main page) {
         this.page=page;
@@ -69,6 +73,49 @@ final class SettingsMenu {
     }
 
     void row(String symbol,String title,String detail,Runnable action) {
+        addRow(symbol,title,detail,action,null);
+    }
+
+    void modeRow(String key,String symbol,String title,String detail,boolean live) {
+        Switch toggle=new Switch(page);
+        toggle.setContentDescription(title);
+        toggle.setShowText(false);
+        toggle.setSwitchMinWidth(dp(49));
+        toggle.setMinHeight(dp(48));
+        GradientDrawable track=page.surface("#494A59",16);
+        track.setSize(dp(49),dp(28));
+        toggle.setTrackDrawable(track);
+        GradientDrawable thumb=page.surface("#FFFFFF",14);
+        thumb.setSize(dp(22),dp(22));
+        toggle.setThumbDrawable(new InsetDrawable(thumb,dp(3)));
+        int[][] states={{android.R.attr.state_checked},{}};
+        toggle.setTrackTintList(new ColorStateList(states,new int[]{0xff9379f0,0xff484a5a}));
+        toggle.setThumbTintList(new ColorStateList(states,new int[]{0xfff7f3ff,0xffc1c1cd}));
+        toggle.setEnabled(!live);
+        toggle.setOnCheckedChangeListener((button,on)->{
+            if(syncing)return;
+            page.chooseMode(on?key:"");
+        });
+        modes.put(key,toggle);
+        addRow(symbol,title,detail,()->toggle.performClick(),toggle);
+    }
+
+    void showMode(String selected,boolean live) {
+        if(!extra)return;
+        if(modeHint==null) modeHint=page.label(list,"",13);
+        String hint=live?(selected.isEmpty()?"完整聆听中 · 停止后可切换":"停止聆听后可切换"):
+            selected.isEmpty()?"不选即为完整聆听":"仅下次生效，停止后恢复完整聆听";
+        if(!hint.contentEquals(modeHint.getText())) {
+            modeHint.setText(hint);
+            modeHint.setPadding(dp(12),dp(9),dp(8),0);
+        }
+        syncing=true;
+        for(java.util.Map.Entry<String,Switch> item:modes.entrySet())
+            item.getValue().setChecked(item.getKey().equals(selected));
+        syncing=false;
+    }
+
+    private void addRow(String symbol,String title,String detail,Runnable action,Switch toggle) {
         boolean destructive="trash".equals(symbol);
         String tint=destructive?"#FF9B9F":LocalPage.ACCENT;
         if(group.getChildCount()>0) {
@@ -99,7 +146,11 @@ final class SettingsMenu {
             TextView sub=page.label(text,detail,13);
             sub.setPadding(0,dp(3),0,0);
         }
-        if(!destructive && !"link".equals(symbol) && !"pause".equals(symbol) && !"stop".equals(symbol)) {
+        if(toggle!=null) {
+            row.addView(toggle,-2,-2);
+            row.setEnabled(toggle.isEnabled());
+            row.setFocusable(false);
+        } else if(!destructive && !"link".equals(symbol) && !"pause".equals(symbol) && !"stop".equals(symbol)) {
             ImageView arrow=new ImageView(page);
             arrow.setImageDrawable(page.icon("back","#838797"));
             arrow.setRotation(180);
@@ -114,6 +165,8 @@ final class SettingsMenu {
         if(!connection.contentEquals(state.getText())) state.setText(connection);
         if(key.equals(rowsKey)) return false;
         rowsKey=key;
+        modes.clear();
+        modeHint=null;
         list.removeAllViews();
         return true;
     }

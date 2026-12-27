@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>服务与费用 · 80 号秘书</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101117;color:#f1efff;font:16px/1.65 system-ui,"Microsoft YaHei",sans-serif;color-scheme:dark}
+main{max-width:940px;margin:4vh auto;padding:0 20px}a,h2{color:#cbbdff}a{text-decoration:none}
+h1{font-size:30px;margin:18px 0}h2{font-size:19px;margin:0}p,small,summary{color:#b9bbcd}p{margin:8px 0}
+section,article{border:1px solid #303141;border-radius:22px;background:#1b1d26;padding:22px}
+section{margin-bottom:18px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+header,footer,.row{display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.row{padding:8px 0;border-bottom:1px solid #303141}.row:last-child{border:0}
+strong{font-size:28px;color:#dfd7ff;letter-spacing:.4px;font-variant-numeric:tabular-nums}
+label{display:block;margin:12px 0 0}input,button{border-radius:13px;font:inherit;padding:11px 14px}
+input{display:block;margin-top:5px;background:#12131a;width:100%;border:1px solid #44465b}
+input:focus{outline:2px solid #bcabff}button{background:#c7b5ff;color:#211838;font-weight:650;border:0;cursor:pointer}
+button:disabled{opacity:.6}summary{cursor:pointer;margin-top:12px}footer{padding:16px 2px}
+[data-ok=true]{color:#8be5b6}[data-ok=false],#message{color:#ffc891}#sync{margin:0 0 18px}
+@media(max-width:660px){.grid{grid-template-columns:1fr}article,section{padding:16px}strong{font-size:23px}}
+</style>
+<main>
+<a href="/">‹ 电脑后台</a>
+<h1>服务与费用</h1>
+<p id="sync" role="status">正在读取本机记录…</p>
+<section>
+<header><h2>费用清单</h2><small>北京时间 · 人民币估算</small></header>
+<div class="grid" id="costs"></div>
+<details><summary>估算范围和计价方式</summary>
+<p>沿用项目 2026 年 12 月 22 日的估价。每段转写向上取整到秒，每小时 0.39 元。模型每百万缓存命中、未命中、输出词元按 0.02、1、4 元计，周一至周五 9–12 时和 14–18 时按双倍估算。</p>
+<p>这里仅统计本机已记账的请求。未返回用量的调用、联网搜索和 OBS 存储、流量、请求费不计入小计。实际扣费请核对服务商账单。</p></details>
+</section>
+<form autocomplete="off" method="post" action="/services">
+<div class="grid">
+<article>
+<header><h2>DeepSeek</h2><span id="api"></span></header>
+<p>语音转写、问答、记忆筛选和整理共用这个密钥。朗读使用手机系统语音。</p>
+<label>API Key<input type="password" name="api" autocomplete="new-password" maxlength="131" placeholder="sk-…"></label>
+</article>
+<article>
+<header><h2>华为云 OBS</h2><span id="obs"></span></header>
+<p>完整聆听的新录音和转写会加密上传。断网时排队，恢复后自动重试。仅录音模式保存在本地。</p>
+<label>桶名<input name="bucket" maxlength="63" placeholder="私有桶名称"></label>
+<label>区域终端节点<input name="endpoint" maxlength="128" placeholder="obs.… .myhuaweicloud.com"></label>
+<label>Access Key ID<input type="password" name="ak" autocomplete="new-password" maxlength="128"></label>
+<label>Secret Access Key<input type="password" name="sk" autocomplete="new-password" maxlength="128"></label>
+</article>
+</div>
+<p>留空保留原配置。更换 OBS 请填齐四项。保存后本机生效，已有待传记录会自动续传。密钥由当前 Windows 账户加密保存。</p>
+<footer><button type="submit" disabled>保存配置</button><span id="message" role="status"></span></footer>
+</form></main>
+<script>
+const el=id=>document.getElementById(id), form=document.querySelector('form'), button=form.querySelector('button');
+function label(id,ready){
+ const node=el(id);
+ node.dataset.ok=ready;
+ node.textContent=ready?'已配置':'待填写';
+}
+function cost(title,c){
+ const box=document.createElement('div');
+ const heading=document.createElement('p');
+ heading.textContent=title+' · 已记录 API 小计';
+ const sum=document.createElement('strong');
+ sum.textContent='¥ '+(c.asr+c.model).toFixed(6);
+ box.append(heading,sum);
+ for(const [left,right] of [
+  ['转写 '+c.seconds+' 秒','¥ '+c.asr.toFixed(6)],
+  ['模型 '+c.calls+' 次','¥ '+c.model.toFixed(6)],
+  ['OBS '+c.requests+' 次','费用待查账单'],
+  ['上传 / 下载', (c.sent/1048576).toFixed(2)+' / '+(c.received/1048576).toFixed(2)+' MB']]){
+  const row=document.createElement('div'),value=document.createElement('span');
+  row.className='row';row.textContent=left;value.textContent=right;row.append(value);box.append(row);
+ }
+ if(c.missing||c.failed)box.append('缺用量 '+c.missing+' 次，OBS 失败 '+c.failed+' 次');
+ return box;
+}
+async function refresh(){
+ try{
+  const r=await fetch('/services-data',{cache:'no-store'});
+  if(!r.ok)throw Error();
+  const d=await r.json();
+  label('api',d.api);label('obs',d.obs);
+  const last=d.last?'最近上传成功 '+new Date(d.last*1000).toLocaleString():'暂无上传成功记录';
+  const state=!d.archive?'电脑归档未开启':!d.obs?'等待配置 OBS':d.failed?'上传失败，自动重试中':d.sending?'正在上传':'自动备份';
+  el('sync').textContent=[state,'待传 '+d.pending+' 份',last,d.queue_error?'部分记录未能备份，请检查电脑存储':'',d.costs.incomplete?'部分用量记录无法读取':''].filter(Boolean).join(' · ');
+  el('sync').dataset.ok=d.archive&&d.obs&&!d.queue_error&&!d.failed&&!d.costs.incomplete;
+  el('costs').replaceChildren(cost('今天',d.costs.today),cost('本月',d.costs.month));
+ }catch{el('sync').textContent='暂时读不到电脑后台，请检查服务是否已启动。';el('sync').dataset.ok=false}
+}
+form.onsubmit=async e=>{
+ e.preventDefault();button.disabled=true;
+ try{
+  const r=await fetch('/services-data',{method:'POST',headers:{'Content-Type':'application/json','X-Services':'save'},body:JSON.stringify(Object.fromEntries(new FormData(form)))});
+  if(r.ok){form.reset();el('message').textContent='已保存，尚未验证服务商凭据。';await refresh()}
+  else el('message').textContent=r.status===409?'请等聆听和传输结束。待传期间请保留原桶和区域。':r.status===400?'请检查 API 格式或填齐 OBS 四项。':'保存失败，请检查本机后台。';
+ }catch{el('message').textContent='未确认保存结果，请检查连接。'}
+ finally{button.disabled=false}
+};
+button.disabled=false;refresh();setInterval(()=>{if(!document.hidden)refresh()},30000);
+</script></html>

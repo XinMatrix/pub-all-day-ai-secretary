@@ -209,6 +209,7 @@ class Lab:
         self.root = root
         self.voice_usage = VoiceUsage(root)
         self.meter = meter
+        self.services = None
         self.model = None
         self.use_audio = True
         self.archive = archive
@@ -660,6 +661,16 @@ class Lab:
         finally:
             self.sync_busy = False
 
+    async def queue_backup(self, path):
+        if not getattr(self, "services", None):
+            return
+        try:
+            await asyncio.to_thread(self.services.queue, path)
+            self.services.wake.set()
+        except Exception:
+            self.services.queue_error = True
+            self.note("备份排队失败，原件仍在电脑")
+
     async def recover_audio(self, reader, writer):
         if not self.archive or not self.opus or self.recovering:
             writer.write(b"DISABLED\n")
@@ -677,6 +688,8 @@ class Lab:
             body = await asyncio.wait_for(reader.readexactly(size), 12)
             self.voice_usage.add(36+size, offline=True)
             stamp, count = struct.unpack(">QH", body[:10])
+            full = bool(count & 0x8000)
+            count &= 0x7fff
             if not 1 <= count <= 50 or stamp > 253402300799000:
                 raise ValueError("Invalid recovery length")
             data = asyncio.StreamReader()
@@ -692,6 +705,8 @@ class Lab:
             if not data.at_eof():
                 raise ValueError("Extra recovery frames")
             await asyncio.to_thread(self.archive.recover, clip_id.decode(), wav_bytes(pcm), stamp)
+            if full:
+                await self.queue_backup(self.archive.path / "offline" / (clip_id.decode() + ".s80"))
             writer.write(b"SAVED " + clip_id + b"\n")
             await writer.drain()
         finally:
@@ -832,6 +847,9 @@ class Lab:
             if not self.phone and (mode in DAY_MODES or mode in (b"assist/2", b"assist-auto/2", b"talk/2")):
                 return
             assistant_mode = mode if mode in DAY_MODES or mode in (b"assist/1", b"assist-auto/1", b"assist/2", b"assist-auto/2", b"talk/2") else None
+            if assistant_mode in (b"assist-full/3", b"assist-full/4") and not self.archive:
+                writer.write(b"NO_ARCHIVE\n")
+                return
             if assistant_mode == b"talk/2":
                 mode = b"cloud-barge-chat"
             elif assistant_mode:
@@ -892,6 +910,9 @@ class Lab:
         research = self.research if assistant_mode in RESEARCH_MODES else None
         if assistant_mode in RESEARCH_MODES:
             assistant_mode = assistant_mode[:-1]+b"3"
+        full = assistant_mode == b"assist-full/3"
+        if full:
+            assistant_mode = b"assist-both/3"
         day = self.day if assistant_mode in DAY_MODES and record else None
         captions = assistant_mode in DAY_MODES or assistant_mode in (b"assist/2", b"assist-auto/2", b"talk/2")
         sparse = isinstance(decoder, QuietDecoder)
@@ -924,6 +945,8 @@ class Lab:
             except Exception as error:
                 self.note("电脑存储失败，停止本轮，请检查权限与剩余空间")
                 raise OSError("Archive unavailable") from error
+            if full:
+                await self.queue_backup(path)
             self.metrics["saved"] += 1
             return path
 
@@ -1205,6 +1228,8 @@ class Lab:
                         if path and text.startswith("转写 · "):
                             try:
                                 await asyncio.to_thread(self.archive.transcript, path, text[5:])
+                                if full:
+                                    await self.queue_backup(path.with_suffix(".t80"))
                             except Exception:
                                 self.note("文字存储失败，录音已保留")
                         if (day and path and text.startswith("转写 · ") and
@@ -1461,6 +1486,41 @@ class Lab:
             raise web.HTTPForbidden()
         headers = {"Cache-Control": "no-store", "X-Frame-Options": "DENY",
                    "Content-Security-Policy": "default-src 'self'; img-src 'self' blob:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"}
+        if request.path in ("/services", "/services-data"):
+            svc = getattr(self, "services", None)
+            if not svc:
+                raise web.HTTPNotFound()
+            if request.path == "/services":
+                html = Path(__file__).with_name("services.html").read_text(encoding="utf8")
+                return web.Response(text=html, content_type="text/html", headers=headers)
+            if request.method == "POST":
+                if (request.headers.get("Origin") != "http://127.0.0.1:18445"
+                        or request.headers.get("X-Services") != "save" or request.content_type != "application/json"):
+                    raise web.HTTPForbidden()
+                try:
+                    values = await request.json()
+                    if (self.busy or self.cloud_sessions or self.text_busy or self.index_jobs or self.sync_busy
+                            or self.updating or self.recovering or svc.sending
+                            or (self.agent and (self.agent.busy or self.agent.receiver.status in ("waiting", "retry")))):
+                        raise web.HTTPConflict()
+                    # No await between the idle check and applying the new credentials.
+                    key = svc.save(values)
+                    if key:
+                        self.key = key
+                    if self.agent:
+                        self.agent.receiver.configured = bool(svc.obs())
+                    svc.wake.set()
+                except ValueError:
+                    raise web.HTTPBadRequest() from None
+                except PermissionError:
+                    raise web.HTTPConflict() from None
+                except web.HTTPException:
+                    raise
+                except Exception:
+                    raise web.HTTPServiceUnavailable() from None
+                return web.json_response({"saved": True}, headers=headers)
+            status = await asyncio.to_thread(svc.status, bool(self.key))
+            return web.json_response(status, headers=headers)
         if request.path == "/state":
             counts = {}
             if getattr(self, "alarm_receipts", None) and self.phone.file.exists():
@@ -1782,13 +1842,14 @@ class Lab:
         remote = worker = nightly = None
         app = web.Application(client_max_size=2048)
         app.router.add_get("/{path:.*}", self.monitor)
-        for path in ("renew", "link-phone", "forget-phone", "stop", "wake-mode", "rebuild-index", "snapshot", "snapshot-verify", "snapshot-rotate",
+        for path in ("services-data", "renew", "link-phone", "forget-phone", "stop", "wake-mode", "rebuild-index", "snapshot", "snapshot-verify", "snapshot-rotate",
                      "snapshot-restore", "mcp-export",
                      "portable-snapshot", "portable-verify", "portable-restore", "portable-remove"):
             app.router.add_post("/" + path, self.monitor)
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
         ready = asyncio.Event()
+        backups = asyncio.create_task(self.services.worker()) if self.services else None
         lan = asyncio.create_task(self.serve_lan(ready))
         try:
             if not self.agent:
@@ -1840,6 +1901,9 @@ class Lab:
                 for job in pending:
                     job.cancel()
                 await asyncio.gather(*pending, return_exceptions=True)
+            if backups:
+                backups.cancel()
+                await asyncio.gather(backups, return_exceptions=True)
             await runner.cleanup()
             self.note("服务退出")
 
@@ -1882,7 +1946,14 @@ def main(meter=None):
     parser.add_argument("--relay", help="FRP public DNS:port. Enable QR enrollment and local relay-only port 18446")
     parser.add_argument("--personal", action="store_true", help="Automatically trust the first phone on this private network")
     args = parser.parse_args()
-    key = args.key_file.read_text(encoding="utf-8-sig").strip() if args.key_file else None
+    key = None
+    if args.background and args.personal:
+        from assistant_services import credentials
+        key = credentials(args.work).get("api")
+    if not key and args.key_file and (not args.background or args.key_file.is_file()):
+        key = args.key_file.read_text(encoding="utf-8-sig").strip()
+        if args.background and not re.fullmatch(r"sk-[a-zA-Z0-9_-]{20,128}", key):
+            key = None
     if key and not re.fullmatch(r"sk-[a-zA-Z0-9_-]{20,128}", key):
         raise SystemExit("Invalid key file")
     archive = None
@@ -1945,7 +2016,12 @@ def main(meter=None):
         if args.background:
             import segno
             from agent import Agent
-            lab.agent = Agent(knowledge)
+            from assistant_services import Services
+            lab.services = Services(args.work, archive, library.root)
+            lab.agent = Agent(knowledge, lab.services.cloud)
+            lab.agent.receiver.configured = bool(lab.services.obs())
+            if not lab.meter:
+                lab.meter = lab.services.meter
             lab.agent.day = lab.day
             knowledge.stores = lab.agent.stores
         lab.secretary = Secretary(knowledge)

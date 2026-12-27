@@ -65,10 +65,11 @@ final class AudioLink implements SpeechGate.Output, AutoCloseable {
         if (!("OK".equals(reply) && !cloud || cloud && ("OK cloud".equals(reply) || "OK record".equals(reply))))
             throw new Refused("NO_KEY".equals(reply)?"请在电脑上开启语音服务。":"请检查电脑版本与连接。");
         boolean save="record".equals(mode) || "OK record".equals(reply);
+        if (!save && "assist-full/3".equals(mode)) throw new Refused("请在电脑上启用录音归档。");
         if (!first && recording!=save) throw new Refused("电脑的录音设置变了，请重新开始。");
         if (closed) throw new IOException("Stopped");
         recording=save;
-        if (first && save) offline=new OfflineAudio(mic);
+        if (first && save) offline=new OfflineAudio(mic,"assist-full/3".equals(mode));
     }
 
     boolean prepare() throws Exception {open(true);return recording;}

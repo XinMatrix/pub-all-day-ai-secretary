@@ -309,7 +309,11 @@ public class Main extends LocalPage {
         String network=route.isEmpty()?"":route+" · ";
         String connection=network+(Mic.reconnecting?"重连中":
             (connected || Mic.capturing)?"已连接":checking?"连接中":"未连接");
-        if(!menu.needsRows(connection,live+"/"+headsetSelected+"/"+dailyEnabled()+"/"+updateVersion)) return;
+        String selected=selectedMode();
+        if(!menu.needsRows(connection,live+"/"+headsetSelected+"/"+menu.extra+"/"+updateVersion+(menu.extra?"":selected))) {
+            menu.showMode(selected,live);
+            return;
+        }
         if(live) {
             menu.section("正在聆听");
             menu.row("pause","打断播报","",Mic::requestCut);
@@ -333,22 +337,61 @@ public class Main extends LocalPage {
             menu.section("应用更新");
             menu.row("download","检查更新",updateVersion.isEmpty()?"当前版本 "+version:"可更新至 "+updateVersion,
                 ()->open(Updater.class));
-            menu.section("耳麦与日记");
+            menu.section("聆听");
             menu.row("wave","耳麦中继",headsetSelected?"已选蓝牙耳麦板":"当前使用手机",
                 ()->startActivityForResult(new Intent(this,Headset.class),81));
-            menu.row("note","后台 AI 整理",dailyEnabled()?"已开启 · 按量计费":"仅本地索引",()->consent(false));
-            menu.section("本次聆听方式");
-            for(int i=0;i<MODE_NAMES.length;i++) {
-                final int index=i;
-                menu.row(MODE_ICONS[i],MODE_NAMES[i],"",()->modePrompt(index));
-            }
+        } else menu.section("聆听");
+        menu.row("mic",menu.extra?"收起其他方式":"其他聆听方式",
+            menu.extra?"仅按需选择一种":selected.isEmpty()?"默认自动录音、筛选记忆、整理和备份":Mode.valueOf(selected).title,
+            ()->{menu.extra=!menu.extra;fillSettings(menu);});
+        if(menu.extra) {
+            for(Mode mode:Mode.values()) menu.modeRow(mode.name(),mode.icon,mode.title,mode.detail,live);
+            menu.showMode(selected,live);
         }
         menu.section("本机数据");
         menu.row("trash","清除手机对话记录","",this::clearHistory);
     }
 
-    private static final String[] MODE_NAMES={"筛选日常记忆","临时语音对话","只测声音","仅在电脑保存录音"};
-    private static final String[] MODE_ICONS={"note","clock","wave","record"};
+    private enum Mode {
+        TEMP("clock","临时语音对话","不存录音和聊天 · 最多 10 分钟","cloud-barge-chat"),
+        SOUND("wave","只测声音","不保存 · 最多 10 分钟","local"),
+        RECORD("record","仅在电脑保存录音","离线时手机加密暂存","record");
+        final String icon,title,detail,protocol;
+        Mode(String icon,String title,String detail,String protocol) {
+            this.icon=icon;this.title=title;this.detail=detail;this.protocol=protocol;
+        }
+    }
+
+    private String selectedMode() {
+        boolean live=Mic.active;
+        String value=live?Mic.listeningMode:choices.getString("nextListeningMode","");
+        if(value.isEmpty())return "";
+        for(Mode mode:Mode.values()) {
+            if(live ? mode.protocol.equals(value) : mode.name().equals(value))
+                return mode.name();
+        }
+        return "";
+    }
+
+    void chooseMode(String key) {
+        if(!Mic.active)choices.edit().putString("nextListeningMode",key).apply();
+        if(settings!=null) settings.showMode(selectedMode(),Mic.active);
+        updateListenTitle();
+    }
+
+    private void updateListenTitle() {
+        boolean active=Mic.active;
+        String selected=selectedMode();
+        String suffix=selected.isEmpty()?"":" · "+Mode.valueOf(selected).title;
+        String ink=active?"#FFB9C8":DARK;
+        listen.setTextColor(Color.parseColor(ink));
+        listen.setBackground(surface(active?"#40232F":ACCENT,32));
+        SpannableString title=new SpannableString((active?"   停止聆听":"   开始聆听")+suffix);
+        android.graphics.drawable.Drawable glyph=icon(active?"stop":"mic",ink);
+        glyph.setBounds(0,0,dp(21),dp(21));
+        title.setSpan(new android.text.style.ImageSpan(glyph),0,1,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        listen.setText(title);
+    }
 
     private void restoreConnection() {
         prompt("retry","恢复默认连接？")
@@ -362,15 +405,23 @@ public class Main extends LocalPage {
             }).show();
     }
 
-    private void modePrompt(int i) {
-        String mode=new String[]{dailyEnabled()?"assist-both/3":"assist-auto/3","cloud-barge-chat","local","record"}[i];
-        String message=i<=1 ? audioNotice()+(i==0 ?
-            "本次还会筛选长期记忆，可能记下旁人的话，额外计费。电脑归档时生成加密日记。"+
-            (dailyEnabled()?"后台 AI 整理已开启，日常转写会另发给 DeepSeek 提取主题，单独计费。":"日记仅用本地索引。") :
-            "本轮不保存录音，文字仅在前台临时显示，最多 10 分钟。")
-            : "请先征得在场的人同意。声音只传到电脑，"+(i==2?"不保存，最多 10 分钟。":"加密保存，断网时手机暂存后补传，最长 24 小时。");
-        prompt(MODE_ICONS[i],MODE_NAMES[i]).setMessage(message).setNegativeButton("取消",null)
-            .setPositiveButton("同意并开始",(x,w)->{if(ready() && Assistant.unlocked(this))permit(mode);}).show();
+    private void startSelected(Mode option) {
+        String mode=option.protocol;
+        String consentKey="notice57."+mode;
+        if(!headsetSelected && choices.getBoolean(consentKey,false)) {permit(mode);return;}
+        String message;
+        if(option==Mode.TEMP) {
+            message=audioNotice()+"本轮不保存录音，文字仅在前台临时显示，最多 10 分钟。";
+        } else {
+            message="请先征得在场的人同意。声音只传到电脑，"+(option==Mode.SOUND?"不保存，最多 10 分钟。":"加密保存，断网时手机暂存后补传，最长 24 小时。");
+        }
+        if(headsetSelected)message="本次使用蓝牙耳麦板。"+message;
+        prompt(option.icon,option.title).setMessage(message).setNegativeButton("取消",null)
+            .setPositiveButton("同意并开始",(x,w)->{
+                if(!ready() || !Assistant.unlocked(this) || !option.name().equals(selectedMode()))return;
+                choices.edit().putBoolean(consentKey,true).apply();
+                permit(mode);
+            }).show();
     }
 
     private void clearHistory() {
@@ -403,37 +454,19 @@ public class Main extends LocalPage {
         if (Mic.active) { stopService(new Intent(this,Mic.class)); return; }
         if (!ready()) return;
         Assistant.clear();
-        if(headsetSelected){consent(true);return;}
-        if (choices.getBoolean("voice54",false)) { permit(defaultMode()); return; }
-        consent(true);
-    }
-
-    private boolean dailyEnabled() {
-        // 0.29 used an unchecked opt-in. Confirm the new default once before sending.
-        return choices.getBoolean("dailyAI30",true);
-    }
-
-    private String defaultMode() {
-        return dailyEnabled() ? "assist-ai/3" : "assist/3";
-    }
-
-    private void consent(boolean start) {
-        CheckBox ai=new CheckBox(this);
-        ai.setText("常驻 AI 整理日记（额外计费）");
-        ai.setChecked(dailyEnabled());
-        ai.setButtonTintList(android.content.res.ColorStateList.valueOf(Color.parseColor(ACCENT)));
-        ai.setTextColor(Color.parseColor(INK));
-        prompt(start?"mic":"note",start?"开始聆听？":"后台 AI 整理")
-            .setMessage(!start?
-                "开启后，未唤醒时的转写也会另发给 DeepSeek，提取主题和待确认事项，按量计费。请先征得在场人同意。\n\n退出对话后继续整理，停止聆听后只处理已排队的片段。关闭后仅在本地建索引，语音转写仍使用云端。":
-                (headsetSelected?"将持续使用耳麦板收音和播报，退出此页后仍会聆听，点停止聆听才会结束。":"")+audioNotice()+"电脑开启归档时，加密保存录音、文字和按天索引，未唤醒的话也能跨轮查询，可能包含旁人的话。手机加密保存日常转写、问答和出处，跨轮保留直到你清除聊天记录。上滑查看历史，点回答查看详情。离线只补存录音。\n\n默认开启并记住选择。未唤醒的转写会另发给 DeepSeek 提取主题和待确认事项。退出对话后继续整理，停止聆听后只处理已排队的片段。关闭后使用本地索引。")
-            .setView(inset(ai)).setNeutralButton("权限",(d,w) -> open(Info.class)).setNegativeButton("取消",null)
-            .setPositiveButton(start?"同意并开始":"保存",(d,w) -> {
-                choices.edit().putBoolean("dailyAI30",ai.isChecked()).putBoolean("voice54",start || choices.getBoolean("voice54",false)).apply();
-                if(start) permit(defaultMode());
-                else toast("已保存整理偏好");
+        String selected=selectedMode();
+        if(!selected.isEmpty()){startSelected(Mode.valueOf(selected));return;}
+        if(choices.getBoolean("full57",false)){permit(defaultMode());return;}
+        prompt("mic","开始聆听？")
+            .setMessage("请先征得在场人的同意。离开页面仍会收音，拔耳机不保证停止，请点「停止聆听」。\n\n包括未唤醒时的有声片段也会交给 DeepSeek 转写、筛选记忆和整理，按量计费。联网查询会发送搜索词或链接，可能另计费。\n\n手机保留聊天和记忆，电脑加密保存录音和文字。新录音和转写会自动加密备份到配置的华为云 OBS，可能产生费用。断线期间仅补存录音，停止后继续处理已排队内容。")
+            .setNegativeButton("取消",null).setPositiveButton("同意并开始",(x,w)->{
+                if(!ready() || !Assistant.unlocked(this) || !selectedMode().isEmpty())return;
+                choices.edit().putBoolean("full57",true).apply();
+                permit(defaultMode());
             }).show();
     }
+
+    private String defaultMode() { return "assist-full/3"; }
 
     private void toast(String text) { Toast.makeText(this,text,Toast.LENGTH_SHORT).show(); }
 
@@ -511,14 +544,7 @@ public class Main extends LocalPage {
             if (!initialized || wasActive!=active) {
                 initialized=true;
                 wasActive=active;
-                String ink=active?"#FFB9C8":DARK;
-                listen.setTextColor(Color.parseColor(ink));
-                listen.setBackground(surface(active?"#40232F":ACCENT,32));
-                android.text.SpannableString title=new android.text.SpannableString(active?"   停止聆听":"   开始聆听");
-                android.graphics.drawable.Drawable glyph=icon(active?"stop":"mic",ink);
-                glyph.setBounds(0,0,dp(21),dp(21));
-                title.setSpan(new android.text.style.ImageSpan(glyph),0,1,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                listen.setText(title);
+                updateListenTitle();
             }
             Assistant.UI.postDelayed(this,active?110:350);
         }
@@ -534,6 +560,7 @@ public class Main extends LocalPage {
         if(settings==null || !settings.showing()) savedFirst=-1;
         else if(savedFirst>=0) SpeechLog.requested=savedPages;
         nextCheck=0;
+        updateListenTitle();
         refresh.run();
     }
 

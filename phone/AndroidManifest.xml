@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="top.xinmatrix.secretarylab" android:versionCode="56" android:versionName="0.56">
+    package="top.xinmatrix.secretarylab" android:versionCode="57" android:versionName="0.57">
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION"/>
@@ -51,7 +51,6 @@
         <activity android:name=".Headset" android:exported="false"/>
         <activity android:name=".Today" android:theme="@style/SecretaryToday" android:exported="false"/>
         <service android:name=".Today$Updates" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE"/>
-        <activity android:name=".ObsUpload" android:exported="false"/>
         <activity android:name=".Info" android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".OfflineControl" android:noHistory="true" android:exported="false"/>
         <activity android:name=".Notes" android:noHistory="true" android:exported="false" android:windowSoftInputMode="adjustResize"/>
