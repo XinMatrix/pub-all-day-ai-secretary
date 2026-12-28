@@ -318,6 +318,16 @@ def current_portfolio(state, projects, rows, now):
     return saved["view"]
 
 
+def current_card(state, rows):
+    # New evidence may revoke permission or change a conclusion while the old
+    # originals still exist. Hold time-sensitive advice for the next review.
+    card = state.get("card")
+    if card and card.get("time_sensitive") and (digest(rows) != state.get("fingerprint")
+            or set(card["basis"]) & set(state.get("suppressed", ()))):
+        return None
+    return card
+
+
 def review_scope(state, now):
     """Merge coincident reviews. A review never implies a notification."""
     today = now.date()
@@ -436,7 +446,7 @@ class Proactive:
                                 at=at, updates=list(updates)[-3:],
                                 tasks=[dict(title=t["title"][:80], status=t["status"]) for t in tasks[-2:]])
 
-        card = state.get("card")
+        card = current_card(state, rows)
         if (card and card.get("proposal") and state.get("hidden", 0) <= now.timestamp() < card["expires"]
                 and all(k in rows for k in card["basis"])):
             add(card["proposal"], card, "当前建议", card["created"])
@@ -580,7 +590,7 @@ class Proactive:
                     state.pop("card", None)
                     state.pop("hidden", None)
                 elif state["enabled"]:
-                    card = state.get("card")
+                    card = current_card(state, current)
                     if action == "dismiss_portfolio":
                         state.pop("portfolio", None)
                         state["dismissed_balance"] = state.get("balance_signature")
@@ -660,10 +670,11 @@ class Proactive:
             view = current_portfolio(state, live, rows, now)
             if view:
                 result["portfolio"] = view
+            card = current_card(state, rows)
             if card and stamp >= state.get("hidden", 0) and stamp < card["expires"]:
                 if (all(uid in rows for uid in card["basis"])
                         and (not card.get("spending_id") or card["spending_id"] == spending_id(state, now))):
-                    result["card"] = {k: v for k, v in card.items() if k not in ("links", "spending_id", "reminder_ref")}
+                    result["card"] = {k: v for k, v in card.items() if k not in ("links", "spending_id", "reminder_ref", "time_sensitive")}
                     result["card"]["delivery"] = state.get("receipts", {}).get(card.get("proposal"), {})
             return result
 
@@ -861,7 +872,7 @@ class Proactive:
                                 spending_id=card.get("spending_id")))
             # Preserve an unread page suggestion on an unchanged quiet review.
             previous = state.get("card")
-            if (not card and same and previous and previous.get("announce") is False
+            if (not card and same and previous and not previous.get("time_sensitive") and previous.get("announce") is False
                     and (not previous.get("spending_id") or previous["spending_id"] == budget)
                     and stamp < previous["expires"] and not due_research
                     and state["status"] == "ready" and all(k in rows for k in previous["basis"])):

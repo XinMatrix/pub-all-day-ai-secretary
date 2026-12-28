@@ -29,6 +29,8 @@ class Model:
     async def ask(self, instruction, context):
         await self.guard()
         self.calls.append((instruction, json.loads(json.dumps(context))))
+        if instruction == pr.TEMPORAL:
+            return dict(time_updates=[], consider=False)
         if instruction == pr.HORIZONS:
             return dict(daily=["公开工具", "开放数据"], explore=["花卉分拣的实际流程"])
         if instruction == pr.DISCOVER:
@@ -368,6 +370,8 @@ class Advice(unittest.IsolatedAsyncioTestCase):
         calls = []
         async def discover(instruction, context):
             await self.model.guard()
+            if instruction == pr.TEMPORAL:
+                return {}
             self.assertEqual(instruction, pr.DISCOVER)
             calls.append(instruction)
             ids = {r["text"]: k for k, r in context["records"].items()}
@@ -446,6 +450,8 @@ class Advice(unittest.IsolatedAsyncioTestCase):
                             balance_ids=[k for t, k in ids.items() if "工坊" in t],
                             projects=[project("展览", ["展览录音", "展览交付"]),
                                       project("工具", ["工具导入", "工具试用"])])
+            if instruction == pr.TEMPORAL:
+                return {}
             self.assertEqual(instruction, pr.PORTFOLIO)
             calls.append(context["now"])
             return dict(show=True, proof=context["focus"], goal="复用", horizon="本周",
@@ -520,6 +526,8 @@ class Advice(unittest.IsolatedAsyncioTestCase):
         self.enable()
         task = self.agent.plan.add("取回样品", self.now, self.owner)
         async def discover(instruction, context):
+            if instruction == pr.TEMPORAL:
+                return {}
             self.assertEqual(instruction, pr.DISCOVER)
             rows = context["records"]
             job = next(k for k, v in rows.items() if v["text"] == "取回样品")
@@ -581,6 +589,8 @@ class Advice(unittest.IsolatedAsyncioTestCase):
         calls = []
         async def discover(instruction, context):
             await self.model.guard()
+            if instruction == pr.TEMPORAL:
+                return {}
             self.assertEqual(instruction, pr.DISCOVER)
             calls.append(context)
             key = next(iter(context["ongoing"]), "")
@@ -817,6 +827,8 @@ class Advice(unittest.IsolatedAsyncioTestCase):
     async def test_tree_live_sources_and_private_lookup(self):
         self.enable()
         async def file(instruction, context):
+            if instruction == pr.TEMPORAL:
+                return {}
             self.assertEqual(instruction, pr.DISCOVER)
             uid, = context["memory_tree"]["to_file"]
             return dict(route="quiet", filings=[dict(id=uid, quote="打样", area="研发", topic="工坊",
@@ -937,6 +949,9 @@ class Advice(unittest.IsolatedAsyncioTestCase):
                     if isinstance(probe, Exception):
                         raise probe
                     return probe
+                if instruction == pr.TEMPORAL:
+                    self.assertEqual(set(context["records"]), set(rows))
+                    return {}
                 if instruction == pr.REVIEW:
                     self.assertEqual(context["recall"], dict(current=["L2"], found=["L1"], required=True))
                     self.assertNotIn("queries", str(context))
@@ -952,7 +967,7 @@ class Advice(unittest.IsolatedAsyncioTestCase):
         req = dict(need=True, anchor="L2", question="当时场地有何限制？", queries=["场地"])
         card, calls = await trial(["L2", "L1"], {"L2"}, req)
         self.assertTrue(card)
-        self.assertEqual(calls, [pr.DISCOVER, pr.RECALL, pr.REVIEW, pr.CHECK])
+        self.assertEqual(calls, [pr.DISCOVER, pr.RECALL, pr.TEMPORAL, pr.REVIEW, pr.CHECK])
         for proof in (["L1"], ["L2"]):
             card, calls = await trial(proof, {"L2"}, req)
             self.assertIsNone(card)
@@ -972,6 +987,9 @@ class Advice(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn("L0000", context[field])
                 self.assertNotIn("L0000", context["memory_tree"]["to_file"])
                 return dict(route="check", lookup=dict(queries=["仓库缺电","冷藏试点"]))
+            if instruction == pr.TEMPORAL:
+                self.assertIn("L0000", context["records"])
+                return {}
             self.assertEqual(instruction, pr.REVIEW)
             self.assertNotIn("memory_tree", context)
             self.assertNotIn("lookup", context["hypothesis"])
@@ -981,6 +999,100 @@ class Advice(unittest.IsolatedAsyncioTestCase):
             return dict(show=False)
         self.model.ask = ask
         card, _ = await pr.deliberate(self.model, self.now, records, [], {}, archive={"cursor": 50})
+        self.assertIsNone(card)
+
+    def test_memory_time_intervals_and_link_retraction(self):
+        rows = {"L1": dict(source="记忆", text="校友曾管礼堂"),
+                "L2": dict(source="记忆", text="交接后只能介绍"),
+                "L3": dict(source="记忆", text="已预约周五下午")}
+        saved = {}
+        tree = pr.Archive(rows, saved, set(), pr.clean)
+        clock = dt.datetime(2030, 1, 4, 12)
+        timeline = pr.Timeline(tree, clock)
+        event = dict(claim="使用时段", ids=["L3"], reason="收到使用凭据", status="confirmed",
+                     start="2030-01-04T14:00", end="2030-01-04T16:00")
+        access = dict(claim="校友审批", ids=["L1","L2"], reason="已交接", status="ended")
+        self.assertTrue(timeline.update([event, access], rows))
+        self.assertFalse(timeline.update([dict(access, ids=["L1"], status="confirmed"),
+                                          dict(event, end="2030-01-03"), dict(event, end="2030-02-30"),
+                                          dict(event, ids=["other"])], rows))
+        self.assertFalse(timeline.update([access], {"L1"}))
+        self.assertEqual(timeline.companions({"L1"}), ["L2"])
+        self.assertTrue(timeline.check({"L1"}, {"L1"})["incomplete"])
+        timing = timeline.check({"L3"}, rows.keys())
+        self.assertEqual(timing["hints"][0]["status"], "future")
+        self.assertFalse(timeline.permits(timing, "current", None))
+        self.assertEqual(timeline.deadline(timing, "2030-01-04T12:20"), "2030-01-04T12:20")
+        self.assertEqual(timeline.deadline(timing, "2030-01-04T16:00"), event["start"])
+        with self.assertRaises(ValueError):
+            timeline.deadline(timing, "2030-01-04T12:00")
+        self.assertTrue(timeline.permits(timing, "scheduled", event["start"]))
+        for bad in (None, "yesterday", "2030-01-04T14:30Z", "2030-01-04T13:59", event["end"]):
+            self.assertFalse(timeline.permits(timing, "scheduled", bad))
+        active = pr.Timeline(tree, clock + dt.timedelta(hours=2))
+        self.assertTrue(active.permits(active.check({"L3"}, rows.keys()), "current", None))
+        later = pr.Timeline(tree, clock + dt.timedelta(hours=4))
+        self.assertEqual(later.view({"L3"})[0]["status"], "expired")
+        self.assertFalse(later.permits(later.check({"L1"}, rows.keys()), "current", None))
+        for mode in ("revised", "withdrawn", "suppressed", "uncertain"):
+            updated = {k: v.copy() for k,v in rows.items()}
+            if mode == "withdrawn":
+                updated.pop("L2")
+            if mode == "revised":
+                updated["L2"]["text"] = "改为代班"
+            if mode == "uncertain":
+                updated["L2"]["uncertain"] = True
+            copy = pr.Archive(updated, dict(saved), {"L2"} if mode == "suppressed" else set(), pr.clean)
+            self.assertEqual(pr.Timeline(copy, clock).view({"L1"}), [])
+
+    async def test_time_requires_critic_and_expires_with_original_window(self):
+        self.enable()
+        self.lab.memory.save(dict(self.note, id="bd"*16, text="收到了访客凭证"), self.owner)
+        stop = (self.now + dt.timedelta(minutes=19)).replace(second=0, microsecond=0)
+        self.now = self.now.replace(microsecond=0)
+        original = self.model.ask
+        async def decide(instruction, context):
+            if instruction == pr.TEMPORAL:
+                return dict(consider=True, time_updates=[dict(claim="访客资格", status="confirmed",
+                    ids=list(context["records"]), reason="已确认", end=stop.isoformat(timespec="minutes"))])
+            if instruction == pr.CHECK:
+                self.assertEqual(context["time_links"][0]["status"], "confirmed")
+                return {"pass": True, "time_use": "current", "time_reason": "在有效时间内"}
+            if instruction == pr.DISCOVER:
+                return dict(route="quiet")
+            return await original(instruction, context)
+        self.model.ask = decide
+        await self.engine.cycle(self.now)
+        card = self.request()["card"]
+        self.assertAlmostEqual(card["expires"], stop.timestamp())
+        self.assertNotIn("time_sensitive", card)
+        self.lab.memory.save(dict(self.note, id="ac"*16, text="刚才通知取消了"), self.owner)
+        self.assertNotIn("card", self.request())
+        with self.assertRaises(ValueError):
+            self.request("accept", proposal=card["proposal"])
+
+    async def test_timeline_reopens_conflicting_source_and_blocks_unverified_use(self):
+        rows = dict(L1=dict(source="旧", text="我有会员卡"),
+                    L2=dict(source="变化", text="资格已经转让给亲戚了"),
+                    L3=dict(source="今天", text="准备出发"))
+        saved = {}
+        timeline = pr.Timeline(pr.Archive(rows, saved, set(), pr.clean), self.now)
+        timeline.update([dict(claim="会员资格", status="ended", reason="已转让", ids=["L1","L2"])], rows)
+        async def ask(instruction, context):
+            if instruction == pr.DISCOVER:
+                return dict(route="check", lookup=dict(anchor="L3", queries=["会员卡"]))
+            if instruction == pr.TEMPORAL:
+                self.assertIn("L2", context["records"])
+                return {}
+            if instruction == pr.CHECK:
+                self.assertEqual(context["time_links"][0]["status"], "ended")
+                return {"pass":True, "time_use":"current", "time_reason":"错误通过"}
+            self.assertIn("L2", context["records"])
+            return dict(show=True, topic="入场", advice="拿原会员卡。", why="曾有卡。", against="可能失效。",
+                        check="查看有效期", delivery="page", deep=False, proof=["L1","L3"])
+        self.model.ask = ask
+        with patch.object(pr, "review_window", return_value=(4,0)):
+            card, _ = await pr.deliberate(self.model, self.now, rows, [], {}, changed={"L3"}, archive=saved)
         self.assertIsNone(card)
 
     async def test_source_retracted(self):

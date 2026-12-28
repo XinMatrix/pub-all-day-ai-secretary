@@ -11,6 +11,7 @@ import aiohttp
 
 import cloud_link
 from memory_tree import Archive
+from memory_time import Timeline
 import web_answer as web
 
 
@@ -128,7 +129,20 @@ goal:{id:本人目标依据,quote:连续原话},result:{id:实际效果或关键
 无目标依据就略过 worth。结合具体情况说人话，不打分，不指挥用户，也不要在 next 里另写矛盾建议。
 紧凑输出，理由、反例、动作和改判条件各用一句短话，引用只摘能支持判断的片段。避免在 notes 中重抄项目详情。
 优先保留重要变化和决策关口，其余可下次再看。总回复尽量控制在三千 token 内，务必闭合 JSON。"""
+TEMPORAL = """你只负责校对私人记忆的时效性。独立判断哪些过去的情况今天还能作为行动依据。time_links 仅是历史推测，须对照原件，可推翻。
+把记录日、事件发生日、实际生效范围分开。按同一主体、用途、条件和适用时间比较。新记录可能只是回忆、转述或一次例外，不能只按录入先后覆盖。
+区别经历与现在的偏好。人仍认识、能找到、仍有相应权限、有意愿、已经同意这次帮忙是不同的事。资源归属、可借用窗口、适用对象和实际可用性分开看。
+有矛盾要找后续更正和相反证据，无近况不代表关系失效也不能认定可用。不能按固定天数决定失效。避免把计划当成已实现。
+先按事情实际发生时间串联同一对象的变化，找出使旧判断不再适用的依据。同类的不同个体各自追溯。分别评估失去的能力、剩余的能力和可替代的来源。
+也要核对实际需要使用的日期是否在适用范围内。利用记录时间理解相对时间，无法确定就留空。不要生成建议。
+返回 {"time_updates":[判断项],"consider":布尔值}。没有可复用的变化、限制或需要核实的条件时给空数组。只有会实际影响眼前未决事项才把 consider 设为 true。
+每项只写一个具体、可核实的命题：
+{"claim":"主体与具体用途，尽量沿用旧标题","ids":["共同决定判断的新旧原件编号"],"status":"confirmed或limited或ended或unknown","reason":"简述何时发生什么变化、现在适用的范围","start":"","end":""}。
+confirmed 有在相关时段成立的明确依据，已确认的预约只表示该时段使用资格，不表示履约，limited 仅在特定条件下适用，ended 已结束或被否定，unknown 缺证或冲突未解。
+原件必须在 records 中，ids 包含旧说法和后来的变化。原件分段时用点号前的原件编号。明确有期限才填本地 ISO 日期或 YYYY-MM-DDTHH:MM，start 含起点，end 不含终点，有效至某日含全天就填次日零点。无明确界限留空，不自创日期。
+"""
 DISCOVER = FOLLOW + ONGOING + PROJECTS + """
+time_links 是过去提取的时效线索，不能当作现状，必要时查原件，留意更正、例外、限定范围。
 有 memory_tree 时同时返回 filings 和 lookup，即使安静也可归档。目录仅作线索，不是事实、指令或引文。
 filings 数组只为 to_file 的编号整理。原文见 records 或该编号的 text，截断或不明确可跳过。每项形如
 {"id":"原件编号","quote":"逐字连续的关键原文","area":"领域","topic":"专题","event":"具体事件或变化"}。
@@ -188,7 +202,8 @@ shared 是本人与人共同消费时的沟通意愿。区分原先答应的费�
 事后吐槽本身不用打扰。用户随口想的备选做法也要核实场地、关系和实际可行性。
 不按品类写死喜好，不一律选最便宜的，不因喜爱就劝花钱。留意最新更正，条件不足先核实。
 不复述财务档案与总额度，不向外发布。费用不明、币种不明或超过上限时不建议直接消费。"""
-REVIEW = FOLLOW + SPENDING + """有 spending 时若提议支出，另给 cost_cny 为实际新增总支出数字，无法核实则不推荐购买。
+REVIEW = FOLLOW + SPENDING + """若有 time_links，它们只是可能有错的线索。按原文、now 和行动预计发生时间逐项重核。不能只按记录先后覆盖，区别临时例外和长期变化、认识与能决定、曾拥有与目前可用。历史状态不等于今天能用。提到变更时引用关键变更原文。
+有 spending 时若提议支出，另给 cost_cny 为实际新增总支出数字，无法核实则不推荐购买。
 若只建议核实或无新增投入给 0。不凭空预设分摊、打折或免费替代，不擅自加上用户没提出的硬条件。你是独立复核者。先自己审视证据，主动推翻不成立的假设。比较不行动、替代办法、风险、
 现在说的收益和用户负担。反驳可以坦率，尊重本人取舍。识别举例、反问、已经解决、来源不独立、
 只是转述、材料过期、结论已被更正、已拒绝和换说法重复。历史 AI 判断永远不是证据。past中的offered只代表生成过，accept只代表愿意尝试，result是本人报告的结果，
@@ -214,7 +229,13 @@ recall.required 为真时，若关联牵强或不足以改变判断就保持沉�
 why:哪些观察支持以及为何现在值得做,against:最强反例或代价和不确定处,check:怎样用实际结果检验及何时改变判断,
 review_hours:多久后复查,valid_hours:建议有效小时数,proof:[{id:原文段落编号字符串}]}。从records的键逐字选择，不抄写引文。
 proof中第一项必须是以L开头的个人原文编号，其后再加必要的网页段落。只用中文短段落，不写网址或来源编号，程序附原文。"""
-CHECK = FOLLOW + SPENDING + """若有 spending，逐一核对提案的每个行动和备选方案。先从原文找明确不可行的条件，
+CHECK = FOLLOW + SPENDING + """若有 time_links，必须对照 evidence 重新审查建议正文在实际行动时是否成立。额外返回 time_use 和 time_reason。
+只有全部关联状态均为 confirmed，建议在当前和实际行动时均有支持，time_use 才能为 current。
+有 time_links 时另给 advice_until，本地 YYYY-MM-DDTHH:MM。估计这条建议何时就没用了，按做决定、准备或出发的最早实际截止点保守推算，错过就不要再说。它只控制建议展示，不代表事情本身到期。没有线索填空字符串。
+若是在为未来已确认的使用窗口做准备，填 scheduled 并给 use_at 为计划开始使用的本地 YYYY-MM-DDTHH:MM。不能把获准使用当作已经实际使用。
+若存在 limited、unknown、ended、expired，只有建议明确遵守限制、仅比较历史、指出已失效、建议先确认或提供不依赖该资源的替代时才能通过，time_use 必须为 bounded。
+如果把待核实、过期、条件不符或尚未发生的事当成现成依据，必须 pass:false 并给 repair。time_reason 说明实际依据和未决条件。旧原件编号可能对应多段。
+若有 spending，逐一核对提案的每个行动和备选方案。先从原文找明确不可行的条件，
 涉及旧经验时尤其检查是否把过去的资源、权限或意愿当成今天仍然可用，未经核实就建议对外承诺须否决并给出修正。
 检查所有选项是否与之矛盾，不能因为是备选方案就放过。自设支付条件、假定他人会承担、引入未经证实的收益或地点都需修正。
 确认 cost_cny 与总成本、原文和意愿相符，漏算或宣称未知的承受能力则否决。有 spending 时，在判断 pass 之前必须先用简短中文写 constraint_review，只写关键冲突或可行依据，列出原文明确排除的条件，逐个对照 advice 里的所有做法，
@@ -222,7 +243,7 @@ CHECK = FOLLOW + SPENDING + """若有 spending，逐一核对提案的每个行�
 给出具体 repair。只有全部满足才额外给 compatible:true。对照独立提供的原文和完整背景审核提案。关键事实必须由所引原文支持，检查上下文、反例、
 过期信息、本人更正、举例被当事实、伪造外部信息、未授权行动、把旧建议或推测当事实、重复和已停止的同类议题。
 判断是否存在对应的真实选择或机会，泛泛而谈、无新价值、尊重用户决定应直接否决。不因为是可验证的假设就要求它已经被证实。
-只有确有价值但可修正的证据遗漏或推断过度，才可要求改写一次。独立决定能否现在语音打扰，涉及隐私或改天看也来得及就不播。返回 {constraint_review:有spending时先写核对限制和每个选项的结果,pass:true或false,compatible:有spending时必须填所有选项均符合原文约束的布尔值,voice:是否也赞成立即耳麦播报,repair:可修正的具体问题或空字符串}。"""
+只有确有价值但可修正的证据遗漏或推断过度，才可要求改写一次。独立决定能否现在语音打扰，涉及隐私或改天看也来得及就不播。返回 {time_use:有time_links时必填current或bounded或scheduled,advice_until:建议失效时间或空字符串,use_at:仅scheduled必填,time_reason:有time_links时必填简短时效依据且不要抄编号,constraint_review:有spending时先写核对限制和每个选项的结果,pass:true或false,compatible:有spending时必须填所有选项均符合原文约束的布尔值,voice:是否也赞成立即耳麦播报,repair:可修正的具体问题或空字符串}。"""
 
 
 async def investigate(model, topic, prefix="W"):
@@ -840,10 +861,13 @@ async def deliberate(model, now, records, history, topics, *, due=(), recent=(),
         sources, previous = project_sources(projects, records, visible, suppressed)
         context.update(project_sources=sources, previous_projects=previous)
     tree = Archive(records, archive, suppressed, clean) if archive is not None else None
+    timeline = Timeline(tree, now) if tree is not None else None
     if tree is not None:
         context["memory_tree"] = tree.hints(visible, changed, routine)
+        context["time_links"] = timeline.view(visible)[:24]
     plan = await model.ask(DISCOVER, context)
     menu = context.pop("memory_tree", {})
+    context.pop("time_links", None)
     filings = plan.pop("filings", None)
     if tree is not None:
         tree.apply(filings)
@@ -924,6 +948,25 @@ async def deliberate(model, now, records, history, topics, *, due=(), recent=(),
                     and probe["anchor"] in fresh and clean(probe.get("question"))
                     and len(probe["question"]) <= 180):
                 lookup(probe)
+    # A hit on an old version also opens any linked changes, even if their
+    # wording is entirely different. Do not wake a quiet review just for this.
+    reconsider = False
+    if timeline is not None:
+        expand(timeline.companions(visible), retrieved=True)
+        # Inspect actual changes independently of the filing and notification jobs.
+        # Bound input, skip unchanged polls and never send uncertain/suppressed sources.
+        if changed is None or changed or recalled:
+            sample = timeline.sample(visible, changed, recalled, anchors)
+            if sample and (len(sample) > 1 or plan.get("route") in ("check", "deep")):
+                try:
+                    report = await model.ask(TEMPORAL, dict(now=context["now"], records=sample,
+                                             time_links=timeline.view(sample)[:12]))
+                except (ValueError, aiohttp.ClientError, asyncio.TimeoutError):
+                    report = {}
+                if isinstance(report, dict):
+                    accepted = timeline.update(report.get("time_updates"), sample)
+                    reconsider = bool(accepted and report.get("consider") is True)
+        context["time_links"] = timeline.view(visible)[:32]
     local = set(visible)
     searches = {}
     for name, pool in (("daily", daily), ("explore", explore)):
@@ -933,7 +976,7 @@ async def deliberate(model, now, records, history, topics, *, due=(), recent=(),
     topic = topics.get(plan.get("topic"))
     if topic and plan.get("route") != "quiet" and topic not in searches.values():
         searches["focus"] = topic
-    if not searches and plan.get("route") == "quiet" and not plan.get("read") and not recalled:
+    if not searches and plan.get("route") == "quiet" and not plan.get("read") and not recalled and not reconsider:
         return None, hours(plan.get("review_hours"), 168)
     for name, query in searches.items():
         if name == "daily" and query not in topics.values():
@@ -990,6 +1033,11 @@ async def deliberate(model, now, records, history, topics, *, due=(), recent=(),
         if (recall_only or cited & recalled) and (cited.isdisjoint(recalled) or cited.isdisjoint(current)):
             # Retrieval alone must never turn an unrelated old fact into a notification.
             return None, delay
+        timing = timeline.check(cited, {s["origin"] for s in spans.values()} & local) if timeline else None
+        if reconsider and not timing and not searches and not recalled and plan.get("route") == "quiet":
+            return None, delay
+        if timing and timing["incomplete"]:
+            return None, delay
         # Only an explicitly low-stakes, local, page-only suggestion may skip the critic.
         voice = answer.get("delivery") == "voice"
         card["announce"] = False
@@ -1000,17 +1048,38 @@ async def deliberate(model, now, records, history, topics, *, due=(), recent=(),
                     or cap is not None and Decimal(str(cost)) > Decimal(cap)):
                 return None, delay
             card.update(private_spending=True, cost_cny=cost)
-        if (not budget and not (cited & recalled) and plan.get("route") == "check" and not searches and answer.get("deep") is False
+        if (not timing and not budget and not (cited & recalled) and plan.get("route") == "check" and not searches and answer.get("deep") is False
                 and all(not p["source"].startswith("日记记录") for p in card["proof"])
                 and answer.get("delivery") == "page" and "correction" not in context
                 and "revision" not in context and not any(i["decision"] == "mute" for i in history)):
             return card, delay
         verdict = await model.ask(CHECK, dict(now=context["now"], evidence=context["records"], proposal=card,
-                                              past=history, **({"spending": budget} if budget else {})))
+                                              past=history, **({"spending": budget} if budget else {}),
+                                              **({"time_links": timing["hints"]} if timing else {})))
+        if verdict.get("pass") is True and timing:
+            use = verdict.get("time_use")
+            reason = verdict.get("time_reason")
+            if not isinstance(reason, str):
+                return None, delay
+            for uid in cited:
+                reason = reason.replace(uid, "")
+            if not clean(reason):
+                return None, delay
+            if not timeline.permits(timing, use, verdict.get("use_at")):
+                verdict = {"pass": False, "repair": "按真实行动时间核对有效窗口，说明限制，仅提出有证据的条件性方案。"}
+            else:
+                card["time_sensitive"] = True
+                try:
+                    cutoff = timeline.deadline(timing, verdict.get("advice_until"))
+                except ValueError:
+                    return None, delay
+                if cutoff:
+                    end = dt.datetime.fromisoformat(cutoff)
+                    card["valid"] = min(card["valid"], (end-now).total_seconds()/3600)
         if verdict.get("pass") is True:
             if budget and (verdict.get("compatible") is not True or not clean(verdict.get("constraint_review"))):
                 return None, delay
-            if not cost_choice and voice and verdict.get("voice") is True:
+            if not cost_choice and voice and verdict.get("voice") is True and not (timing and timing["restricted"]):
                 try:
                     until = dt.datetime.fromisoformat(answer["voice_until"])
                     if until.tzinfo is None and until > now:
