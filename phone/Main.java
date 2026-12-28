@@ -264,12 +264,12 @@ public class Main extends LocalPage {
             boolean chosen=selected.containsKey(entry.optString("caption"));
             row.bubble.setBackground(answer?null:surface(chosen?"#504376":highlighted?"#524074":"#29283A",19));
             row.bubble.setPadding(dp(answer?3:16),dp(11),dp(answer?3:16),dp(11));
-            boolean details=entry.has("sources") || entry.has("detail");
+            boolean details=entry.has("sources") || entry.has("detail") || entry.has("reading");
             java.time.ZoneId zone=java.time.ZoneId.systemDefault();
             String stamp=entry.has("at")?ChatTime.format(entry.optLong("at"),java.time.LocalDate.now(zone),zone):"";
             String body=entry.optString("text");
             if(!answer && entry.has("caption")) body=body.replaceFirst("[。？?.]+\\s*$","");
-            String hint=entry.has("sources")?"查看详情与出处":"展开全文";
+            String hint=entry.has("reading")?"打开电脑资料页":entry.has("sources")?"查看详情与出处":"展开全文";
             if(entry.has("sources")){
                 java.util.ArrayList<SourceLink> refs=SourceLink.parse(entry.optString("sources"));
                 if(refs.size()==1 && SourceLink.clean(entry.optString("sources")).isEmpty()){
@@ -511,6 +511,8 @@ public class Main extends LocalPage {
                 returnToAnswer();
             } else if(!row.optBoolean("answer")){
                 showSpeech(row);
+            } else if(row.has("reading")){
+                openReading(row.optString("reading"));
             } else if(row.has("detail") || row.has("sources")){
                 String full=row.optString("detail");
                 if(full.isEmpty() && row.optString("sources").startsWith("[voice/"))full=row.optString("text");
@@ -955,6 +957,61 @@ public class Main extends LocalPage {
         }
         privateDialog=prompt("note","记忆依据").setView(page).setPositiveButton("关闭",null).create();
         privateDialog.show();
+    }
+
+    // The opaque link works only through the paired TLS connection.
+    private void openReading(String token){
+        if(!token.matches("[a-f0-9]{32}") || !Assistant.unlocked(this))return;
+        long screen=Assistant.screen;
+        if(privateDialog!=null)privateDialog.dismiss();
+        AlertDialog dialog=prompt("note","电脑资料页").setMessage("正在连接电脑…")
+            .setNegativeButton("关闭",null).setPositiveButton("刷新",(d,w)->openReading(token)).create();
+        privateDialog=dialog;
+        dialog.show();
+        fetchReading(token,dialog,screen,SystemClock.elapsedRealtime()+60000);
+    }
+
+    private void fetchReading(String token, AlertDialog dialog, long screen, long deadline){
+        if(!dialog.isShowing() || dialog!=privateDialog || screen!=Assistant.screen
+                || !Assistant.visible || !Assistant.unlocked(this))return;
+        new Thread(()->{
+            org.json.JSONObject response;
+            try{
+                response=Today.call(getApplicationContext(),new org.json.JSONObject().put("op","reading").put("token",token));
+            }catch(Exception e){response=new org.json.JSONObject();}
+            final org.json.JSONObject result=response;
+            runOnUiThread(()->{
+                if(!dialog.isShowing() || dialog!=privateDialog || screen!=Assistant.screen
+                        || !Assistant.visible || !Assistant.unlocked(this))return;
+                String state=result.optString("state");
+                if(!"ready".equals(state) || result.optString("html").isEmpty()){
+                    if("pending".equals(state) && SystemClock.elapsedRealtime()<deadline){
+                        dialog.setMessage("电脑正在整理，完成后会自动显示。");
+                        history.postDelayed(()->fetchReading(token,dialog,screen,deadline),2500);
+                        return;
+                    }
+                    dialog.setMessage("pending".equals(state)?"电脑还在整理，稍后点刷新。":
+                        "missing".equals(state)?"没有找到完成的网页，请让秘书重新整理。":"暂时连不上电脑，请稍后刷新。");
+                    return;
+                }
+                dialog.dismiss();
+                android.webkit.WebView page=new android.webkit.WebView(this);
+                android.webkit.WebSettings opts=page.getSettings();
+                opts.setJavaScriptEnabled(false);
+                opts.setAllowFileAccess(false);
+                opts.setAllowContentAccess(false);
+                opts.setBlockNetworkLoads(true);
+                opts.setCacheMode(android.webkit.WebSettings.LOAD_NO_CACHE);
+                page.setWebViewClient(new android.webkit.WebViewClient(){
+                    @Override public boolean shouldOverrideUrlLoading(android.webkit.WebView w,android.webkit.WebResourceRequest r){return true;}
+                });
+                privateDialog=prompt("note","电脑资料页").setView(page).setPositiveButton("关闭",null).create();
+                privateDialog.setOnDismissListener(d->page.destroy());
+                privateDialog.show();
+                page.loadData(android.util.Base64.encodeToString(result.optString("html").getBytes(
+                    java.nio.charset.StandardCharsets.UTF_8),android.util.Base64.NO_WRAP),"text/html","base64");
+            });
+        },"secretary-reading").start();
     }
 
     private void showSources(String detail,String sources,org.json.JSONObject basis){

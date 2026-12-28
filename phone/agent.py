@@ -261,7 +261,7 @@ class Agent:
             return dict(items=items, daily=daily, active=state["active"], notice=state.get("notice", ""),
                         brief=briefing(rows, now)[:1600], **self.diagnostics())
 
-    async def session(self, reader, writer):
+    async def session(self, reader, writer, read_page=None):
         if self.busy or self.halt.is_set():
             writer.write(b"BUSY\n")
             return
@@ -273,7 +273,11 @@ class Agent:
             try:
                 if len(raw) > 4096:
                     raise ValueError()
-                result = await asyncio.to_thread(self.request, json.loads(raw))
+                req = json.loads(raw)
+                if req.get("op") == "reading" and read_page and set(req) == {"op", "token"}:
+                    result = await asyncio.to_thread(read_page, req["token"])
+                else:
+                    result = await asyncio.to_thread(self.request, req)
             except Exception:
                 # Neither provider errors nor invalid inputs are echoed or logged.
                 result = {"error": True}

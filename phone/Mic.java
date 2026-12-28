@@ -659,7 +659,9 @@ public class Mic extends Service {
                     if(event.has("answer") && !leaving){
                         String reply=event.getString("answer");
                         String spoken=event.optString("brief",reply);
-                        SpeechLog.append(this,true,reply,recordMode);
+                        String reading=event.optString("reading");
+                        if(reading.matches("[a-f0-9]{32}"))SpeechLog.reading(this,reply,recordMode,reading);
+                        else SpeechLog.append(this,true,reply,recordMode);
                         ui.post(()->{
                             if (finished || leaving || token!=generation) return;
                             if(!event.optBoolean("left_chat") && Assistant.draft==null && !Assistant.sending) Assistant.clear();

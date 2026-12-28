@@ -51,6 +51,10 @@ final class SpeechLog {
         write(context,answer,text,keep,key,"","","",null);
     }
 
+    static void reading(Context context,String answer,boolean keep,String reading){
+        write(context,true,answer,keep,null,"","",reading,null);
+    }
+
     static void caption(Context context,String text,boolean keep,String key,String uid){
         write(context,false,text,keep,key,"","",uid,null);
     }
@@ -99,6 +103,7 @@ final class SpeechLog {
                     if(!speaker.isEmpty())row.put("speaker",speaker);
                 }
                 if(keep && uid.matches("[a-f0-9]{16}"))row.put("sourceUid",uid);
+                if(answer && uid.matches("[a-f0-9]{32}"))row.put("reading",uid);
                 if(!detail.isEmpty())row.put("detail",detail);
                 if(!sources.isEmpty())row.put("sources",sources);
                 if(basis!=null && basis.optJSONArray("entries")!=null && basis.toString().length()<=4096)

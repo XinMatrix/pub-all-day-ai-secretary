@@ -344,10 +344,27 @@ async def discuss(client, key, messages, plan, usage=None, counts=None):
     return await asyncio.wait_for(generate(), timeout=11)
 
 
-async def classify(client, key, messages, addressed, speaker, context, usage=None, counts=None, background=None, follow_state=None, pc_state=None, style=""):
+LISTENING = """
+现在是手机麦克风或耳机实时听答。不要等对方说陪聊才自然接话。根据当前目的选择合适的口头信息量。
+公共知识问组成、类别、分工、结构概览时，必须用以下专用格式。不要直接写答案，对方只听名称就够了。
+{"recipient":"assistant","scope":"direct","kind":"overview","say":"","subject":"主题或适用范围","items":["大类名称","大类名称"],"offer":"phone"}
+items 用最上层的大类名称，没有职责描述、举例、子类或解释。零件多也要归纳成几个系统，不罗列细目。subject 是简短名词，不含数量。若分类只对某种常见型号或类型成立，subject 要带上该限定。
+offer 只选一个。phone 表示可以给手机整理详情；本人明确说在电脑旁用 near；明确不在电脑旁用 away。只想听名字、明确要简短、开车、话题简单或无需补充用 none。
+要求详细口述或解释其中一项，按问题难度用 discuss 或 request。操作、个人资料、实时搜索、危险情况不得用 overview。
+仅限本人明确请求把独立的知识主题做成网页给自己看，使用 reading_new。没有主题或不知所指应澄清。不要把要求讲详细等同于制作网页。
+如果输入有“上轮资料主题”，本人这句明确说要把刚才的内容整理成网页，用 reading_previous。
+只有上轮实际口头询问过做网页时，明确同意用 reading_yes，拒绝用 reading_no。仅有屏幕提示时，单纯应声不能开始任务。
+改问新问题正常回答，迟疑、转述、假设、附带新条件不算授权。
+制作、同意、拒绝用普通四字段且 say 留空。制作网页不能用于搜索、打开外站、发送给他人、操作电脑或处理文件。
+"""
+
+
+async def classify(client, key, messages, addressed, speaker, context, usage=None, counts=None, background=None, follow_state=None, pc_state=None, style="", offered=False):
     data = {"本句有呼叫": addressed, "声音": speaker or "未知", "前文": messages[:-1],
             "当前一句": messages[-1]["content"], "手机状态": context,
             "当地时间": dt.datetime.now().astimezone().isoformat(timespec="minutes")}
+    if offered:
+        data["上轮资料主题"] = "口头询问过是否做网页" if offered == "asked" else "仅有屏幕提示，不能凭应声做网页"
     if speaker == "self" and style in STYLES.values():
         data["本人指定的默认交流习惯"] = style
     if pc_state is not None:
@@ -358,7 +375,7 @@ async def classify(client, key, messages, addressed, speaker, context, usage=Non
         data["前一段背景"] = background
     payload = {"model": "deepseek-flash", "thinking": {"type": "disabled"}, "temperature": 0,
                "max_tokens": 256, "response_format": {"type": "json_object"},
-               "messages": [{"role": "system", "content": RULES + (TASK_RULES if pc_state is not None else "")},
+               "messages": [{"role": "system", "content": RULES + (TASK_RULES if pc_state is not None else "") + LISTENING},
                             {"role": "user", "content": json.dumps(data, ensure_ascii=False)}]}
     async with cloud_link.post(client, "https://api.deepseek.com/chat/completions",
                                {"Authorization": "Bearer "+key}, lambda: {"json": payload}) as response:
@@ -371,6 +388,24 @@ async def classify(client, key, messages, addressed, speaker, context, usage=Non
     obj = json.loads(choice["message"]["content"], object_pairs_hook=_unique_fields)
     if not isinstance(obj, dict) or obj.get("recipient") != "assistant" or obj.get("scope") != "direct":
         return "unknown", ""
+    if obj.get("kind") == "reading_new" and isinstance(obj.get("subject"), str):
+        # A title is not authority to change the topic. Only the user's
+        # original utterance is sent to the page generator.
+        obj.pop("subject")
+    if obj.get("kind") == "overview":
+        parts = obj.get("items")
+        subject = obj.get("subject")
+        offer = obj.get("offer")
+        if (set(obj) != {"recipient","scope","kind","say","subject","items","offer"}
+                or offer not in ("phone","near","away","none") or not isinstance(obj["say"], str)
+                or not isinstance(parts, list) or not 1 < len(parts) <= 24
+                or any(not isinstance(s, str) or not s.strip() or len(s)>48 or "://" in s
+                       for s in [subject, *parts]) or len(set(parts)) != len(parts)):
+            return "unknown", ""
+        from conversation import spoken_number
+        names = "、".join(parts[:-1]) + "和" + parts[-1]
+        text = f"{subject.strip()}大致分{spoken_number(len(parts))}类，{names}。"
+        return ("overview" if offer == "phone" else "overview_"+offer), text
     if obj.get("kind") == "style":
         if (speaker != "self" or background or obj.get("quote") != messages[-1]["content"]
                 or set(obj) != {"recipient","scope","kind","say","preference","quote"}
@@ -403,6 +438,8 @@ async def classify(client, key, messages, addressed, speaker, context, usage=Non
     if kind == "request" and question:
         # Never execute or speak a conflicting draft. Re-answer without tools.
         return "discuss", dict(depth="复核", length="自然")
+    if (kind == "reading_yes" and offered != "asked") or (kind == "reading_previous" and not offered):
+        return "unknown", ""
     if bool(question) != (kind in ("clarify", "talk")):
         raise ValueError("inconsistent")
     if kind in ("power", "charge", "place"):
@@ -422,7 +459,7 @@ def status_reply(kind, context):
     return f"手机还有{level}%的电。"
 
 
-async def route(messages, addressed, speaker, path, think, valid, now=None, background=None, follow=None, pc_task=None, discussion=None):
+async def route(messages, addressed, speaker, path, think, valid, now=None, background=None, follow=None, pc_task=None, discussion=None, reading=None):
     prompt = messages[-1]["content"]
     quiet = Decision("ignore", "", prompt)
     if speaker == "different" or not valid():
@@ -488,6 +525,20 @@ async def route(messages, addressed, speaker, path, think, valid, now=None, back
                 return quiet
             # Returning a final reply here bypasses every lookup and action.
             return question if isinstance(question, Decision) and question.prompt == prompt else quiet
+        if kind == "overview_none":
+            return Decision("reply", question, prompt) if addressed or any(m["role"] == "assistant" for m in messages) else quiet
+        if kind in ("overview", "overview_near", "overview_away", "reading_yes", "reading_previous", "reading_no", "reading_new"):
+            if not addressed and not any(m["role"] == "assistant" for m in messages):
+                return quiet
+            if question and "://" in question:
+                return quiet
+            if partial or background or not reading or speaker != "self":
+                if kind.startswith("overview") and question:
+                    return Decision("reply", question, prompt)
+                if kind == "reading_new" and not partial and not background:
+                    return Decision("reply", "没能确认本人或电脑连接，这次没生成网页。", prompt)
+                return quiet
+            return reading(kind, question)
         if kind == "style":
             if (partial or speaker != "self" or background or question not in STYLES
                     or not (addressed or any(m["role"] == "assistant" for m in messages))):

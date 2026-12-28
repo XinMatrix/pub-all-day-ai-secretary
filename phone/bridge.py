@@ -22,6 +22,7 @@ from pathlib import Path
 import aiohttp
 import skills80
 import voice_turn
+import reading_pages
 import information_value
 import transcript_polish as polish
 from planner import SpokenTasks
@@ -149,6 +150,8 @@ async def deliver_reply(emit, decision):
     # The transcript can have a visual appendix. Conversation history and
     # playback get only the complete answer the person was meant to hear.
     extra = {"screen": decision.screen} if decision.screen else {}
+    if decision.reading:
+        extra["reading"] = decision.reading
     await emit("回答 · " + decision.reply, decision.reply, **extra)
 
 
@@ -247,6 +250,7 @@ class Lab:
         self.sync_counts = collections.Counter()
         self.memory_audit_path = None
         self.root = root
+        self.pages = reading_pages.Pages(root)
         self.voice_usage = VoiceUsage(root)
         self.meter = meter
         self.services = None
@@ -862,7 +866,12 @@ class Lab:
                 return
             if self.phone and mode == b"agent/1":
                 if self.agent:
-                    await self.agent.session(reader, writer)
+                    page_owner = owner_id(self.phone)
+                    def read_page(token):
+                        if self.phone and owner_id(self.phone) == page_owner:
+                            return self.pages.get(page_owner, token)
+                        return {"error": True}
+                    await self.agent.session(reader, writer, read_page)
                     await writer.drain()
                 return
             if self.phone and mode in speaker_live.MODES:
@@ -1045,8 +1054,10 @@ class Lab:
                 os.getenv("SECRETARY_LIVE_MODELS") else None)
         preview = asyncio.create_task(live.run()) if live else None
 
-        async def emit(text, answer=None, *, screen=""):
+        async def emit(text, answer=None, *, screen="", reading=""):
             msg = {"text": text}
+            if reading:
+                msg["reading"] = reading
             if answer:
                 from quiet_reply import brief
                 msg["answer"] = answer + ("\n\n" + screen if screen else "")
@@ -1107,6 +1118,7 @@ class Lab:
             prior_generation = 0
             follow_session = voice_turn.FollowSession()
             tasks = SpokenTasks()
+            page_offers = reading_pages.Offers()
             follow_clip = None
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20, connect=5), trust_env=False) as client:
                 while True:
@@ -1114,6 +1126,7 @@ class Lab:
                     if turn != prior_generation:
                         aside = standalone_wake = follow_session.pending = None
                         tasks = SpokenTasks()
+                        page_offers.pending = None
                         prior_generation = turn
                     processing = True
                     ts = time.monotonic()
@@ -1235,19 +1248,35 @@ class Lab:
                                 await asyncio.to_thread(permitted)
                             return await follow_session.handle(kind, epoch, messages, voice_owner,
                                 engine, DeepSeek(self, client, guard), current)
+                        previous_page = page_offers.begin(epoch, clip_id, messages, speaker, background)
+                        recent = False
+
                         async def think():
+                            nonlocal recent
                             context = await self.voice_snapshot.for_turn(voice_owner)
+                            recent = reading_pages.pc_recent(context)
                             style = await voice_turn.preferred_style(clock_file, speaker)
                             if not current():
                                 return "unknown", ""
                             return await voice_turn.classify(client, self.key, messages, addressed, speaker,
-                                                           context, measured, token_counts, background, follow_state, pc_state, style)
+                                                           context, measured, token_counts, background, follow_state, pc_state, style,
+                                                           offered=("asked" if page_offers.asked else "screen")
+                                                           if previous_page else "")
                         async def discussion(plan):
                             return await voice_turn.discuss(client, self.key, messages, plan, measured, token_counts)
 
+                        def reading(kind, answer):
+                            def submit(topic):
+                                return self.pages.start(voice_owner, topic, lambda t: reading_pages.compose(
+                                    self.key, t, self.usage, token_counts))
+                            return page_offers.respond(kind, answer, epoch=epoch, clip=clip_id,
+                                prompt=messages[-1]["content"], previous=previous_page, recent=recent,
+                                available=bool(current() and self.agent and self.key and voice_owner),
+                                submit=submit)
+
                         decision = await voice_turn.route(messages, addressed, speaker, clock_file, think, current,
                                                           background=background, follow=follow, pc_task=pc_task,
-                                                          discussion=discussion)
+                                                          discussion=discussion, reading=reading)
                         if not task_turn:
                             tasks.pending = tasks.last = None
                         follow_clip = clip_id
@@ -1455,7 +1484,7 @@ class Lab:
                         # Do not send device search results, tool output or drafts in later prompts.
                         return Decision("reply", "已转交设备处理，结果以设备回执为准。", messages[-1]["content"])
 
-                    async def deliver(text, answer=None, *, screen=""):
+                    async def deliver(text, answer=None, *, screen="", reading=""):
                         nonlocal displayed, speaker
                         if captions and text.startswith("转写 · "):
                             # Even when a later wake/cut invalidates a command, keep the speech record.
@@ -1499,7 +1528,7 @@ class Lab:
                                     if review_session:
                                         review_session.reply(answer, stamp)
                                     self.metrics.update(voice_status="已回答", voice_error="")
-                                await emit(text, answer, screen=screen)
+                                await emit(text, answer, screen=screen, reading=reading)
                         if path and text.startswith("转写 · "):
                             try:
                                 await asyncio.to_thread(self.archive.transcript, path, text[5:])
@@ -1800,6 +1829,24 @@ class Lab:
             raise web.HTTPForbidden()
         headers = {"Cache-Control": "no-store", "X-Frame-Options": "DENY",
                    "Content-Security-Policy": "default-src 'self'; img-src 'self' blob:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"}
+        if request.path == "/reading" or request.path.startswith("/reading/"):
+            if not self.phone or not self.phone.file.is_file():
+                raise web.HTTPNotFound()
+            owner = owner_id(self.phone)
+            if request.path == "/reading":
+                body = await asyncio.to_thread(self.pages.index, owner)
+            else:
+                token = request.path[len("/reading/"):]
+                if not re.fullmatch("[a-f0-9]{32}", token):
+                    raise web.HTTPNotFound()
+                row = await asyncio.to_thread(self.pages.get, owner, token)
+                if row["state"] != "ready":
+                    raise web.HTTPNotFound()
+                body = row["html"]
+            if not self.phone or owner_id(self.phone) != owner:
+                raise web.HTTPNotFound()
+            headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
+            return web.Response(text=body, content_type="text/html", headers=headers)
         if request.path in ("/services", "/services-data"):
             svc = getattr(self, "services", None)
             if not svc:
@@ -2197,6 +2244,10 @@ class Lab:
                 pass
         finally:
             self.stop.set()
+            pending_pages = list(self.pages.jobs.values())
+            for job in pending_pages:
+                job.cancel()
+            await asyncio.gather(*pending_pages, return_exceptions=True)
             if thinking:
                 thinking.cancel()
                 await asyncio.gather(thinking, return_exceptions=True)
