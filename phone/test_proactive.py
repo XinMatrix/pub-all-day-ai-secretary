@@ -91,6 +91,136 @@ class Advice(unittest.IsolatedAsyncioTestCase):
     def enable(self, enabled=True, files=False, topics=None):
         return self.request("configure", enabled=enabled, files=files, topics=topics or [])
 
+    async def test_delivery_receipts_do_not_act_or_change_revision(self):
+        self.enable()
+        await self.engine.cycle(self.now)
+        first = self.request()
+        token = first["card"]["proposal"]
+        self.assertFalse(first["card"]["delivery"])
+        for event in ("visible", "visible", "details"):
+            self.assertTrue(self.request("receipt", proposal=token, event=event)["recorded"])
+        self.assertFalse(self.request("receipt", proposal="wrong", event="visible")["recorded"])
+        self.assertFalse(self.request("receipt", proposal=token, event="playing")["recorded"])
+        self.assertEqual(first["rev"], self.request()["rev"])
+        self.assertEqual(set(self.request()["card"]["delivery"]), {"visible", "details"})
+        with self.assertRaises(ValueError):
+            self.request("accept", proposal="wrong")
+        self.assertFalse(self.request().get("tracking"))
+        self.request("accept", rev=first["rev"], proposal=token)
+        state = self.engine.load(self.owner)[1]
+        past = pa.history(state, pa.collect(self.lab, self.owner, self.now, False))
+        self.assertEqual([i["decision"] for i in past], ["offered", "accept"])
+        self.assertEqual([i["proposal"] for i in past], [token, token])
+        self.assertIn("details", past[0]["delivery"])
+        self.assertFalse(self.agent.plan.load()["added"])
+        self.enable(False)
+        self.assertFalse(self.request("receipt", proposal=token, event="visible")["recorded"])
+
+    async def test_delivery_voice_is_not_acceptance(self):
+        self.enable()
+        ask = self.model.ask
+        async def respond(instruction, context):
+            result = await ask(instruction, context)
+            if instruction == pr.REVIEW:
+                result.update(delivery="voice", voice_until=(self.now+dt.timedelta(hours=2)).isoformat())
+            if instruction == pr.CHECK:
+                result["voice"] = True
+            return result
+        self.model.ask = respond
+        await self.engine.cycle(self.now)
+        card = self.request()["card"]
+        for event in ("queued", "playing", "interrupted"):
+            self.request("receipt", event=event, proposal=card["proposal"])
+        self.request("later", proposal=card["proposal"])
+        state = self.engine.load(self.owner)[1]
+        past = pa.history(state, pa.collect(self.lab, self.owner, self.now, False))
+        self.assertTrue("interrupted" in past[0]["delivery"])
+        self.assertNotIn("ended", past[0]["delivery"])
+        self.assertEqual([x["decision"] for x in past], ["offered", "later"])
+
+    def budget(self, **changes):
+        data = dict(cash="1250.40", essential="310.10", due="200.20", reserve="500.10",
+                    assets="80007", debt="90001", expected="7200", prioritize="留给共同创作",
+                    economize="普通耗材够用就行", exceptions="有特定要求另看", shared="先问有谁要参加",
+                    until=(self.now.date()+dt.timedelta(days=3)).isoformat(),
+                    share_limit=False, share_values=False)
+        return dict(data, **changes)
+
+    def test_finance_headroom_and_unknowns(self):
+        today = self.now.date()
+        calc = lambda **kw: pa.finance_result(pa.finance_profile(self.budget(**kw), today), today, "240.01")
+        self.assertEqual(calc()["over"], "0.01")
+        self.assertEqual(calc(limit="110")["available"], "110.00")
+        self.assertEqual(calc(cash="0")["shortfall"], "1010.40")
+        self.assertEqual(calc(debt="0", assets="0", expected="0")["available"], "240.00")
+        self.assertNotIn("available", calc(due=""))
+        self.assertEqual(calc(due="", limit="100")["available"], "100.00")
+        for bad in ("-5", "3.001", "NaN", "1e3", False, 9, None):
+            with self.assertRaises(ValueError):
+                calc(limit=bad)
+
+    async def test_finance_private_storage_and_consent(self):
+        self.enable()
+        data = self.budget()
+        self.assertEqual(self.request("preview_finance", data=data, finance_rev="", price="200")["remaining"], "40.00")
+        self.assertFalse(self.request("finance")["data"])
+        saved = self.request("save_finance", finance_rev="", data=data)
+        self.assertNotIn("80007", str(self.request()))
+        self.assertNotIn(data["prioritize"], str(self.request()))
+        path, state = self.engine.load(self.owner)
+        self.assertNotIn(data["prioritize"].encode(), path.read_bytes())
+        self.assertEqual(pa.spending_summary(state, self.now), {})
+        with self.assertRaises(ValueError):
+            self.request("save_finance", finance_rev="", data=data)
+        for amounts, values in ((True, False), (False, True), (True, True)):
+            data.update(share_limit=amounts, share_values=values)
+            saved = self.request("save_finance", finance_rev=saved["finance_rev"], data=data)
+            _, state = self.engine.load(self.owner)
+            summary = pa.spending_summary(state, self.now)
+            self.assertEqual("max_cny" in summary, amounts)
+            self.assertEqual("prioritize" in summary, values)
+            self.assertEqual("shared" in summary, values)
+            self.assertFalse(set(summary).intersection(pa.MONEY))
+            self.assertFalse(pa.spending_summary(state, self.now + dt.timedelta(days=5)))
+        self.assertFalse(self.model.calls)
+
+    async def test_spending_review_boundaries(self):
+        self.enable(topics=["共享实验室"])
+        saved = self.request("save_finance", finance_rev="", data=self.budget(share_limit=True, share_values=True))
+        ask = self.model.ask
+        cost = 241
+        compatible = False
+        async def answer(instruction, context):
+            result = await ask(instruction, context)
+            if instruction == pr.DISCOVER:
+                result["spending_choice"] = True
+            if instruction == pr.REVIEW:
+                result.update(cost_cny=cost, delivery="voice",
+                              voice_until=(self.now+dt.timedelta(hours=4)).isoformat())
+            if instruction == pr.CHECK:
+                result.update(voice=True, compatible=compatible, constraint_review="核对了场地限制")
+            return result
+        self.model.ask = answer
+        await self.engine.cycle(self.now)
+        self.assertNotIn("card", self.request())
+        cost = 230
+        await self.engine.cycle(self.now + dt.timedelta(hours=3))
+        self.assertNotIn("card", self.request())
+        compatible = True
+        await self.engine.cycle(self.now + dt.timedelta(hours=6))
+        self.assertFalse(self.request()["card"]["announce"])
+        self.assertEqual(self.request()["card"]["cost_cny"], cost)
+        for k, payload in self.model.calls:
+            self.assertNotIn("80007", str(payload))
+            self.assertEqual("留给共同创作" in str(payload), k in (pr.REVIEW, pr.CHECK))
+        state = self.engine.load(self.owner)[1]
+        self.assertTrue(pa.history(state, pa.collect(self.lab, self.owner, self.now, False),
+                                   pa.spending_id(state, self.now)))
+        self.request("save_finance", finance_rev=saved["finance_rev"], data=self.budget())
+        self.assertNotIn("card", self.request())
+        self.assertFalse(pa.history(self.engine.load(self.owner)[1],
+                                    pa.collect(self.lab, self.owner, self.now, False)))
+
     async def test_project_worth_reconsidered_in_quiet_review(self):
         self.enable()
         goal, outcome, correction = "做工具想让客户少抄单", "试用没有省时间", "换了输入法后省了半天"
@@ -219,6 +349,14 @@ class Advice(unittest.IsolatedAsyncioTestCase):
                              for k, h in zip("ABC", (3, 1, 1))])
         check = lambda: pr.checked_portfolio(answer, context)
         self.assertEqual(check()["totals"][0]["assigned"], 5)
+        context["spending"] = dict(max_cny="50.00")
+        for item in answer["items"]:
+            item["yuan"] = 30
+        self.assertEqual(check()["totals"][1]["assigned"], 30)
+        self.assertEqual(check()["items"][1]["decision"], "待确认")
+        del context["spending"]
+        for item in answer["items"]:
+            del item["yuan"]
         answer["items"][0]["hours"] = 6
         revised = check()
         self.assertTrue(revised["adjusted"])

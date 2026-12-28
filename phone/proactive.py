@@ -3,6 +3,7 @@ import asyncio
 import datetime as dt
 import hashlib
 import json
+import re
 import secrets
 import threading
 
@@ -18,6 +19,90 @@ from research import owner_id
 
 def digest(obj):
     return hashlib.sha256(json.dumps(obj, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+# Manual, single-currency snapshot. All arithmetic is in integer fen.
+MONEY = ("cash", "essential", "due", "reserve", "limit", "assets", "debt", "expected")
+VALUES = ("economize", "prioritize", "exceptions", "shared")
+
+
+def fen(text):
+    if not isinstance(text, str) or not re.fullmatch(r"[0-9]{1,10}(?:[.][0-9]{1,2})?", text):
+        raise ValueError("Invalid CNY amount")
+    whole, _, fraction = text.partition(".")
+    return int(whole)*100 + int(fraction.ljust(2, "0"))
+
+
+def yuan(amount):
+    return f"{amount//100}.{amount%100:02d}"
+
+
+def finance_profile(raw, today):
+    allowed = {*MONEY, *VALUES, "until", "share_limit", "share_values"}
+    if not isinstance(raw, dict) or not raw.keys() <= allowed or not isinstance(raw.get("until"), str):
+        raise ValueError("Invalid profile")
+    end = dt.date.fromisoformat(raw["until"])
+    if end < today or raw["until"] != end.isoformat():
+        raise ValueError("Expired")
+    data = dict(until=end.isoformat())
+    for k in ("share_limit", "share_values"):
+        if type(raw.get(k)) is not bool:
+            raise ValueError("Explicit consent required")
+        data[k] = raw[k]
+    for k in MONEY:
+        if raw.get(k, "") != "":
+            data[k] = yuan(fen(raw[k]))
+    for k in VALUES:
+        v = raw.get(k, "")
+        if not isinstance(v, str) or (v and (not clean(v) or len(v) > 240 or "://" in v)):
+            raise ValueError("Invalid preference")
+        if v.strip():
+            data[k] = v.strip()
+    if data["share_limit"] and "available" not in finance_result(data, today):
+        raise ValueError("No budget")
+    return data
+
+
+def finance_result(data, today, price=""):
+    if not data or today.isoformat() > data["until"]:
+        return dict(expired=bool(data))
+    result = dict(expired=False)
+    cap = fen(data["limit"]) if "limit" in data else None
+    if all(k in data for k in ("cash", "essential", "due", "reserve")):
+        room = fen(data["cash"]) - sum(fen(data[k]) for k in ("essential", "due", "reserve"))
+        cap = max(0, room if cap is None else min(cap, room))
+        if room < 0:
+            result["shortfall"] = yuan(-room)
+        result["calculated"] = True
+    if price:
+        cost = fen(price)
+    if cap is not None:
+        result["available"] = yuan(cap)
+        if price:
+            result["remaining" if cost <= cap else "over"] = yuan(abs(cap-cost))
+    return result
+
+
+def spending_summary(state, now):
+    """The only projection permitted across the private model boundary."""
+    entry = state.get("finance")
+    if not entry or not state["enabled"]:
+        return {}
+    data = entry["data"]
+    result = finance_result(data, now.date())
+    if result.get("expired"):
+        return {}
+    summary = {k: data[k] for k in VALUES if data["share_values"] and k in data}
+    if data["share_limit"] and "available" in result:
+        summary["max_cny"] = result["available"]
+    if summary:
+        summary["until"] = data["until"]
+    return summary
+
+
+def spending_id(state, now):
+    summary = spending_summary(state, now)
+    return digest(summary) if summary else None
 
 
 def collect(lab, owner, now, files):
@@ -120,17 +205,22 @@ def resolve(item, rows, index):
     return tasks
 
 
-def history(state, rows):
+def history(state, rows, budget=None):
     """Hide withdrawn sources and give the model current progress, never stale task facts."""
     log, index = [], task_index(rows)
     for item in state["log"]:
+        # Never recycle finance-conditioned prose into general discovery or future searches.
+        if item.get("spending_id") != budget:
+            continue
         tasks = resolve(item, rows, index)
         if tasks is None:
             continue
         if item["decision"] == "mute":
             log.append(dict(decision="mute", topic=item["topic"], advice=""))
             continue
-        entry = {k: v for k, v in item.items() if k not in ("basis", "links")}
+        entry = {k: v for k, v in item.items() if k not in ("basis", "links", "spending_id")}
+        if item["decision"] == "offered":
+            entry["delivery"] = state.get("receipts", {}).get(item.get("proposal"), {})
         if tasks:
             entry["current_tasks"] = tasks
         log.append(entry)
@@ -209,18 +299,18 @@ def project_view(projects, rows, threads, now):
         yield view
 
 
-def portfolio_basis(projects, rows, focus):
+def portfolio_basis(projects, rows, focus, budget=None):
     # Bind the review to the current membership and source versions, not a project name.
     return digest([[(k, sorted(p["basis"].items()), p.get("worth", {}).get("decision"))
                     for k, p in sorted(projects.items())],
-                   [(k, rows[k].get("dialogue")) for k in sorted(focus)]])
+                   [(k, rows[k].get("dialogue")) for k in sorted(focus)], budget])
 
 
 def current_portfolio(state, projects, rows, now):
     saved = state.get("portfolio")
     focus = state.get("balance_ids", [])
     if (not saved or len(projects) < 2 or any(k not in rows or k in state.get("suppressed", []) for k in focus)
-            or saved["basis"] != portfolio_basis(projects, rows, focus)
+            or saved["basis"] != portfolio_basis(projects, rows, focus, spending_id(state, now))
             or now >= dt.datetime.fromisoformat(saved["view"]["at"]) + dt.timedelta(days=7)):
         return None
     return saved["view"]
@@ -279,11 +369,61 @@ class Proactive:
         state["rev"] = secrets.token_hex(12)
         daily_work.save(path, state)
 
+    def finance(self, owner, req, now):
+        # Explicit foreground requests only. Regular views and locked-phone jobs never get the form.
+        with self.lock:
+            path, state = self.load(owner)
+            entry = state.get("finance", {})
+            if req.get("action") != "finance":
+                if req.get("finance_rev") != entry.get("rev", ""):
+                    raise ValueError("Stale finance form")
+                data = finance_profile(req.get("data"), now.date())
+                if req["action"] == "preview_finance":
+                    return finance_result(data, now.date(), req.get("price", ""))
+                previous = spending_id(state, now)
+                entry = dict(rev=secrets.token_hex(12), data=data, at=now.isoformat(timespec="minutes"))
+                state["finance"] = entry
+                if previous != spending_id(state, now):
+                    if (state.get("card") or {}).get("spending_id"):
+                        state.pop("card", None)
+                    state.update(portfolio=None, scan=0, due=0)
+                self.save(path, state)
+            data = entry.get("data", {})
+            return dict(data=data, finance_rev=entry.get("rev", ""), at=entry.get("at", ""),
+                        enabled=state["enabled"], result=finance_result(data, now.date()))
+
+    def receipt(self, owner, req, now):
+        # IDs bind late delivery events to the original offer, not the current UI.
+        token, event = req.get("proposal"), req.get("event")
+        if (not isinstance(token, str) or not token
+                or event not in ("visible", "details", "queued", "playing", "ended", "interrupted", "failed")):
+            raise ValueError("Unknown delivery")
+        with self.lock:
+            path, state = self.load(owner)
+            offer = next((i for i in reversed(state["log"]) if i.get("proposal") == token
+                          and i["decision"] == "offered"), None)
+            if (not state["enabled"] or not offer or now.timestamp() >= offer.get("expires", 0)
+                    or event not in ("visible", "details") and not offer.get("announce")):
+                return {"recorded": False}
+            events = state.setdefault("receipts", {}).setdefault(token, {})
+            if event not in events:
+                events[event] = now.isoformat(timespec="seconds")
+                # This side record never changes the active card, permissions or
+                # revision. commit() re-reads it under the same lock.
+                if owner_id(self.lab.phone) != owner or self.lab.stop.is_set():
+                    raise PermissionError()
+                daily_work.save(path, state)
+            return {"recorded": True}
+
     def request(self, req):
         owner = owner_id(self.lab.phone)
         action = req.get("action", "view")
         now = dt.datetime.now()
         stamp = now.timestamp()
+        if action == "receipt":
+            return self.receipt(owner, req, now)
+        if action in ("finance", "save_finance", "preview_finance"):
+            return self.finance(owner, req, now)
         if action not in ("configure", "view"):
             # Do not hold the advice lock while reading the diary and planner.
             with self.lock:
@@ -342,9 +482,15 @@ class Proactive:
                         if not tracked or resolve(tracked, current, task_index(current)) is None:
                             raise ValueError("Follow-up no longer available")
                         self.record(state, tracked, action, req, now)
-                    elif not card or any(k not in current for k in card["basis"]):
+                    elif (not card or any(k not in current for k in card["basis"])
+                          or card.get("spending_id") and card["spending_id"] != spending_id(state, now)):
+                        raise ValueError("Proposal changed")
+                    elif req.get("proposal", card.get("proposal")) != card.get("proposal"):
                         raise ValueError("Proposal changed")
                     elif action == "later" and card:
+                        state["log"].append(dict(decision="later", topic=card["topic"], advice=card["advice"],
+                            basis=card["basis"], links=card.get("links", {}), proposal=card.get("proposal"),
+                            spending_id=card.get("spending_id"), at=now.isoformat(timespec="minutes")))
                         state["hidden"] = stamp + 86400
                     elif action in ("accept", "mute", "correct") and card and card["expires"] > stamp:
                         self.record(state, card, action, req, now)
@@ -353,7 +499,7 @@ class Proactive:
                 else:
                     raise ValueError()
                 self.save(path, state)
-            result = dict(progress_supported=True, enabled=state["enabled"], files=state["files"], topics=list(state["topics"].values()),
+            result = dict(progress_supported=True, finance_supported=True, enabled=state["enabled"], files=state["files"], topics=list(state["topics"].values()),
                           status=state["status"], rev=state["rev"], running=self.running,
                           daily=state.get("daily", False), explore=state.get("explore", False),
                           research=state.get("research", [])[-12:])
@@ -375,8 +521,10 @@ class Proactive:
             if view:
                 result["portfolio"] = view
             if card and stamp >= state.get("hidden", 0) and stamp < card["expires"]:
-                if all(uid in rows for uid in card["basis"]):
-                    result["card"] = {k: v for k, v in card.items() if k != "links"}
+                if (all(uid in rows for uid in card["basis"])
+                        and (not card.get("spending_id") or card["spending_id"] == spending_id(state, now))):
+                    result["card"] = {k: v for k, v in card.items() if k not in ("links", "spending_id")}
+                    result["card"]["delivery"] = state.get("receipts", {}).get(card.get("proposal"), {})
             return result
 
     def record(self, state, card, action, req, now):
@@ -387,6 +535,10 @@ class Proactive:
 
         note = line(req.get("note", ""))
         item = {k: card[k] for k in ("topic", "advice", "check", "basis")}
+        if card.get("proposal"):
+            item["proposal"] = card["proposal"]
+        if card.get("spending_id"):
+            item["spending_id"] = card["spending_id"]
         if action == "accept":
             item["followup"] = secrets.token_hex(12)
         if action in ("progress", "result"):
@@ -444,10 +596,13 @@ class Proactive:
         if not state["enabled"] or stamp < max(state.get("hidden", 0), min(state["scan"], state["due"])):
             return
         rev = state["rev"]
+        spending = spending_summary(state, now)
+        budget = spending_id(state, now)
 
         def check():
             with self.lock:
-                if self.load(owner)[1]["rev"] != rev or not lab.research.archive_rag:
+                if (self.load(owner)[1]["rev"] != rev or not lab.research.archive_rag
+                        or spending and dt.date.today().isoformat() > spending["until"]):
                     raise PermissionError()
 
         async def guard():
@@ -500,11 +655,12 @@ class Proactive:
                                recent=recent, audit=audit, cadence=cadence, notes=notes,
                                changed=rows.keys() - seen if "ongoing" in state else None, ongoing=ongoing,
                                suppressed=suppressed, projects=projects,
-                               rejected=state.get("rejected_groups", []), selection=selection), 1200)
+                               rejected=state.get("rejected_groups", []), selection=selection, spending=spending,
+                               spending_past=history(state, rows, budget) if budget else None), 1200)
                 projects = {k: p for k, p in projects.items() if not p.get("pending")}
                 prior = [k for k in state.get("balance_ids", []) if k in rows and k not in suppressed]
                 focus = list(dict.fromkeys(selection.get("ids", []) + prior))[:16]
-                signature = portfolio_basis(projects, rows, focus)
+                signature = portfolio_basis(projects, rows, focus, budget)
                 saved = state.get("portfolio")
                 different = signature != state.get("balance_signature")
                 urgent = selection.get("changed") and not same
@@ -516,6 +672,8 @@ class Proactive:
                 pending = eligible and state.get("comparison_day") == today
                 if eligible and not pending:
                     context = portfolio_context(projects, rows, focus, now)
+                    if spending:
+                        context["spending"] = spending
                     rev = self.reserve_comparison(owner, rev, today)
                     try:
                         raw = await asyncio.wait_for(model.ask(PORTFOLIO, context), 120)
@@ -541,9 +699,11 @@ class Proactive:
             if cadence.startswith("月"):
                 reviews["month"] = today
             if card:
+                if card.pop("private_spending", False):
+                    card["spending_id"] = budget
                 basis = [p["id"] for p in card["proof"] if p["id"] in rows]
                 links = {uid: rows[uid]["task"]["ref"] for uid in basis if "task" in rows[uid]}
-                card.update(basis=basis, links=links, expires=stamp+card.pop("valid")*3600,
+                card.update(proposal=secrets.token_hex(12), basis=basis, links=links, expires=stamp+card.pop("valid")*3600,
                             created=now.isoformat(timespec="minutes"))
                 if any(i["decision"] == "mute" and i["topic"] == card["topic"] for i in state["log"]):
                     card = None
@@ -552,10 +712,13 @@ class Proactive:
             log = state["log"]
             if card:
                 log.append(dict(topic=card["topic"], advice=card["advice"], decision="offered",
-                                basis=card["basis"], links=card["links"], at=card["created"]))
+                                proposal=card["proposal"], expires=card["expires"], announce=card.get("announce", False),
+                                basis=card["basis"], links=card["links"], at=card["created"],
+                                spending_id=card.get("spending_id")))
             # Preserve an unread page suggestion on an unchanged quiet review.
             previous = state.get("card")
             if (not card and same and previous and previous.get("announce") is False
+                    and (not previous.get("spending_id") or previous["spending_id"] == budget)
                     and stamp < previous["expires"] and not due_research
                     and state["status"] == "ready" and all(k in rows for k in previous["basis"])):
                 card = previous

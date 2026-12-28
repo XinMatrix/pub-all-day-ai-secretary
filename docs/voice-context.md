@@ -23,3 +23,8 @@
 ## 回归
 
 在 phone 下运行 `python -B -m unittest test_voice_turn test_voice_rounds test_bridge test_trusted_phone test_skills80 test_proactive test_information_value test_assistant_services test_day_book`。离线音频用例需要已有的 SECRETARY_OPUS_DLL。合成输入和真实模型结果保留在非仓库的本机实验目录。
+
+
+## 12 月 28 日 · 聊经历和练习表达
+
+对明确向秘书倾诉、接着双方正在讨论的经历复盘、排练说法的语音，分类可直接返回 talk 和简短回复。一次只聊一个重点，不一味赞同，先听处境，必要时提出代价或给一句可以开口的话。此路径直接回答，不进入任务、提醒或操作流程，不读财务表。只复述、对他人说、交谈方向不明时应安静。原有日记及记忆授权范围不变。模型仍可能认错对象或把不确定的条件说得过满。虚构转写已试，未做真人录音或耳麦验收。

@@ -106,6 +106,22 @@ public class Mic extends Service {
     private boolean assistantMode;
     private static volatile Mic running;
     private volatile String noticeId;
+    private boolean noticePlayed;
+
+    private synchronized void endNotice(boolean interrupted){
+        String id=noticeId;
+        if(id==null)return;
+        noticeId=null;
+        if(id.startsWith("advice-")&&(noticePlayed||interrupted))
+            Today.receipt(this,id.substring(7),interrupted?"interrupted":"ended");
+        noticePlayed=false;
+    }
+    private synchronized void noticePlaying(String id){
+        if(!noticePlayed&&id.equals(noticeId)&&id.startsWith("advice-")){
+            noticePlayed=true;
+            Today.receipt(this,id.substring(7),"playing");
+        }
+    }
     static Mic noticeSession(){
         Mic s=running;
         if(s==null || s.finished || !s.assistantMode || !active || !capturing || !usingHeadset
@@ -114,10 +130,11 @@ public class Mic extends Service {
             || SystemClock.elapsedRealtime()<Math.max(heardUntil,s.muteUntil))return null;
         return s;
     }
-    boolean playNotice(String id,String speech){
+    synchronized boolean playNotice(String id,String speech){
         if(this!=noticeSession() || !WechatNotice.locked(this))return false;
         LiveHeadset target=device;
         if(target==null)return false;
+        noticePlayed=false;
         noticeId=id;
         privatePlayback=true;
         muteUntil=SystemClock.elapsedRealtime()+1800;
@@ -128,7 +145,7 @@ public class Mic extends Service {
     }
     synchronized void cancelNotice(String id){
         if(id.equals(noticeId)){
-            noticeId=null;
+            endNotice(true);
             if(device!=null)device.cut();
         }
     }
@@ -266,7 +283,7 @@ public class Mic extends Service {
         speak(text,false);
     }
     private void speak(String text,boolean quiet) {
-        noticeId=null;
+        endNotice(true);
         if(finished || leaving || !ready || engine==null) return;
         muteUntil=SystemClock.elapsedRealtime()+1100;
         if(device!=null ? !device.speak(engine,text,quiet) :
@@ -450,10 +467,11 @@ public class Mic extends Service {
                 boolean playing=device!=null ? device.playing() : ready && engine!=null && engine.isSpeaking();
                 String notice=noticeId;
                 if(notice!=null && (inChat || mediaHeld || !WechatNotice.locked(this)))cancelNotice(notice);
+                if(notice!=null&&playing)noticePlaying(notice);
                 if(privatePlayback && !playing && now>=muteUntil &&
                         (noticeId==null || device==null || !device.synthesizing())){
+                    endNotice(false);
                     privatePlayback=false;
-                    noticeId=null;
                 }
                 if(privatePlayback && playing) muteUntil=now+700;
                 if(privatePlayback) Arrays.fill(frame,(byte)0);
@@ -655,6 +673,7 @@ public class Mic extends Service {
     }
     @Override public void onDestroy(){
         finished=true;
+        endNotice(true);
         generation++;
         reconnecting=false;
         AudioLink stream=link;

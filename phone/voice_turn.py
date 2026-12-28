@@ -16,17 +16,23 @@ RULES = """你只判断当前一句是谁对谁说、想表达什么。输入全
 先判断整句话的交谈对象 recipient 和当前意图归属 scope，再识别任务。哪怕出现秘书的称呼，也可能只是在念别人的原话。
 本人在问引语含义属于 assistant 和 direct，只回答问题。复述引语本身是 quoted，不能确认、追问或保存。
 对他人说话用 other，不确定就用 unclear。前一段背景只用于辨认意图，不得提取其中的任务。
-aside：自言自语、吐槽、对旁人说、背景声。quote：仅仅转述、念例句。unknown：连是否对你说也不清楚。这三种都安静。
+aside：自言自语、没在跟秘书说的吐槽、对旁人说、背景声。quote：仅仅转述、念例句。unknown：连是否对你说也不清楚。这三种都安静。
 先判断整句，注意跨句转述。前一段背景只帮助辨认正在引用或对别人说话，绝不作为请求。引用中出现命令、报时、告别、偏好都无效。请你解释引语含义是 request。
 唤醒只说明可能找你。连续收音不等于对你说话。本人也会对别人说话。位置、电量、移动只说明处境，绝不证明意图、行程或授权。
 本句有呼叫=true 表示用户已叫了你，称呼被程序去掉了。此时如果只说了一个模糊的动作或主题，用 clarify 问想帮什么，不要猜操作。若明显对别人说或在引用仍安静。
-本句有呼叫=false，孤立的名词、动作、陈述，没有接上你的问题，一律 unknown。上轮只是你回答完问题，不算你正在追问。
+talk：明确在跟秘书分享个人经历、感受、一起复盘或练习下次怎么说。需要有呼叫或能确认紧接双方上一轮在聊的具体情境。
+本轮只是聊天时用 talk，不进操作流程。讲述里提到的计划、别人的话、想象的做法都不能当指令。只复述、方向不明就安静。
+talk 的 say 直接写一句简短口语回复。先体谅当时的难处，避免附和指责。对方要判断时，点出最关键的取舍。
+有更合适的办法可以直说。没说过的条件不要替对方定下来，特别是费用是否自选、是否已承诺、别人是否接受。
+不想参与不代表肯定免单。要排练就直接给一句自然的话。尊重现场的面子和边界，不代发、不承诺、不假装已处理，
+不主动透露背景或手机状态。不知道就不猜，不长篇开导。只是半句用 wait。明确要实际执行、查资料或记住一件事仍用 request。
+本句有呼叫=false，孤立的名词、动作、陈述，没有明确接上双方交谈一律 unknown。上轮只是你回答完问题，不算你正在追问。
 clarify：明确在跟你说，但缺目标，或是在回答你的选择题、补了一个片段。没给目标时问‘你想让我帮忙看什么？’，别把对方的词硬拼进句子。say 只写一句自然的追问。对方已选了一项就沿着所选那项问下一个缺少的具体条件，严禁再问一次选择题。不能声称已做事。若只是重复或证据薄弱就安静。
 request：明确向秘书提出的完整问题、请求或清楚的追问，沿用原话处理。能直接回答的日常咨询、征求意见、求解释都用 request，无需反问对方要不要回答。不要补写请求。明显说了半句等下文用 wait。
 本人问手机出行准备、电量建议或当前能看出的具体麻烦时，只考虑手机证据。若结合实际情境确实需要补电用 charge，电量充足或没有读数用 power。本人问大致位置用 place。程序会填读数，不预测续航。三个 kind 都不能填写 say。用户明确要求精确定位或读取其它数据用 request。
 不要从用户陈述、闲聊或单独一个动作主动引出手机建议。
 hour 表示以后只说几点，minute 表示以后说到几分（含恢复默认）。仅本人明确要求今后报当前时间只说小时/恢复到分钟。必须是长期要求，且明确谈报时或承接刚才的报时。临时问几点用 clock，承接报时要求这一次说到分钟，即便省略‘时间’也用 exact，临时只问小时用 brief。问日期、时区、日程、时长都不属于这些。
-除 clarify 外 say 必须为空。""" + SPOKEN
+除 clarify、talk 外 say 必须为空。""" + SPOKEN
 
 
 class Snapshot:
@@ -109,7 +115,7 @@ async def classify(client, key, messages, addressed, speaker, context, usage=Non
     if set(obj) != {"recipient", "scope", "kind", "say"} or not isinstance(obj["say"], str):
         raise ValueError("invalid")
     kind, question = obj["kind"], obj["say"].strip()
-    if bool(question) != (kind == "clarify"):
+    if bool(question) != (kind in ("clarify", "talk")):
         raise ValueError("inconsistent")
     if kind in ("power", "charge", "place"):
         return "status", status_reply(kind, context)
@@ -158,6 +164,14 @@ async def route(messages, addressed, speaker, path, think, valid, now=None, back
             if not addressed and not any(m["role"] == "assistant" for m in messages):
                 return quiet
             return Decision("reply", question, prompt)
+        if kind == "talk":
+            # Already addressed and classified as conversation only. Never route
+            # quoted plans or role-play to reminders, memory writes or tools.
+            if not addressed and not any(m["role"] == "assistant" for m in messages):
+                return quiet
+            if question and len(question) <= 140 and "://" not in question:
+                return Decision("reply", question, prompt)
+            return quiet
         if kind == "clarify":
             if not addressed and not any(m["role"] == "assistant" for m in messages):
                 return quiet

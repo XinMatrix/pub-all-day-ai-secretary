@@ -67,6 +67,18 @@ class VoiceContext(unittest.IsolatedAsyncioTestCase):
         d = await self.ask(turns("出门"), "clarify", "已经安排好了。", addressed=True)
         self.assertEqual(d.action, "ignore")
 
+    async def test_reflection_never_becomes_an_action(self):
+        text = "我想跟你聊聊，当时想说以后不要算我的份了。"
+        words = "临时加价，你没准备好开口也正常。"
+        self.assertEqual((await self.ask(turns(text), "talk", words)).action, "ignore")
+        first = await self.ask(turns(text), "talk", words, addressed=True)
+        self.assertEqual(first.reply, words)
+        later = turns(text, words, "那我以后怎么跟他说啊？")
+        second = await self.ask(later, "talk", "先跟大家约好，临时加的部分谁需要谁参加。")
+        self.assertEqual(second.action, "reply")
+        self.assertEqual((await self.ask(later, "talk", words, speaker="different")).action, "ignore")
+        self.assertFalse(self.path.exists())
+
     async def test_stale_and_failure_cannot_change_prefs(self):
         for think, valid in [(AsyncMock(return_value=("hour", "")), Mock(side_effect=[True, False])),
                              (AsyncMock(side_effect=TimeoutError), lambda: True)]:

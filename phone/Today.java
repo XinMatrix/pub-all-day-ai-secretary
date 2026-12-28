@@ -97,13 +97,41 @@ public final class Today extends LocalPage {
             && c.getSystemService(NotificationManager.class).getCurrentInterruptionFilter()==NotificationManager.INTERRUPTION_FILTER_ALL;
     }
 
+    static void receipt(Context c,String proposal,String event){
+        if(proposal==null||proposal.isEmpty())return;
+        Context app=c.getApplicationContext();
+        IO.execute(()->{
+            try{
+                call(app,new JSONObject().put("op","advice").put("action","receipt")
+                    .put("proposal",proposal).put("event",event));
+            }catch(Exception offline){/* Delivery is unknown. Don't guess or replay the speech. */}
+        });
+    }
+
+    private TextView pendingView;
+    private String pendingProposal;
+    private void reportVisible(){
+        TextView view=pendingView;
+        if(view==null||!visible||!hasWindowFocus()||!Assistant.unlocked(this)||!view.isShown())return;
+        android.graphics.Rect bounds=new android.graphics.Rect();
+        if(view.getGlobalVisibleRect(bounds)&&bounds.height()>=view.getLineHeight()){
+            pendingView=null;
+            receipt(this,pendingProposal,"visible");
+        }
+    }
+
+    @Override public void onWindowFocusChanged(boolean focus){
+        super.onWindowFocusChanged(focus);
+        if(focus)reportVisible();
+    }
+
     private static void suggestIfIdle(Context c){
         try{
             if(!availableForAdvice(c))return;
             JSONObject result=call(c,new JSONObject().put("op","advice").put("action","view"));
             JSONObject card=result.optJSONObject("card");
             if(!result.optBoolean("enabled") || card==null || !card.optBoolean("announce",false))return;
-            String id=card.getString("created");
+            String id=card.optString("proposal",card.getString("created"));
             String speech=card.getString("advice").trim();
             double expires=Math.min(card.getDouble("expires"),card.optDouble("voice_until",0));
             if(speech.isEmpty() || speech.length()>100 || speech.contains("://"))return;
@@ -112,7 +140,9 @@ public final class Today extends LocalPage {
                 SharedPreferences prefs=speechSettings(c);
                 if(session==null || !availableForAdvice(c) || expires<=System.currentTimeMillis()/1000.0
                         || id.equals(prefs.getString("offered","")))return;
-                if(session.playNotice("advice-"+id,speech))prefs.edit().putString("offered",id).apply();
+                boolean queued=session.playNotice("advice-"+id,speech);
+                if(queued)prefs.edit().putString("offered",id).apply();
+                receipt(c,card.optString("proposal"),queued?"queued":"failed");
             });
         }catch(Exception unavailable){}
     }
@@ -217,6 +247,7 @@ public final class Today extends LocalPage {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        scroll.setOnScrollChangeListener((v,x,y,oldX,oldY)->reportVisible());
         label(column,"今天与提醒",27);
         status=label(column,"正在连接电脑…",14);
         button(column,"刷新",v->{load("today",null);advice("view",null,null);});
@@ -248,6 +279,8 @@ public final class Today extends LocalPage {
         else {load("today",null);advice("view",null,null);}
     }
     @Override protected void onPause() {
+        financeTurn++;
+        if(financeDialog!=null)financeDialog.dismiss();
         adviceTurn++;advice.removeAllViews();
         visible=false;generation++;body.removeAllViews();phone.removeAllViews();status.setText("");
         super.onPause();
@@ -255,6 +288,7 @@ public final class Today extends LocalPage {
 
     private void advice(String action,JSONObject state,JSONObject fields) {
         if(!visible||!Assistant.unlocked(this)) return;
+        pendingView=null;
         int turn=++adviceTurn;
         advice.removeAllViews();
         label(advice,"正在核对主动建议…",14);
@@ -262,7 +296,11 @@ public final class Today extends LocalPage {
             try {
                 JSONObject req=fields==null?new JSONObject():fields;
                 req.put("op","advice").put("action",action);
-                if(state!=null) req.put("rev",state.getString("rev"));
+                if(state!=null){
+                    req.put("rev",state.getString("rev"));
+                    JSONObject target=state.optJSONObject("card");
+                    if(target!=null&&target.has("proposal"))req.put("proposal",target.getString("proposal"));
+                }
                 JSONObject reply=call(this,req);
                 runOnUiThread(()->{
                     if(turn!=adviceTurn||!visible||!Assistant.unlocked(this)) return;
@@ -278,11 +316,119 @@ public final class Today extends LocalPage {
         });
     }
 
+    private AlertDialog financeDialog;
+    private int financeTurn;
+
+    private void financeRequest(String action,JSONObject payload,TextView result){
+        if(!visible||!Assistant.unlocked(this))return;
+        int turn=++financeTurn;
+        if(result!=null)result.setText("正在核对…");
+        IO.execute(()->{
+            try{
+                JSONObject reply=call(this,payload.put("op","advice").put("action",action));
+                runOnUiThread(()->{
+                    if(!visible||turn!=financeTurn||!Assistant.unlocked(this))return;
+                    if("preview_finance".equals(action)){
+                        result.setText("本次试算，尚未保存\n"+financeText(reply));
+                    }else if("finance".equals(action)){
+                        editFinance(reply);
+                    }else{
+                        if(financeDialog!=null)financeDialog.dismiss();
+                        Toast.makeText(this,"已保存到配对电脑",Toast.LENGTH_SHORT).show();
+                        advice("view",null,null);
+                    }
+                });
+            }catch(Exception failure){
+                runOnUiThread(()->{
+                    if(!visible||turn!=financeTurn||!Assistant.unlocked(this))return;
+                    String note="未能确认。请检查日期、金额与连接，如资料有更新请重新打开。";
+                    if(result!=null)result.setText(note);
+                    else Toast.makeText(this,note,Toast.LENGTH_LONG).show();
+                });
+            }
+        });
+    }
+
+    private static String financeText(JSONObject value){
+        if(value.optBoolean("expired"))return "资料已过期，未用于新建议。请更新后再启用。";
+        if(!value.has("available"))return "额度未知。可只填自己确定的剩余额度，也可完整填写余额和三笔预留。";
+        String text=(value.optBoolean("calculated")?"综合核算后可用 ":"按本人填写的上限可用 ")+value.optString("available")+" 元";
+        if(value.has("shortfall"))text+="\n余额比预留少 "+value.optString("shortfall")+" 元";
+        if(value.has("over"))text+="\n这笔超出 "+value.optString("over")+" 元";
+        if(value.has("remaining"))text+="\n花这笔后还剩 "+value.optString("remaining")+" 元";
+        return text;
+    }
+
+    private EditText moneyField(LinearLayout box,String title,String value,boolean number){
+        label(box,title,15);
+        EditText field=new EditText(this);
+        field.setSaveEnabled(false);
+        if(Build.VERSION.SDK_INT>=26)field.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO);
+        if(number)field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        field.setImeOptions(field.getImeOptions()|android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        field.setText(value);
+        field.setHint(number?"元，未知留空":"");
+        box.addView(field);
+        return field;
+    }
+
+    private void editFinance(JSONObject reply){
+        JSONObject data=reply.optJSONObject("data");
+        if(data==null||reply.optJSONObject("result")==null)return;
+        if(financeDialog!=null)financeDialog.dismiss();
+        ScrollView pane=new ScrollView(this);
+        LinearLayout box=new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);box.setPadding(dp(22),dp(8),dp(22),dp(16));pane.addView(box);
+        label(box,"手动快照 · 人民币 · 不查银行，不自动扣账。资料由配对电脑加密保存。"+reply.optString("at"),14);
+        label(box,financeText(reply.optJSONObject("result")),17);
+        java.time.LocalDate today=java.time.LocalDate.now();
+        EditText until=moneyField(box,"有效期至（含当天，年-月-日）",data.optString("until",
+            today.withDayOfMonth(today.lengthOfMonth()).toString()),false);
+        java.util.Map<String,EditText> inputs=new java.util.LinkedHashMap<>();
+        inputs.put("limit",moneyField(box,"这段时间还愿意花的总上限（可只填这项）",data.optString("limit"),true));
+        label(box,"可选核算",18);
+        label(box,"下列四项填全才核算。确实没有就填 0，未知留空。只扣尚未支付且未从余额扣除的款项，每笔只算一次。核算后与自定上限取较小值。",14);
+        String[] keys={"cash","essential","due","reserve","assets","debt","expected","economize","prioritize","exceptions","shared"};
+        String[] titles={"当前可动用的余额（扣下列款项前）","截止前的必要开支（不含还款）","截止前的待还款","另留的备用金",
+            "其他资产估值（不含余额）","剩余负债总额","预计到账收入","什么情况下省一些","更愿意为什么花钱","哪些情况例外","多人一起消费时，希望怎么商量和分担"};
+        for(int i=0;i<keys.length;i++){
+            if(i==4)label(box,"仅自己查看 · 这三项不参与额度计算",17);
+            if(i==7)label(box,"消费偏好 · 每项最多 240 字，不填账号或密码",17);
+            inputs.put(keys[i],moneyField(box,titles[i],data.optString(keys[i]),i<7));
+        }
+        label(box,"下列授权各自可选。开启主动建议后，电脑会在消费建议复核和项目比较时将所选内容与截止日交给 DeepSeek。偏好按原文发送。取消勾选并保存可停止后续共享。",14);
+        CheckBox amount=new CheckBox(this),values=new CheckBox(this);
+        amount.setText("共享核算后的可用上限");amount.setChecked(data.optBoolean("share_limit"));box.addView(amount);
+        values.setText("共享上面的消费偏好原文");values.setChecked(data.optBoolean("share_values"));box.addView(values);
+        EditText price=moneyField(box,"想试算的一笔费用（不保存）","",true);
+        TextView result=label(box,"",16);
+        AlertDialog dialog=prompt("shield","预算与消费偏好").setView(pane).setNegativeButton("取消",null)
+            .setNeutralButton("试算",null).setPositiveButton("保存",null).create();
+        financeDialog=dialog;
+        dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.setOnDismissListener(d->{if(financeDialog==dialog){financeTurn++;financeDialog=null;}});
+        dialog.show();
+        for(int id:new int[]{AlertDialog.BUTTON_NEUTRAL,AlertDialog.BUTTON_POSITIVE}){
+            dialog.getButton(id).setOnClickListener(v->{
+                try{
+                    boolean preview=id==AlertDialog.BUTTON_NEUTRAL;
+                    JSONObject form=new JSONObject().put("until",until.getText().toString().trim())
+                        .put("share_limit",amount.isChecked()).put("share_values",values.isChecked());
+                    for(String key:inputs.keySet())form.put(key,inputs.get(key).getText().toString().trim());
+                    JSONObject req=new JSONObject().put("data",form).put("finance_rev",reply.optString("finance_rev"));
+                    if(preview)req.put("price",price.getText().toString().trim());
+                    financeRequest(preview?"preview_finance":"save_finance",req,result);
+                    pane.post(()->pane.fullScroll(android.view.View.FOCUS_DOWN));
+                }catch(JSONException ignored){}
+            });
+        }
+    }
+
     private void editAdvice(JSONObject state) {
         LinearLayout box=new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(22),dp(10),dp(22),0);
-        label(box,"允许电脑定期将已分享记忆、日记片段、电脑待办和本页反馈交给 DeepSeek 分析，产生接口费用。平时从交流里整理正在发生的事和项目进展，可查看依据、隐藏误判。每周回顾进展，每月看长期方向。项目取舍按需额外调用模型，每天最多一次。值得说才显示，可单独开启耳麦播报。不会替你执行。关闭会停止后续研究，保留反馈。",15);
+        label(box,"允许电脑定期将已分享记忆、日记片段、电脑待办和本页反馈交给 DeepSeek 分析，产生接口费用。平时从交流里整理正在发生的事和项目进展，可查看依据、隐藏误判。每周回顾进展，每月看长期方向。项目取舍按需额外调用模型，每天最多一次。值得说才显示，可单独开启耳麦播报。会把建议显示、打开依据和播报状态回传配对电脑，供后续复盘。不会替你执行。关闭会停止后续研究，保留反馈。",15);
         CheckBox enable=new CheckBox(this);
         enable.setText("开启主动建议");enable.setChecked(state.optBoolean("enabled"));box.addView(enable);
         CheckBox files=new CheckBox(this);
@@ -534,7 +680,14 @@ public final class Today extends LocalPage {
         if(card!=null) {
             label(advice,card.optString("topic"),18);
             if(!card.optBoolean("announce",false))label(advice,"留给你有空时看",14);
-            label(advice,card.optString("advice"),16);
+            TextView speech=label(advice,card.optString("advice"),16);
+            JSONObject delivery=card.optJSONObject("delivery");
+            if(card.has("proposal")&&(delivery==null||!delivery.has("visible"))){
+                pendingView=speech;
+                pendingProposal=card.optString("proposal");
+                speech.post(this::reportVisible);
+            }
+            if(card.has("cost_cny"))label(advice,"已参考授权的消费背景 · 涉及费用估算 "+card.optString("cost_cny")+" 元",14);
             StringBuilder detail=new StringBuilder(card.optString("why"));
             detail.append("\n\n也可能判断错了\n").append(card.optString("against"));
             detail.append("\n\n怎样验证\n").append(card.optString("check"));
@@ -544,8 +697,10 @@ public final class Today extends LocalPage {
                 detail.append("\n\n").append(p.optString("source")).append("\n「").append(p.optString("quote")).append("」");
                 if(!p.optString("query").isEmpty())detail.append("\n搜索词  ").append(p.optString("query"));
             }
-            button(advice,"为什么这样建议",v->prompt("shield","依据与取舍")
-                .setMessage(detail.toString()).setPositiveButton("知道了",null).show());
+            button(advice,"为什么这样建议",v->{
+                prompt("shield","依据与取舍").setMessage(detail.toString()).setPositiveButton("知道了",null).show();
+                receipt(this,card.optString("proposal"),"details");
+            });
             button(advice,"我试试，之后看效果",v->advice("accept",state,null));
             button(advice,"明天再看",v->advice("later",state,null));
             button(advice,"纠正判断",v->giveFeedback(state,"correct","哪里判断错了",""));
@@ -617,6 +772,7 @@ public final class Today extends LocalPage {
             button(advice,"看最近研究过什么",v->prompt("shield","研究记录")
                 .setMessage(report.toString()).setPositiveButton("知道了",null).show());
         }
+        if(state.optBoolean("finance_supported"))button(advice,"预算与消费偏好",v->financeRequest("finance",new JSONObject(),null));
         button(advice,state.optBoolean("enabled")?"主动建议设置":"了解并开启主动建议",v->editAdvice(state));
     }
 

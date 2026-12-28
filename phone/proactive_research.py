@@ -79,7 +79,10 @@ explore:[差异极大、过去很少被提到的行业内部具体业务的检�
 兼顾很少出现在新闻里的公共服务、生活环境和线下工作。每组都要覆盖技术和非技术、
 谋生与兴趣、社会需求与个人成长。避免重复给出的历史题材。不要编造新闻、公司、人物或具体事件。
 跳出行业的表面标签，关注实际操作者、上下游、隐形成本、小规模进入机会和失败原因。仅给公开搜索词，不给链接。"""
-FOLLOW = """同一 followup 代表同一次跟进。offered 仅生成，accept 愿试，progress 是阶段反馈，
+FOLLOW = """同一 followup 代表同一次跟进。proposal 关联原建议和回应，不能按相似标题猜。
+offered 仅生成，delivery 的 visible 仅说明页面有显示，details 是打开依据，queued 已排队，playing 检测到播放，
+ended 设备播放状态结束，interrupted 中断，failed 提交失败。都不证明听到、看懂或同意。无回执就是未知。
+later 表示想晚点看，不是拒绝。accept 愿试，progress 是阶段反馈，
 result 是本人反馈本轮结果。task_ids 对应本次原件，current_tasks 是这些待办当前状态，changes 是近期变更。
 历史判断里提及的旧日期和状态不能沿用。推迟提醒不是改了承诺，勾选完成不证明交付、验收、满意或建议有效。
 分开看本人行动、外部回应、真实效果和感受。留空就是未知，不按同名合并。没有新证据不催问。
@@ -143,7 +146,8 @@ past 中 accept 只是愿试，result 和 correct 要逐项分清尝试、效果
 顺手为之后重要的原文做索引，只摘原句。区分主体、何时生效、谁的观点和更正，转述和假设不可写成偏好。
 无新进展或没有明确复看时间，review_hours 给 168。只有具体截止日期或待核实结果才提前复看。
 route 选 quiet（不值得继续），check（有具体帮助需要查证），deep（利害大、证据矛盾或影响长期方向）。
-输出 {route:路径,balance_ids:[跨项目依据编号],material_change:布尔值,projects:项目数组,retire:不再成立的旧关联编号数组,updates:上述事项变化数组,notes:[{id:本次原文编号,quote:关键连续原文,who:主体,state:事实或变化及适用范围}],
+当下确有消费或投入选择、涉及自费成本、共同支出、临时追加与体验取舍时，spending_choice 才填 true。区分本人选择、他人对话和举例。
+输出 {route:路径,spending_choice:布尔值,balance_ids:[跨项目依据编号],material_change:布尔值,projects:项目数组,retire:不再成立的旧关联编号数组,updates:上述事项变化数组,notes:[{id:本次原文编号,quote:关键连续原文,who:主体,state:事实或变化及适用范围}],
 daily_id:每日研究编号或空字符串,explore_id:陌生行业编号或空字符串,hypothesis:待验证的具体判断或空,alternative:反例及待核实处,topic:确实值得查的公开主题编号或空字符串,
 read:[需要展开的本地资料编号],review_hours:何时再评估}。没有近期对话也要考虑其他资料。"""
 PUBLIC = """只根据给出的公开主题与公开网页做深入调查，寻找可核对的原始报道、渠道、合作者、近期变化、
@@ -152,7 +156,19 @@ PUBLIC = """只根据给出的公开主题与公开网页做深入调查，寻�
 open:最需要核实正文的结果编号或空字符串}。证据足够或没有收益就停止，不搜个人隐私、链接和凭据。"""
 COUNTER = FOLLOW + """独立查找会推翻本轮判断的来源，检查资料缺口、过期条件、实际结果和不同解释。
 若能从目录补查被忽略的原件就选编号。没有必要可不选。只返回 {read:[原件编号],objection:最重要的反证或须核实的问题}。"""
-REVIEW = FOLLOW + """你是独立复核者。先自己审视证据，主动推翻不成立的假设。比较不行动、替代办法、风险、
+SPENDING = """如果有 spending，这是本人按有效期单独授权的背景，不能当作行动许可、收入或资产。
+max_cny 为截至 until 的全部可自由支配人民币上限，不能当作一项的预算目标，不能与其他额度相加。
+economize 是倾向节省的情境，prioritize 是想优先留钱的价值，exceptions 是例外。按这一次的目的判断，
+考虑同一笔钱换来的体验、时间、陪伴、替代方案以及会挤掉什么。能负担和本人愿意付费是两个问题。
+shared 是本人与人共同消费时的沟通意愿。区分原先答应的费用和后来追加的部分，是否知情同意、
+谁受益和谁出钱。没有当场拒绝不代表喜欢、同意以后都如此或无力支付。不要擅自给人贴标签。
+也考虑现场开口的代价，优先在决定之前私下给一句自然的说法，不替用户表态，不鼓励赖掉已同意的款项。
+拒绝追加不保证免单，离场也不自动改变事先约定。先弄清是否自愿，别让人为了拒绝附加项目牺牲原本想做的事。
+事后吐槽本身不用打扰。用户随口想的备选做法也要核实场地、关系和实际可行性。
+不按品类写死喜好，不一律选最便宜的，不因喜爱就劝花钱。留意最新更正，条件不足先核实。
+不复述财务档案与总额度，不向外发布。费用不明、币种不明或超过上限时不建议直接消费。"""
+REVIEW = FOLLOW + SPENDING + """有 spending 时若提议支出，另给 cost_cny 为实际新增总支出数字，无法核实则不推荐购买。
+若只建议核实或无新增投入给 0。不凭空预设分摊、打折或免费替代，不擅自加上用户没提出的硬条件。你是独立复核者。先自己审视证据，主动推翻不成立的假设。比较不行动、替代办法、风险、
 现在说的收益和用户负担。反驳可以坦率，尊重本人取舍。识别举例、反问、已经解决、来源不独立、
 只是转述、材料过期、结论已被更正、已拒绝和换说法重复。历史 AI 判断永远不是证据。past中的offered只代表生成过，accept只代表愿意尝试，result是本人报告的结果，
 correct是本人纠正，mute是停止同类议题。优先结合这些反馈修正判断，不能用改写绕开停止或重复。
@@ -168,14 +184,18 @@ advice 要像当面说话，直说一个具体麻烦和一个能试的办法，�
 当目标是寻找合作时，区分公开入口和已确认的合作意愿。缺少意愿证明仍可给出已核实的公开渠道与低成本筛选方法，
 说清尚未证实的部分，不能称已经找到合作者。不要假定任何设备授权能跨设备转移。
 没有价值、证据不足或时机不合适返回 {show:false,review_hours:下次回看的小时数}。
-否则输出 {show:true,delivery:page或voice,deep:布尔值,topic:简短稳定的议题名(沿用历史同一议题),advice:对本人说的一两句话,
+否则输出 {show:true,cost_cny:有spending时必填的数字（建议购买或有条件购买按本人可能承担的全价，只建议不花钱或核实填0，无spending可省略）,delivery:page或voice,deep:布尔值,topic:简短稳定的议题名(沿用历史同一议题),advice:对本人说的一两句话,
 why:哪些观察支持以及为何现在值得做,against:最强反例或代价和不确定处,check:怎样用实际结果检验及何时改变判断,
 review_hours:多久后复查,valid_hours:建议有效小时数,proof:[{id:原文段落编号字符串}]}。从records的键逐字选择，不抄写引文。
 proof中第一项必须是以L开头的个人原文编号，其后再加必要的网页段落。只用中文短段落，不写网址或来源编号，程序附原文。"""
-CHECK = FOLLOW + """对照独立提供的原文和完整背景审核提案。关键事实必须由所引原文支持，检查上下文、反例、
+CHECK = FOLLOW + SPENDING + """若有 spending，逐一核对提案的每个行动和备选方案。先从原文找明确不可行的条件，
+检查所有选项是否与之矛盾，不能因为是备选方案就放过。自设支付条件、假定他人会承担、引入未经证实的收益或地点都需修正。
+确认 cost_cny 与总成本、原文和意愿相符，漏算或宣称未知的承受能力则否决。有 spending 时，在判断 pass 之前必须先用简短中文写 constraint_review，只写关键冲突或可行依据，列出原文明确排除的条件，逐个对照 advice 里的所有做法，
+包括“如果不行就……”这类备选，检查是否与已知限制相冲突。不要看提案自己的辩解，含有任何冲突就 pass:false，
+给出具体 repair。只有全部满足才额外给 compatible:true。对照独立提供的原文和完整背景审核提案。关键事实必须由所引原文支持，检查上下文、反例、
 过期信息、本人更正、举例被当事实、伪造外部信息、未授权行动、把旧建议或推测当事实、重复和已停止的同类议题。
 判断是否存在对应的真实选择或机会，泛泛而谈、无新价值、尊重用户决定应直接否决。不因为是可验证的假设就要求它已经被证实。
-只有确有价值但可修正的证据遗漏或推断过度，才可要求改写一次。独立决定能否现在语音打扰，涉及隐私或改天看也来得及就不播。返回 {pass:true或false,voice:是否也赞成立即耳麦播报,repair:可修正的具体问题或空字符串}。"""
+只有确有价值但可修正的证据遗漏或推断过度，才可要求改写一次。独立决定能否现在语音打扰，涉及隐私或改天看也来得及就不播。返回 {constraint_review:有spending时先写核对限制和每个选项的结果,pass:true或false,compatible:有spending时必须填所有选项均符合原文约束的布尔值,voice:是否也赞成立即耳麦播报,repair:可修正的具体问题或空字符串}。"""
 
 
 async def investigate(model, topic, prefix="W"):
@@ -324,7 +344,8 @@ def update_notes(notes, items, visible):
         notes.pop(next(iter(notes)))
 
 
-PORTFOLIO = """你只帮本人权衡有限资源，不能替人决定、修改项目或安排时间。项目归纳是线索，原件优先。
+PORTFOLIO = SPENDING + """如果给了 max_cny，本次只考虑有效期内的投入，每项仍填 yuan，不把此上限写进 limits。
+你只帮本人权衡有限资源，不能替人决定、修改项目或安排时间。项目归纳是线索，原件优先。
 项目中的 worth 是上一次去留推测，原件优先。坚持不代表这周必须做。建议停止新增投入的项目，
 仅考虑必须完成的交付和善后，不得默认为继续扩张。若与原件冲突要指出疑点。
 先看本人真正要达成的长期目标和不能牺牲的生活约束，再看已经承诺的交付、期限、不做的损失、已有结果、
@@ -416,6 +437,9 @@ def checked_portfolio(answer, context):
             return None
         caps[unit] = value
         proof = [*proof, uid]
+    personal = context.get("spending", {}).get("max_cny")
+    if personal is not None:
+        caps["元"] = min(caps.get("元", float(personal)), float(personal))
     for link in answer["relations"]:
         if not isinstance(link, dict) or not project_text(link.get("how")):
             return None
@@ -741,7 +765,7 @@ def extend_threads(threads, updates, rows, eligible):
 
 
 async def deliberate(model, now, records, history, topics, *, due=(), recent=(), audit=None,
-                     cadence="日常", notes=None, changed=None, ongoing=None, suppressed=(), projects=None, rejected=(), selection=None):
+                     cadence="日常", notes=None, changed=None, ongoing=None, suppressed=(), projects=None, rejected=(), selection=None, spending=None, spending_past=None):
     # The index is only a hint. Never allow a note to serve as a citation.
     indexed = {k: dict(v, source=records[k]["source"]) for k, v in (notes or {}).items()
                if k in records and v["quote"] in records[k]["text"]}
@@ -784,6 +808,8 @@ async def deliberate(model, now, records, history, topics, *, due=(), recent=(),
         sources, previous = project_sources(projects, records, visible, suppressed)
         context.update(project_sources=sources, previous_projects=previous)
     plan = await model.ask(DISCOVER, context)
+    cost_choice = plan.pop("spending_choice", False) is True
+    budget = spending if cost_choice else None
     chosen = plan.pop("balance_ids", [])
     changed_order = plan.pop("material_change", False)
     if selection is not None:
@@ -842,6 +868,12 @@ async def deliberate(model, now, records, history, topics, *, due=(), recent=(),
     context.pop("directory")
     context.pop("index")
     context.pop("new_ids")
+    if budget:
+        if spending_past:
+            history = [*history, *spending_past]
+            context["past"] = history
+        context["spending"] = budget
+        context["required_output"] = "show 为 true 时必须同时输出数字 cost_cny，包括 0"
     context["hypothesis"] = plan
     spans = passages(visible)
     context["records"] = {uid: dict(source=p["source"], text=p["text"]) for uid, p in spans.items()}
@@ -872,15 +904,24 @@ async def deliberate(model, now, records, history, topics, *, due=(), recent=(),
         # Only an explicitly low-stakes, local, page-only suggestion may skip the critic.
         voice = answer.get("delivery") == "voice"
         card["announce"] = False
-        if (plan.get("route") == "check" and not searches and answer.get("deep") is False
+        if budget:
+            cost = answer.get("cost_cny")
+            cap = budget.get("max_cny")
+            if (type(cost) not in (int, float) or not 0 <= cost <= 1e10 or round(cost, 2) != cost
+                    or cap is not None and Decimal(str(cost)) > Decimal(cap)):
+                return None, delay
+            card.update(private_spending=True, cost_cny=cost)
+        if (not budget and plan.get("route") == "check" and not searches and answer.get("deep") is False
                 and all(not p["source"].startswith("日记记录") for p in card["proof"])
                 and answer.get("delivery") == "page" and "correction" not in context
                 and "revision" not in context and not any(i["decision"] == "mute" for i in history)):
             return card, delay
         verdict = await model.ask(CHECK, dict(now=context["now"], evidence=context["records"], proposal=card,
-                                              past=history))
+                                              past=history, **({"spending": budget} if budget else {})))
         if verdict.get("pass") is True:
-            if voice and verdict.get("voice") is True:
+            if budget and (verdict.get("compatible") is not True or not clean(verdict.get("constraint_review"))):
+                return None, delay
+            if not cost_choice and voice and verdict.get("voice") is True:
                 try:
                     until = dt.datetime.fromisoformat(answer["voice_until"])
                     if until.tzinfo is None and until > now:
