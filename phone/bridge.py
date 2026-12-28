@@ -1237,12 +1237,17 @@ class Lab:
                                 engine, DeepSeek(self, client, guard), current)
                         async def think():
                             context = await self.voice_snapshot.for_turn(voice_owner)
+                            style = await voice_turn.preferred_style(clock_file, speaker)
                             if not current():
                                 return "unknown", ""
                             return await voice_turn.classify(client, self.key, messages, addressed, speaker,
-                                                           context, measured, token_counts, background, follow_state, pc_state)
+                                                           context, measured, token_counts, background, follow_state, pc_state, style)
+                        async def discussion(plan):
+                            return await voice_turn.discuss(client, self.key, messages, plan, measured, token_counts)
+
                         decision = await voice_turn.route(messages, addressed, speaker, clock_file, think, current,
-                                                          background=background, follow=follow, pc_task=pc_task)
+                                                          background=background, follow=follow, pc_task=pc_task,
+                                                          discussion=discussion)
                         if not task_turn:
                             tasks.pending = tasks.last = None
                         follow_clip = clip_id

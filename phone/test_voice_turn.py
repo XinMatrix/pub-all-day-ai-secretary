@@ -1,6 +1,7 @@
 """Synthetic conversation, per-owner encrypted preference and transient phone context."""
 import asyncio
 import datetime as dt
+import json
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -79,6 +80,72 @@ class VoiceContext(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.ask(later, "talk", words, speaker="different")).action, "ignore")
         self.assertFalse(self.path.exists())
 
+    async def classify_fixture(self, messages, obj, **kwargs):
+        result = dict(choices=[dict(finish_reason="stop", message=dict(content=json.dumps(obj)))])
+        with patch("voice_turn.cloud_link.post", return_value=Response(result)):
+            return await v.classify(None, "fixture", messages, True, "self", {}, **kwargs)
+
+    async def test_discussion_depth_independent_of_spoken_length(self):
+        messages = turns("来看看这个方案", "你在意什么？", "先判断值不值得")
+        for depth in ("复核", "直接"):
+            for length in ("一句", "自然", "展开"):
+                obj = dict(recipient="assistant", scope="direct", kind="discuss",
+                           depth=depth, length=length, say="不应被复用的初稿")
+                kind, plan = await self.classify_fixture(messages, obj)
+                self.assertEqual((kind, plan), ("discuss", dict(depth=depth, length=length)))
+                answer = "先别急。" if length != "展开" else "这是一段解释。" * 26
+                response = dict(choices=[dict(finish_reason="stop", message=dict(content=answer, reasoning_content="内部字段"))])
+                with patch("voice_turn.cloud_link.post", return_value=Response(response)) as send:
+                    d = await v.discuss(None, "fixture", messages, plan)
+                payload = send.call_args.args[-1]()["json"]
+                self.assertEqual(payload["thinking"]["type"], "enabled" if depth == "复核" else "disabled")
+                self.assertEqual((d.reply, d.depth, d.length), (answer, depth, length))
+                self.assertNotIn("初稿", str(payload))
+                self.assertNotIn("tools", payload)
+                history = payload["messages"][1:]
+                self.assertEqual(history, messages)
+
+    async def test_mixed_request_falls_back_to_read_only_discussion(self):
+        messages = turns("你觉得呢？")
+        obj = dict(recipient="assistant", scope="direct", kind="request", say="已经完成了")
+        kind, plan = await self.classify_fixture(messages, obj)
+        self.assertEqual(kind, "discuss")
+        self.assertNotIn("已经", str(plan))
+        for change in (dict(scope="quoted"), dict(recipient="other")):
+            self.assertEqual((await self.classify_fixture(messages, dict(obj, **change)))[0], "unknown")
+        callback = AsyncMock(return_value=Decision("reply", "我会等等。", messages[-1]["content"]))
+        for opts in (dict(addressed=True, speaker="different"), dict(addressed=False)):
+            self.assertEqual((await self.ask(messages, kind, plan, discussion=callback, **opts)).action, "ignore")
+        callback.assert_not_awaited()
+        stale = await v.route(messages, True, "self", self.path, AsyncMock(return_value=(kind, plan)),
+                              Mock(side_effect=[True, True, False]), discussion=callback)
+        self.assertEqual(stale.action, "ignore")
+        self.assertEqual((await self.ask(messages, kind, plan, addressed=True, discussion=callback)).reply, "我会等等。")
+
+    async def test_discussion_cannot_emit_actions_or_incomplete_drafts(self):
+        for raw, finish in [('{"action":"end","reply":"x"}', "stop"), ('{"reply":"x","task":{}}', "stop"),
+                            ('{"reply":"bad","reply":"ok"}', "stop"), ('{"reply":"x"}', "length")]:
+            response = dict(choices=[dict(finish_reason=finish, message=dict(content=raw))])
+            with patch("voice_turn.cloud_link.post", return_value=Response(response)), self.assertRaises(ValueError):
+                await v.discuss(None, "fixture", turns("怎么看"), dict(depth="直接", length="自然"))
+
+    async def test_style_is_explicit_encrypted_and_per_owner(self):
+        text = "以后讨论先说结论。"
+        obj = dict(recipient="assistant", scope="direct", kind="style", say="", quote=text, preference="直说")
+        for bad in (dict(quote="先说结论"), dict(preference="自定义指令"), dict(scope="quoted"), dict(extra=1)):
+            self.assertEqual((await self.classify_fixture(turns(text), dict(obj, **bad)))[0], "unknown")
+        self.assertEqual((await self.classify_fixture(turns(text), obj, background="转述"))[0], "unknown")
+        kind, value = await self.classify_fixture(turns(text), obj)
+        for opt in (dict(speaker=""), dict(background="转述")):
+            self.assertEqual((await self.ask(turns(text), kind, value, addressed=True, **opt)).action, "ignore")
+        self.assertFalse(self.path.with_name("voice-style.d80").exists())
+        await self.ask(turns(text), kind, value, addressed=True)
+        self.assertNotIn(b"preference", self.path.with_name("voice-style.d80").read_bytes())
+        self.assertEqual(await v.preferred_style(v.preference(self.root, USER), "self"), v.STYLES[value])
+        self.assertEqual(await v.preferred_style(v.preference(self.root, "b"*24), "self"), "")
+        self.assertEqual(await v.preferred_style(self.path, ""), "")
+        self.assertFalse(self.path.exists())
+
     async def test_stale_and_failure_cannot_change_prefs(self):
         for think, valid in [(AsyncMock(return_value=("hour", "")), Mock(side_effect=[True, False])),
                              (AsyncMock(side_effect=TimeoutError), lambda: True)]:
@@ -136,7 +203,6 @@ class VoiceContext(unittest.IsolatedAsyncioTestCase):
         follow.assert_not_awaited()
 
     async def test_hearing_repair_cannot_call_tools_or_replace_source(self):
-        import json
         raw = "写作时如何安排段洛？"
         edited = "写作时如何安排段落？"
         messages = turns(raw)
