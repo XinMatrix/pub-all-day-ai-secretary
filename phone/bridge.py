@@ -24,6 +24,7 @@ import skills80
 import voice_turn
 import information_value
 import transcript_polish as polish
+from planner import SpokenTasks
 import cloud_link
 import app_update
 from wechat_broadcast import WechatBroadcast
@@ -1102,12 +1103,14 @@ class Lab:
             aside = standalone_wake = None
             prior_generation = 0
             follow_session = voice_turn.FollowSession()
+            tasks = SpokenTasks()
             follow_clip = None
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20, connect=5), trust_env=False) as client:
                 while True:
                     clip, path, prior, turn, clip_id, confirmed, closed = await queue.get()
                     if turn != prior_generation:
                         aside = standalone_wake = follow_session.pending = None
+                        tasks = SpokenTasks()
                         prior_generation = turn
                     processing = True
                     ts = time.monotonic()
@@ -1193,6 +1196,7 @@ class Lab:
                     pending_diary = None
 
                     blocked = False
+                    task_turn = False
 
                     async def route(messages, text):
                         nonlocal blocked, follow_person, aside, follow_clip
@@ -1206,6 +1210,14 @@ class Lab:
                             return (turn == generation and chat.active and chat.epoch == epoch
                                     and owner_id(self.phone) == voice_owner)
                         follow_state = follow_session.state(epoch, messages)
+                        pc_state = tasks.begin(epoch, clip_id, speaker) if self.agent else None
+
+                        async def pc_task(command):
+                            nonlocal task_turn
+                            task_turn = True
+                            return await asyncio.to_thread(tasks.handle, self.agent, voice_owner, command,
+                                                           messages[-1]["content"], current)
+
                         async def follow(kind):
                             from proactive_research import DeepSeek
                             engine = getattr(self.agent, "proactive", None)
@@ -1225,9 +1237,11 @@ class Lab:
                             if not current():
                                 return "unknown", ""
                             return await voice_turn.classify(client, self.key, messages, addressed, speaker,
-                                                           context, measured, token_counts, background, follow_state)
+                                                           context, measured, token_counts, background, follow_state, pc_state)
                         decision = await voice_turn.route(messages, addressed, speaker, clock_file, think, current,
-                                                          background=background, follow=follow)
+                                                          background=background, follow=follow, pc_task=pc_task)
+                        if not task_turn:
+                            tasks.pending = tasks.last = None
                         follow_clip = clip_id
                         if not decision or not follow_session.pending or decision.reply != follow_session.pending["question"]:
                             follow_session.pending = None
@@ -1521,7 +1535,13 @@ class Lab:
                                     continue
                                 if (corrected or polish.restatement(result.prompt)) and result.action in ("wait","ignore"):
                                     result = Decision("wait", "", result.prompt, failed=True)
-                                chat.apply(result, time.monotonic())
+                                # Keep locally read titles out of later cloud prompts. Only
+                                # the state flags and the user's own utterances are needed.
+                                if task_turn and result.action == "reply":
+                                    receipt = "电脑待办等待确认。" if tasks.pending else "电脑待办已回应，状态以清单为准。"
+                                    chat.apply(Decision("reply", receipt, result.prompt), time.monotonic())
+                                else:
+                                    chat.apply(result, time.monotonic())
                                 if captions and result.display and caption:
                                     final = polish.light(prefix + focus.display(result.display))
                                     if final != caption:

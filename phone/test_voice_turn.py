@@ -170,6 +170,73 @@ class VoiceContext(unittest.IsolatedAsyncioTestCase):
         output["scope"] = "quoted"
         self.assertEqual((await classify())[0], "unknown")
 
+    async def test_spoken_task_through_stream_and_paired_planner(self):
+        import json, os, struct, time, bridge
+        from agent import Agent
+        from knowledge import Knowledge
+        from personal import Library
+        from research import owner_id
+        from pathlib import Path
+
+        from identity import init
+        root = Path(self.root)
+        init(root, "192.168.10.20")
+        lab = bridge.Lab(root, "synthetic")
+        lab.phone = SimpleNamespace(file=root / "owner")
+        lab.phone.file.write_bytes(b"synthetic")
+        lab.agent = Agent(Knowledge(Library(root/"local")))
+        lab.metrics = dict(frames=0, segments=0, lost=0, db=-96, gap_ms=0, replies=0, saved=0, asr_ms=0)
+        drafts = Mock(run=AsyncMock(), identify=AsyncMock(return_value="self"),
+                      review=Mock(return_value=("self", [])))
+        due = (dt.datetime.now()+dt.timedelta(days=1)).replace(hour=15, minute=0).isoformat(timespec="minutes")
+        requests = [("马斯克，在电脑待办里加上明天下午三点取快递", dict(op="add",title="取快递",at=due)),
+                    ("确认添加这条待办", dict(op="confirm"))]
+        replies, queue = [], []
+        for text, command in requests:
+            answer = dict(kind="pc_task",recipient="assistant",scope="direct",say="",task=command)
+            queue.extend([Response(dict(text=text)),
+                          Response(dict(choices=[dict(finish_reason="stop",message=dict(content=json.dumps(answer)))]))])
+        event = asyncio.Event()
+
+        class Reader:
+            seq = 0
+            async def readexactly(self, size):
+                if self.seq and self.seq%10 == 0:
+                    await asyncio.wait_for(event.wait(), 3)
+                    event.clear()
+                    if self.seq == 20:
+                        raise asyncio.IncompleteReadError(b"", size)
+                self.seq += 1
+                pcm = struct.pack("<h", 3000)*1600 if (self.seq-1)%10 < 2 else bytes(bridge.FRAME)
+                return struct.pack(">I", self.seq)+pcm
+
+        class Writer:
+            def write(self, data):
+                packet = json.loads(data)
+                if packet.get("answer"):
+                    replies.append(packet["answer"])
+                    event.set()
+            async def drain(self):
+                pass
+
+        with patch.dict(os.environ, SECRETARY_LIVE_MODELS="fixture"), patch(
+                "bridge.speaker_live.Drafts", return_value=drafts), patch("bridge.cloud_link.post", side_effect=queue):
+            with self.assertRaises(asyncio.IncompleteReadError):
+                await lab.stream(Reader(), Writer(), True, time.monotonic(), barge=True, multi=True,
+                                 assistant_mode=b"assist/2")
+        self.assertIn("确认吗", replies[0])
+        self.assertIn("已记到", replies[1])
+        row, = lab.agent.plan.load()["added"]
+        self.assertEqual((row["owner"],row["text"],row["at"][:16]), (owner_id(lab.phone),"取快递",due))
+
+    async def test_pc_task_requires_owner_and_current_turn(self):
+        run = AsyncMock(side_effect=OSError())
+        for speaker in ("different","unknown","short",""):
+            await self.ask(turns("确认一下"), "pc_task", {"op":"confirm"}, addressed=True, speaker=speaker, pc_task=run)
+        run.assert_not_awaited()
+        reply = await self.ask(turns("确认一下"), "pc_task", {"op":"confirm"}, addressed=True, pc_task=run)
+        self.assertIn("没能核对",reply.reply)
+
     def test_context_does_not_invent_endurance_or_location(self):
         self.assertEqual(v.status_reply("power", {"电量百分比":92}), "手机还有92%的电。")
         self.assertIn("充电宝", v.status_reply("charge", {"电量百分比":7}))

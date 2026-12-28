@@ -39,20 +39,23 @@ final class Tasks {
                 if (selected!=null) {
                     String ticket=selected.optString("ticket","");
                     String receipt="SAVED".equals(response)?"已存到电脑，未发送。回执 "+receipt(ticket)
-                        :"EXPIRED".equals(response)?"确认已过期，没有保存。请重新发起。"
+                        :"EXPIRED".equals(response)?"确认已过期，无法核实之前是否保存。请先核对电脑草稿。回执 "+receipt(ticket)
                         :"UNCERTAIN".equals(response)?"保存结果不确定，请到电脑核对草稿。回执 "+receipt(ticket)
-                        :"没能确认保存，请到电脑查看。";
+                        :"没收到保存结果，请先核对电脑草稿。回执 "+receipt(ticket);
                     Assistant.UI.post(() -> {
                         if (selected!=Assistant.draft) return;
-                        Assistant.draft=null;
+                        if ("SAVED".equals(response) || "EXPIRED".equals(response)) Assistant.draft=null;
                         SpeechLog.append(c,true,receipt,true);
                         Assistant.display(turn,receipt,null);
-                        Assistant.inHistory=true;
+                        Assistant.inHistory=Assistant.draft==null;
                     });
                 } else if (turn==Assistant.screen) {
                     Assistant.accept(c,new JSONObject(response),false,() -> turn==Assistant.screen,null);
                 }
-            } catch (Exception e) { show(c,turn,"暂时联系不上电脑，请稍后再试。"); }
+            } catch (Exception e) {
+                show(c,turn,selected==null?"暂时联系不上电脑，请稍后再试。":
+                    "没收到保存结果。请先核对电脑草稿，回执 "+receipt(selected.optString("ticket","")));
+            }
             finally { Assistant.sending=false; }
         });
     }

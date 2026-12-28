@@ -65,6 +65,21 @@ start 另给 topic 简短主题，key 和 anchor 留空，quote 必须是本人�
 不把自己的推理和秘书的话当作用户反馈。不要提取账目、金额或敏感身份资料。"""
 
 
+TASK_RULES = """
+电脑待办是配对电脑自己的清单，不是手机闹钟或个人日程。只有当前明确指定电脑待办、电脑提醒，
+或明确承接输入里的电脑待办状态，才用下面协议。普通提醒、查询档案、手机事项仍用原有处理，不要转成电脑待办。
+不处理删除、清空、替别人承诺，也不把闲聊、转述、假设、尚未决定或仅仅收到当作完成。
+此时只返回 {"recipient":"assistant","scope":"direct","kind":"pc_task","say":"","task":{"op":"..."}}。
+task 按 op 填字段。add 新建必须有 title 和 at；move 改期必须有 title 和 at；done 勾完成与 status 查状态必须有 title；
+list 查电脑待办概况只写 op。title 必须是当前一句里连续原文中的具体事项，不含指令和时间，不能改字。
+当 recent 为真且用户在接着问或改刚刚核对的同一条时，优先填空串 title，由本机按已核实的编号处理。不同事项必须给本句原文。at 必须按本地时间给未来日期及分钟 YYYY-MM-DDTHH:MM，
+不带时区。时间不明、多个事项或指代不清就用 clarify，绝不补猜。
+仅在电脑待办状态 confirm 非空，且明确完整同意刚才的操作才用 confirm，只写 op。拒绝用 decline。
+有附加条件或改口绝不是确认。刚才新建或改期还未确认，只更正时间用 revise 加 at，再等确认。
+不要把电脑待办的确认或调整当成建议跟进、修改偏好或触发其它动作。
+"""
+
+
 class FollowSession:
     """One live voice channel. A draft exists only for the next connected exchange."""
     def __init__(self):
@@ -250,17 +265,19 @@ def hearing(original, candidate):
     return lazy_pinyin(original) == lazy_pinyin(candidate)
 
 
-async def classify(client, key, messages, addressed, speaker, context, usage=None, counts=None, background=None, follow_state=None):
+async def classify(client, key, messages, addressed, speaker, context, usage=None, counts=None, background=None, follow_state=None, pc_state=None):
     data = {"本句有呼叫": addressed, "声音": speaker or "未知", "前文": messages[:-1],
             "当前一句": messages[-1]["content"], "手机状态": context,
             "当地时间": dt.datetime.now().astimezone().isoformat(timespec="minutes")}
+    if pc_state is not None:
+        data["电脑待办状态"] = pc_state
     if follow_state:
         data["跟进状态"] = follow_state
     if background:
         data["前一段背景"] = background
     payload = {"model": "deepseek-flash", "thinking": {"type": "disabled"}, "temperature": 0,
                "max_tokens": 256, "response_format": {"type": "json_object"},
-               "messages": [{"role": "system", "content": RULES},
+               "messages": [{"role": "system", "content": RULES + (TASK_RULES if pc_state is not None else "")},
                             {"role": "user", "content": json.dumps(data, ensure_ascii=False)}]}
     async with cloud_link.post(client, "https://api.deepseek.com/chat/completions",
                                {"Authorization": "Bearer "+key}, lambda: {"json": payload}) as response:
@@ -273,6 +290,11 @@ async def classify(client, key, messages, addressed, speaker, context, usage=Non
     obj = json.loads(choice["message"]["content"])
     if not isinstance(obj, dict) or obj.get("recipient") != "assistant" or obj.get("scope") != "direct":
         return "unknown", ""
+    if obj.get("kind") == "pc_task":
+        if (pc_state is None or set(obj) != {"recipient","scope","kind","say","task"}
+                or obj["say"] or not isinstance(obj["task"], dict)):
+            return "unknown", ""
+        return "pc_task", obj["task"]
     if obj.get("kind") == "repair":
         raw = messages[-1]["content"]
         answer = obj.get("say")
@@ -303,7 +325,7 @@ def status_reply(kind, context):
     return f"手机还有{level}%的电。"
 
 
-async def route(messages, addressed, speaker, path, think, valid, now=None, background=None, follow=None):
+async def route(messages, addressed, speaker, path, think, valid, now=None, background=None, follow=None, pc_task=None):
     prompt = messages[-1]["content"]
     quiet = Decision("ignore", "", prompt)
     if speaker == "different" or not valid():
@@ -321,6 +343,16 @@ async def route(messages, addressed, speaker, path, think, valid, now=None, back
             return Decision("reply", "刚才没听明白，能再说一遍吗？", prompt) if addressed and not background and valid() else quiet
         if not valid():
             return quiet
+        if kind == "pc_task":
+            if partial or not pc_task or (not addressed and not any(m["role"] == "assistant" for m in messages)):
+                return quiet
+            if speaker != "self":
+                return Decision("reply", "这次没认准本人的声音，电脑清单没动。请在手机上核对。", prompt)
+            try:
+                reply = await pc_task(question)
+            except Exception:
+                reply = "没能核对电脑上的结果。请先看一下合并清单，别重复添加。"
+            return Decision("reply", reply, prompt) if reply and valid() else quiet
         if kind == "pause":
             return Decision("pause", "", prompt)
         if kind in ("follow", "follow_yes", "follow_no"):

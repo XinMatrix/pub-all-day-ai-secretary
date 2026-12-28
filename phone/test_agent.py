@@ -130,6 +130,70 @@ class Background(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             req(dict(op="unified", phone="not-a-list"))
 
+    async def test_voice_task_confirmation_changes_and_verified_result(self):
+        from planner import SpokenTasks
+        session = SpokenTasks()
+        owner = "a"*24
+        now = dt.datetime.now().replace(microsecond=0, second=0)
+        first, second = now + dt.timedelta(hours=1), now + dt.timedelta(hours=3)
+        def ask(op, prompt="", **data):
+            return session.handle(self.agent, owner, dict(op=op, **data), prompt, lambda:True, now)
+        title = "取装订稿"
+        create = dict(title=title, at=first.isoformat(timespec="minutes"))
+        self.assertIn("确认", ask("add", title, **create))
+        self.assertFalse(self.agent.plan.load()["added"])
+        self.assertIn("已记到", ask("confirm"))
+        self.assertIn("没有等", ask("confirm"))
+        self.assertIn("没重复", ask("add", title, **create))
+        self.assertEqual(1, len(self.agent.plan.load()["added"]))
+        self.assertIn("确认", ask("move", title, title=title, at=second.isoformat(timespec="minutes")))
+        self.assertIn("已改到", ask("confirm"))
+        self.agent = self.restart()
+        plan = self.agent.plan
+        self.assertEqual(plan.check(plan.merge([]), first)[0], 0)
+        self.assertEqual(plan.check(plan.merge([]), second)[0], 1)
+        self.assertEqual(plan.check(plan.merge([]), second)[0], 0)
+        self.assertIn(session.when(second), ask("status", title, title=title))
+        self.assertIn(session.when(second), ask("status", "取装订搞是几点", title=title))
+        self.assertIn("确认", ask("done", "稿子取了，把刚才那条勾上", title=title))
+        self.assertIn("标为完成", ask("confirm"))
+        self.assertIn("已经标为完成", ask("status", title, title=title))
+        from conversation import lazy_pinyin
+        if lazy_pinyin:
+            self.assertIn("已经标为完成", ask("status", "取装订搞", title="取装订搞"))
+            self.assertIn("没找到", ask("move", "取装订搞", title="取装订搞", at=second.isoformat(timespec="minutes")))
+        self.assertEqual(self.agent.request(dict(op="unified", phone=[]))["open"], 0)
+        self.assertNotIn(title.encode(), plan.path.read_bytes())
+
+    async def test_voice_task_ambiguity_interruption_and_stale_confirmation(self):
+        from planner import SpokenTasks
+        s = SpokenTasks()
+        now = dt.datetime.now().replace(microsecond=0, second=0)
+        future = now + dt.timedelta(days=1)
+        owner = "b"*24
+        def ask(op, **kw):
+            return s.handle(self.agent, owner, dict(op=op, **kw), "核对北馆图纸", lambda:True, now)
+        plan = self.agent.plan
+        plan.add("北馆图纸", future, "other")
+        self.assertIn("没找到", ask("status", title="北馆图纸"))
+        first = plan.add("北馆图纸", future, owner)
+        plan.add("南馆图纸", future, owner)
+        self.assertIn("好几条", ask("done", title="图纸"))
+        self.assertIn("没听准", ask("done", title="南馆图纸"))
+        s.begin(1, 1, "self")
+        ask("done", title="北馆图纸")
+        self.assertFalse(s.begin(1, 3, "self")["confirm"])
+        self.assertIn("没有等", ask("confirm"))
+        ask("done", title="北馆图纸")
+        plan.change(first, "later", now)
+        self.assertIn("已经变了", ask("confirm"))
+        self.assertFalse(plan.load()["closed"])
+        self.assertIn("确认", ask("add", title="核对", at=future.isoformat(timespec="minutes")))
+        changed = future + dt.timedelta(hours=2)
+        self.assertIn(s.when(changed), ask("revise", at=changed.isoformat(timespec="minutes")))
+        self.assertIn("没改", ask("decline"))
+        self.assertEqual(len(plan.load()["added"]), 3)
+
     async def test_unified_change_close_reopen_later(self):
         req = self.agent.request
         now = dt.datetime.now().replace(microsecond=0)

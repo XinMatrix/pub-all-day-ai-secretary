@@ -67,11 +67,15 @@ class Planner:
         self.save(state)
         return row
 
-    def change(self, row, action, now):
+    def change(self, row, action, now, *, due=None):
         state = self.load()
         key = token(row)
         if action == "close":
             state["closed"][key] = now.isoformat(timespec="minutes")
+        elif action == "move":
+            if not due or due <= now or due.tzinfo or key in state["closed"]:
+                raise ValueError("Invalid deadline")
+            state["later"][key] = due.isoformat(timespec="seconds")
         elif action == "later":
             state["later"][key] = (now + MINUTES).isoformat(timespec="seconds")
         elif action == "reopen":
@@ -187,3 +191,166 @@ def briefing(rows, now):
     if tomorrow:
         lines.append("明天  " + "、".join(f"{at:%H:%M} {r['text']}" for at, _, r in tomorrow[:4]))
     return "\n".join(lines)
+
+
+class SpokenTasks:
+    """One live paired conversation. No model-provided IDs or executable text."""
+    def __init__(self):
+        self.pending = self.last = None
+        self.turn = None
+
+    def begin(self, epoch, clip, speaker):
+        if speaker != "self" or self.turn != (epoch, clip-1):
+            self.pending = self.last = None
+        self.turn = (epoch, clip)
+        return dict(confirm=self.pending["op"] if self.pending else "", recent=bool(self.last))
+
+    @staticmethod
+    def items(state, owner):
+        result = {}
+        for row in state["added"]:
+            if row.get("owner") != owner or row.get("kind") != "task":
+                continue
+            key = token(row)
+            due = dt.datetime.fromisoformat(state["later"].get(key, row["at"]))
+            events = state.get("task_events", {}).get(owner, {}).get(key, [])
+            result[row["id"]] = dict(title=row["text"], due=due, done=key in state["closed"],
+                                      version=len(events), row=row)
+        return result
+
+    @staticmethod
+    def when(due):
+        period = ("凌晨" if due.hour < 6 else "上午" if due.hour < 12 else
+                  "中午" if due.hour == 12 else "下午" if due.hour < 18 else "晚上")
+        return f"{due.month}月{due.day}日{period}{due.hour%12 or 12}点" + (f"{due.minute:02d}分" if due.minute else "")
+
+    @staticmethod
+    def sounds_like_last(title, last, items):
+        # This is a read-only fallback for one known task, never a search
+        # across private titles for a new target to edit.
+        from conversation import lazy_pinyin
+        if not lazy_pinyin or not last or not re.fullmatch(r"[\u3400-\u9fff]{2,120}", title):
+            return False
+        if items.get(last["row"]["id"]) != last:
+            return False
+        def contains(row):
+            sounds = lazy_pinyin(row["title"])
+            return any(sounds[i:i+len(query)] == query for i in range(len(sounds)-len(query)+1))
+        query = lazy_pinyin(title)
+        return contains(last) and not any(contains(r) for r in items.values() if r != last)
+
+    def handle(self, agent, owner, command, prompt, valid, now=None):
+        """Resolve, confirm, commit and read back under the same planner lock."""
+        pending, self.pending = self.pending, None
+        last, self.last = self.last, None
+        if not agent or not owner or not valid():
+            return "没连上电脑待办，没做改动。"
+        if not isinstance(command, dict):
+            return "没听清要办什么，电脑清单没动。"
+        op = command.get("op")
+        revising = op == "revise"
+        if op == "revise" and set(command) == {"op", "at"}:
+            if not pending or pending["op"] not in ("add", "move"):
+                return "没有等确认的时间，请重新说一下电脑待办。"
+            op = pending["op"]
+            last = pending["selected"]
+            command = dict(command, op=op, title="" if last else pending["title"])
+            prompt = pending["title"]
+        fields = {"add":{"title","at"}, "move":{"title","at"}, "done":{"title"},
+                  "status":{"title"}, "list":set(), "confirm":set(), "decline":set()}
+        if not isinstance(op, str) or op not in fields or set(command) != fields[op] | {"op"}:
+            return "请再说一下具体事项，电脑清单没动。"
+        if op == "decline":
+            return "好，没改电脑清单。"
+        title = command.get("title", "")
+        if (not isinstance(title, str) or title != title.strip() or len(title) > 120
+                or any(ord(c) < 32 for c in title) or (op == "add" and not title)):
+            return "没听准事项名称，电脑清单没动。"
+        if title not in prompt:
+            # ASR and the model may disagree on the spelling or word order.
+            # Only rebind to the immediately verified row, never to another
+            # task by fuzzy search. Any proposed change still needs a readback.
+            if not last or op not in ("status", "done", "move") or title not in last["title"]:
+                return "没听准事项名称，电脑清单没动。"
+            title = ""
+        with agent.lock:
+            now = now or dt.datetime.now()
+            if not valid():
+                return None
+            plan = agent.plan
+            items = self.items(plan.load(), owner)
+            if revising and pending["snapshot"] != items:
+                return "电脑清单已经变了，请重新交代。"
+            if op == "confirm":
+                if not pending:
+                    return "没有等你确认的电脑待办，没做改动。"
+                return self.commit(plan, items, owner, pending, valid, now)
+            if op == "list":
+                opened = sorted((r for r in items.values() if not r["done"]), key=lambda r:r["due"])
+                if not opened:
+                    return "电脑上没有未完成的待办。"
+                first = opened[0]
+                return f"电脑还有{len(opened)}件待办。最早的是{self.when(first['due'])}，{first['title']}。"
+            due = None
+            if "at" in command:
+                try:
+                    due = dt.datetime.fromisoformat(command["at"])
+                    if (due.tzinfo or command["at"] != due.isoformat(timespec="minutes")
+                            or due <= now):
+                        raise ValueError()
+                except (ValueError, TypeError):
+                    return "请说一个还没到的具体时间，电脑清单没动。"
+            selected = None
+            if op == "add":
+                if self.duplicate(items, title, due):
+                    return "电脑上已经有同一时间的这条待办了，没重复添加。"
+                summary = f"在电脑上加一条，{self.when(due)}，{title}"
+            else:
+                if title:
+                    matches = [r for r in items.values() if title in r["title"]]
+                    exact = [r for r in matches if title == r["title"]]
+                    matches = exact or matches
+                    if not matches and op == "status" and self.sounds_like_last(title, last, items):
+                        matches = [last]
+                else:
+                    matches = [last] if last and items.get(last["row"]["id"]) == last else []
+                if not matches:
+                    return "没找到对应的电脑待办，请说完整名称。"
+                if len(matches)>1:
+                    return "有好几条能对上，没改动。请说完整名称，同名的请在合并清单里选。"
+                selected, = matches
+                title = selected["title"]
+                when = self.when(selected["due"])
+                if op == "status" or selected["done"]:
+                    self.last = selected
+                    return f"{title}，电脑清单上已经标为完成。" if selected["done"] else f"{title}定在{when}，还没标为完成。"
+                if op == "move":
+                    if self.duplicate(items, title, due):
+                        return "这个时间已有相同待办，没改动。"
+                    summary = f"把电脑待办{title}从{when}改到{self.when(due)}"
+                else:
+                    summary = f"把{when}这条电脑待办，{title}，标为完成"
+            self.pending = dict(op=op, title=title, due=due, selected=selected, snapshot=items)
+            return summary + "，确认吗？"
+
+    @staticmethod
+    def duplicate(items, title, due):
+        return any(not r["done"] and r["title"] == title and r["due"] == due for r in items.values())
+
+    def commit(self, plan, items, owner, pending, valid, now):
+        op, due, title = pending["op"], pending["due"], pending["title"]
+        if items != pending["snapshot"] or (due and due <= now) or not valid():
+            return "清单或时间已经变了，这次没改。请重新交代。"
+        if op == "add":
+            row = plan.add(title, due, owner)
+        else:
+            row = pending["selected"]["row"]
+            plan.change(row, "close" if op == "done" else "move", now, due=due)
+        verified = self.items(plan.load(), owner).get(row["id"])
+        if (not verified or verified["title"] != title or verified["done"] != (op == "done")
+                or due and verified["due"] != due):
+            raise OSError("Cannot verify planner change")
+        self.last = verified
+        if op == "done":
+            return f"已在电脑上把{title}标为完成。"
+        return f"{title}，电脑上已{'记到' if op == 'add' else '改到'}{self.when(due)}。"
