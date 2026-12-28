@@ -410,6 +410,22 @@ class Research:
             combined = self.memory_basis(prompt, now, field or ("身份" if view == "facts" else ""))
             if combined:
                 return combined
+        if view == "memory_tree":
+            engine = getattr(self.lab.agent, "proactive", None)
+            if not self.archive_rag or engine is None:
+                return None
+            try:
+                page = engine.archive_page(owner, dict(query=prompt), now)
+            except (PermissionError, ValueError):
+                return None
+            if not page["items"] or owner_id(self.lab.phone) != owner:
+                return None
+            rows = page["items"]
+            # Keep quotes tied to their sources. Never voice a generated path as a fact.
+            from memory_tree import excerpt
+            lines = [r["source"] + "：" + excerpt(r["text"], prompt) for r in rows[:2]]
+            return result("查到这些记录。"+ "。".join(lines),
+                          "\n".join(r["source"]+" · "+r["text"] for r in rows))
         if view == "direct_messages":
             from daily_work import chat_lookup
             if not self.document_dir or not self.archive_rag:

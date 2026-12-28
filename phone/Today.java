@@ -279,6 +279,8 @@ public final class Today extends LocalPage {
         else {load("today",null);advice("view",null,null);}
     }
     @Override protected void onPause() {
+        treeTurn++;
+        if(treeDialog!=null)treeDialog.dismiss();
         financeTurn++;
         if(financeDialog!=null)financeDialog.dismiss();
         adviceTurn++;advice.removeAllViews();
@@ -320,6 +322,99 @@ public final class Today extends LocalPage {
                 });
             }
         });
+    }
+
+    private AlertDialog treeDialog;
+    private int treeTurn;
+
+    private void memoryPage(String node,String query,int offset,String leaf,int position){
+        if(!visible||!Assistant.unlocked(this))return;
+        int turn=++treeTurn;
+        IO.execute(()->{
+            try{
+                JSONObject payload=new JSONObject().put("op","advice").put("action","memory_tree");
+                if(leaf.isEmpty())payload.put("node",node).put("query",query).put("offset",offset);
+                else payload.put("leaf",leaf).put("offset",position);
+                JSONObject page=call(this,payload);
+                if(!page.has("count"))throw new IOException();
+                runOnUiThread(()->{
+                    if(!visible||turn!=treeTurn||!Assistant.unlocked(this))return;
+                    ScrollView pane=new ScrollView(this);
+                    LinearLayout box=new LinearLayout(this);
+                    box.setOrientation(LinearLayout.VERTICAL);
+                    box.setPadding(dp(20),dp(8),dp(20),dp(16));pane.addView(box);
+                    int count=page.optInt("count");
+                    if(!leaf.isEmpty()){
+                        label(box,page.optString("source"),14);
+                        label(box,page.optString("text"),17).setTextIsSelectable(true);
+                        if(position>0)button(box,"上一段",v->memoryPage(node,query,offset,leaf,position-2000));
+                        if(position+2000<count)button(box,"下一段",v->memoryPage(node,query,offset,leaf,position+2000));
+                        button(box,"返回列表",v->memoryPage(node,query,offset,"",0));
+                    }else{
+                        label(box,"总览 · "+page.optInt("total")+" 条原文，已归档 "+page.optInt("filed")
+                            +" 条\nAI 目录仅供查找，同一条可出现在多处。",14);
+                        EditText field=new EditText(this);
+                        field.setHint("搜全部原文、来源或目录名");field.setText(query);field.setSingleLine();
+                        field.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(120)});
+                        box.addView(field);
+                        button(box,"搜索全部",v->memoryPage("",field.getText().toString().trim(),0,"",0));
+                        if(!node.isEmpty()||!query.isEmpty())
+                            button(box,"返回上一级",v->memoryPage(page.optString("parent"),"",0,"",0));
+                        label(box,(query.isEmpty()?treePath(page.optJSONArray("path")):"搜索结果")+" · "+count+" 项",16);
+                        JSONArray items=page.optJSONArray("items");
+                        for(int i=0;items!=null&&i<items.length();i++){
+                            JSONObject row=items.optJSONObject(i);
+                            String id=row.optString("id");
+                            if(row.has("name")){
+                                button(box,row.optString("name")+" · "+row.optInt("count")+" 条",
+                                    v->memoryPage(id,"",0,"",0));
+                                JSONArray topics=row.optJSONArray("topics");
+                                if(topics!=null&&topics.length()>0)label(box,"包含　"+treePath(topics).replace(" / ","、"),14);
+                                label(box,"摘录　"+row.optString("example"),14);
+                            }else{
+                                label(box,row.optString("source"),14);
+                                label(box,row.optString("text"),16);
+                                button(box,"查看完整原文",v->memoryPage(node,query,offset,id,0));
+                                JSONArray links=row.optJSONArray("links");
+                                for(int j=0;links!=null&&j<links.length();j++){
+                                    JSONObject link=links.optJSONObject(j);
+                                    String other=link.optString("id");
+                                    if(!other.equals(node))button(box,treePath(link.optJSONArray("path")),
+                                        v->memoryPage(other,"",0,"",0));
+                                }
+                            }
+                        }
+                        if(offset>0)button(box,"上一页",v->memoryPage(node,query,offset-12,"",0));
+                        if(offset+12<count)button(box,"下一页",v->memoryPage(node,query,offset+12,"",0));
+                    }
+                    AlertDialog dialog=prompt("shield",leaf.isEmpty()?"记忆目录与原文搜索":"原文")
+                        .setView(pane).setNegativeButton("关闭",null).create();
+                    AlertDialog old=treeDialog;
+                    treeDialog=dialog;
+                    if(old!=null)old.dismiss();
+                    dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+                    dialog.setOnDismissListener(d->{if(treeDialog==dialog){treeTurn++;treeDialog=null;}});
+                    dialog.show();
+                });
+            }catch(Exception failure){
+                runOnUiThread(()->{
+                    if(visible&&turn==treeTurn&&Assistant.unlocked(this)){
+                        if(treeDialog!=null)treeDialog.dismiss();
+                        Toast.makeText(this,"资料或连接有变化，请重新打开目录。",Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+        });
+    }
+
+    private static String treePath(JSONArray path){
+        if(path==null||path.length()==0)return "记忆总览";
+        StringBuilder title=new StringBuilder();
+        for(int i=0;i<path.length();i++){
+            if(i>0)title.append(" / ");
+            title.append(path.optString(i));
+        }
+        return title.toString();
     }
 
     private AlertDialog financeDialog;
@@ -796,6 +891,8 @@ public final class Today extends LocalPage {
             button(advice,"看最近研究过什么",v->prompt("shield","研究记录")
                 .setMessage(report.toString()).setPositiveButton("知道了",null).show());
         }
+        if(state.optBoolean("enabled")&&state.optBoolean("tree_supported"))
+            button(advice,"记忆目录与原文搜索",v->memoryPage("","",0,"",0));
         if(state.optBoolean("finance_supported"))button(advice,"预算与消费偏好",v->financeRequest("finance",new JSONObject(),null));
         button(advice,state.optBoolean("enabled")?"主动建议设置":"了解并开启主动建议",v->editAdvice(state));
     }

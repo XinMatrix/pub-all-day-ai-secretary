@@ -814,6 +814,103 @@ class Advice(unittest.IsolatedAsyncioTestCase):
             check="核实", proof=[dict(id="L", quote="内容")]), {"L":dict(text="内容", source="出处")},
             {"L"}, [dict(topic="打样", decision="mute", advice="")]))
 
+    async def test_tree_live_sources_and_private_lookup(self):
+        self.enable()
+        async def file(instruction, context):
+            self.assertEqual(instruction, pr.DISCOVER)
+            uid, = context["memory_tree"]["to_file"]
+            return dict(route="quiet", filings=[dict(id=uid, quote="打样", area="研发", topic="工坊",
+                        event="六小时窗口", also_area="日程", also_topic="空档")])
+        self.model.ask = file
+        await self.engine.cycle(self.now)
+        self.assertNotIn("items", self.request())
+        def page(**kw):
+            return self.agent.request(dict(op="advice", action="memory_tree", **kw))
+        root = page()
+        self.assertEqual((root["filed"], root["total"], root["count"]), (1, 1, 2))
+        originals = []
+        for branch in root["items"]:
+            event = page(node=page(node=branch["id"])["items"][0]["id"])["items"][0]
+            leaf, = page(node=event["id"])["items"]
+            originals.append(leaf["id"])
+            self.assertEqual(len(leaf["links"]), 2)
+        self.assertEqual(len(set(originals)), 1)
+        self.assertEqual(page(leaf=originals[0])["text"], self.note["text"])
+        self.assertEqual(page(query="六小时窗口")["count"], 1)
+        from bridge import Lab
+        self.lab.operations = dict(archive=0)
+        reply = await Lab.run_task(self.lab, dict(action="archive", view="memory_tree", query="空档"))
+        self.assertTrue(reply["private"])
+        self.assertIn("连续六小时", reply["text"])
+        self.lab.memory.save(dict(self.note, revision=2, text="撤销安排，已改用外协"), self.owner)
+        self.assertEqual(page(query="六小时窗口")["count"], 0)
+        self.assertEqual(page(query="打样")["count"], 0)
+        self.assertEqual(page(query="外协")["count"], 1)
+        self.assertEqual(page()["filed"], 0)
+        with self.assertRaises(ValueError):
+            page(leaf=originals[0])
+        self.enable(False)
+        with self.assertRaises(PermissionError):
+            page()
+
+    async def test_tree_backlog_cross_topic_and_revocation(self):
+        rows = {str(i): dict(source="记忆", text="约好现场勘察"+str(i)) for i in range(18)}
+        rows["5"]["uncertain"] = True
+        saved = {}
+        for _ in range(12):
+            tree = pr.Archive(rows, saved, {"6"}, pr.clean)
+            batch = tree.hints(rows, set(), True)["to_file"]
+            proposals = [dict(id=k, quote="约好", area="设计", topic="展馆", event="第"+k+"次") for k in batch]
+            tree.apply(proposals)
+        self.assertEqual(set(saved["entries"]), rows.keys()-{"5", "6"})
+        rows["a"] = dict(source="记忆", text="展馆借了剧团队的灯")
+        rows["b"] = dict(source="记忆", text="剧团队下周要彩排")
+        tree = pr.Archive(rows, saved, {"6"}, pr.clean)
+        tree.hints(rows, {"a","b"}, True)
+        tree.apply([dict(id="a", quote="借了", area="设计", topic="展馆", event="借灯",
+                         also_area="演出", also_topic="剧团"),
+                    dict(id="b", quote="下周", area="演出", topic="剧团", event="彩排"),
+                    dict(id="0", quote="编造", area="错误", topic="冒名", event="假")])
+        tree = pr.Archive(rows, saved, {"6"}, pr.clean)
+        self.assertEqual(tree.page(dict(query="错误"))["count"], 0)
+        self.assertEqual(len(tree.page(dict(query="现场", offset=12))["items"]), 4)
+        found = tree.retrieve(dict(branches=[tree.links["a"][0]]), {"a"})
+        self.assertIn("b", found)
+        self.assertEqual(len(set(found)), len(found))
+        rows["pending"] = dict(source="记忆", text="新加入的记录")
+        tree = pr.Archive(rows, saved, {"6"}, pr.clean)
+        tree.hints(rows, set(), False)
+        self.assertIn("pending", tree.offered)
+        uid, = tree.offered.keys() & tree.entries.keys()
+        tree.apply([dict(id=uid, quote="虚构引文", area="错", topic="错", event="错")])
+        self.assertNotEqual(tree.entries[uid]["paths"][0][0], "错")
+        tree.apply([dict(id=uid, quote=rows[uid]["text"], area="另存", topic="复看", event="更正")])
+        self.assertEqual(tree.entries[uid]["paths"], [["另存","复看","更正"]])
+        rows[uid]["dialogue"] = "new-revision"
+        self.assertNotIn(uid, pr.Archive(rows, saved, {"6"}, pr.clean).entries)
+
+    async def test_tree_reopens_unseen_original_before_review(self):
+        records = {f"L{i:04}": dict(source="虚构日记", text=("例会记录"+str(i)).ljust(100,"。"))
+                   for i in range(1200)}
+        records["L0000"]["text"] = "旧决定，仓库缺电，停止冷藏试点。".ljust(100,"。")
+        async def ask(instruction, context):
+            if instruction == pr.DISCOVER:
+                self.assertEqual(context["omitted"], 960)
+                for field in ("records", "directory", "index"):
+                    self.assertNotIn("L0000", context[field])
+                self.assertNotIn("L0000", context["memory_tree"]["to_file"])
+                return dict(route="check", lookup=dict(queries=["仓库缺电","冷藏试点"]))
+            self.assertEqual(instruction, pr.REVIEW)
+            self.assertNotIn("memory_tree", context)
+            self.assertNotIn("lookup", context["hypothesis"])
+            self.assertEqual(context["records"]["L0000"]["text"], records["L0000"]["text"])
+            self.assertIn("L0000", context["personal_ids"])
+            self.assertEqual(len(context["records"]), 121)
+            return dict(show=False)
+        self.model.ask = ask
+        card, _ = await pr.deliberate(self.model, self.now, records, [], {}, archive={"cursor": 50})
+        self.assertIsNone(card)
+
     async def test_source_retracted(self):
         self.enable()
         await self.engine.cycle(self.now)

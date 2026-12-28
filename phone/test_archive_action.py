@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import research
+import voice_turn
 import web_answer as web
 from action_audit import AuditLog, verify_chain
 from archive_bridge import ArchiveBridge
@@ -203,6 +204,11 @@ class LocalLookupTest(unittest.IsolatedAsyncioTestCase):
         def post(url, **kw):
             if "json" not in kw:
                 return Response(dict(text=next(words)))
+            # Address classification precedes the archive planner. It has its own
+            # schema and must never consume the next scripted archive answer.
+            if kw["json"]["messages"][0]["content"] == voice_turn.RULES:
+                return Response(dict(choices=[choice(dict(recipient="assistant", scope="direct",
+                                                          kind="request", say=""))]))
             prompts.append(kw["json"]["messages"])
             action = actions[len(prompts)-1]
             return Response(dict(choices=[choice(action)]))

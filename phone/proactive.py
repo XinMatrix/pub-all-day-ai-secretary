@@ -12,6 +12,7 @@ import aiohttp
 import daily_work
 import project_index
 from planner import token
+from memory_tree import Archive
 from proactive_research import (DeepSeek, clean, deliberate, public, valid_threads, valid_projects,
                                 PORTFOLIO, portfolio_context, checked_portfolio, recent_worth)
 from research import owner_id
@@ -520,11 +521,27 @@ class Proactive:
                     raise ValueError("Duplicate")
             return planner.add(text, at, owner, proposal=proposal)
 
+    def archive_page(self, owner, req, now):
+        # Keep ordinary background advice views free of archive text.
+        with self.lock:
+            _, state = self.load(owner)
+            if not state["enabled"] or not self.lab.research.archive_rag:
+                raise PermissionError()
+        rows = self.collect(self.lab, owner, now, state["files"])
+        tree = Archive(rows, state.get("archive", {}), set(state.get("suppressed", ())), clean)
+        page = tree.page(req)
+        with self.lock:
+            if self.load(owner)[1]["rev"] != state["rev"] or not self.lab.research.archive_rag:
+                raise PermissionError()
+        return page
+
     def request(self, req):
         owner = owner_id(self.lab.phone)
         action = req.get("action", "view")
         now = dt.datetime.now()
         stamp = now.timestamp()
+        if action == "memory_tree":
+            return self.archive_page(owner, req, now)
         if action == "receipt":
             return self.receipt(owner, req, now)
         if action in ("finance", "save_finance", "preview_finance"):
@@ -552,6 +569,7 @@ class Proactive:
                         raise ValueError()
                     if req["files"] != state["files"] or not req["enabled"]:
                         # Derived hints may depend on another record. Rebuild on scope change.
+                        state.pop("archive", None)
                         state.pop("notes", None)
                         state.pop("seen", None)
                     state.update(enabled=req["enabled"], files=req["files"],
@@ -618,7 +636,7 @@ class Proactive:
                 else:
                     raise ValueError()
                 self.save(path, state)
-            result = dict(voice_follow_supported=True, voice_follow=state.get("voice_follow", False),
+            result = dict(tree_supported=bool(self.lab.research.archive_rag), voice_follow_supported=True, voice_follow=state.get("voice_follow", False),
                           progress_supported=True, finance_supported=True, draft_supported=True, enabled=state["enabled"], files=state["files"], topics=list(state["topics"].values()),
                           status=state["status"], rev=state["rev"], running=self.running,
                           daily=state.get("daily", False), explore=state.get("explore", False),
@@ -750,7 +768,7 @@ class Proactive:
             # research wake us. Merely reaching a polling interval isn't a reason to pay.
             if not rows or (not due_research and cadence == "日常" and stamp < state["due"] and same):
                 if not rows:
-                    self.commit(owner, rev, status="empty", card=None, notes={}, seen=[], ongoing={}, projects={},
+                    self.commit(owner, rev, status="empty", card=None, archive={}, notes={}, seen=[], ongoing={}, projects={},
                                 portfolio=None, balance_ids=[], balance_signature=None,
                                 scan=stamp+1800, due=stamp+1800)
                 else:
@@ -768,6 +786,7 @@ class Proactive:
             ongoing = valid_threads(state.get("ongoing", {}), rows)
             suppressed = set(state.get("suppressed", []))
             projects = projects_for_review(state.get("projects", {}), rows, suppressed)
+            archive = state.get("archive", {})
             selection = {}
             today = now.date().isoformat()
             audit = list(state.get("research", []))
@@ -777,7 +796,7 @@ class Proactive:
                 model = self.provider(lab, client, guard)
                 card, delay = await asyncio.wait_for(
                     deliberate(model, now, rows, past, state["topics"], due=due_research,
-                               recent=recent, audit=audit, cadence=cadence, notes=notes,
+                               recent=recent, audit=audit, cadence=cadence, notes=notes, archive=archive,
                                changed=rows.keys() - seen if "ongoing" in state else None, ongoing=ongoing,
                                suppressed=suppressed, projects=projects,
                                rejected=state.get("rejected_groups", []), selection=selection, spending=spending,
@@ -849,7 +868,7 @@ class Proactive:
                 card = previous
             self.commit(owner, rev, status="ready" if card else "quiet", card=card, due=due,
                         scan=stamp+1800, fingerprint=fingerprint, log=log, research=audit[-100:],
-                        reviews=reviews, notes=notes, seen=list(rows), ongoing=ongoing, projects=projects,
+                        reviews=reviews, notes=notes, archive=archive, seen=list(rows), ongoing=ongoing, projects=projects,
                         portfolio=saved, balance_ids=focus, balance_signature=signature,
                         balance_pending=pending)
         except InterruptedError:
