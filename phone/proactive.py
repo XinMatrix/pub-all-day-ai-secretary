@@ -249,6 +249,7 @@ def tracking_view(state, rows):
         recent = [dict(at=v["at"], note=v["user"]) for v in updates.get(uid, [])[-5:]
                   if resolve(v, rows, index) is not None]
         yield dict(id=uid, topic=item["topic"], accepted=item["at"], advice=item["advice"],
+                   from_voice=item["decision"] == "voice_start",
                    check=item["check"], tasks=tasks, updates=recent)
 
 
@@ -415,6 +416,83 @@ class Proactive:
                 daily_work.save(path, state)
             return {"recorded": True}
 
+    def voice_options(self, owner, valid):
+        """Build a short owner-only directory on demand. Never expose unverified sources."""
+        with self.lock:
+            _, state = self.load(owner)
+            if not (valid() and state["enabled"] and state.get("voice_follow") and self.lab.research.archive_rag):
+                raise PermissionError()
+        now = dt.datetime.now()
+        rows = self.collect(self.lab, owner, now, state["files"])
+        options = {}
+        disabled = set(state.get("suppressed", []))
+
+        def add(key, item, kind, at, updates=(), tasks=()):
+            if (item.get("spending_id") or disabled.intersection(item["basis"])
+                    or any(rows.get(k, {}).get("uncertain") for k in item["basis"])):
+                return
+            options[key] = dict(kind=kind, topic=item["topic"][:70], advice=item["advice"][:220],
+                                at=at, updates=list(updates)[-3:],
+                                tasks=[dict(title=t["title"][:80], status=t["status"]) for t in tasks[-2:]])
+
+        card = state.get("card")
+        if (card and card.get("proposal") and state.get("hidden", 0) <= now.timestamp() < card["expires"]
+                and all(k in rows for k in card["basis"])):
+            add(card["proposal"], card, "当前建议", card["created"])
+        for row in reversed(list(tracking_view(state, rows))):
+            key = row["id"]
+            add(key, state["tracking"][key], "本人提出跟进" if row["from_voice"] else "跟进中", row["accepted"],
+                [dict(at=u["at"], note=u["note"][:180]) for u in row["updates"]], row["tasks"])
+        index = task_index(rows)
+        for entry in reversed(state["log"]):
+            if entry["decision"] == "result" and resolve(entry, rows, index) is not None:
+                add(entry["followup"], entry, "已结案", entry["at"],
+                    [dict(at=entry["at"], note=entry["user"][:180])])
+            if len(options) >= 32:
+                break
+        with self.lock:
+            if not valid() or self.load(owner)[1]["rev"] != state["rev"]:
+                raise PermissionError()
+        return state["rev"], dict(list(options.items())[:32])
+
+    def voice_save(self, owner, revision, key, option, action, quote, valid):
+        """Only the immediately confirmed proposal can reach the existing feedback log."""
+        rev, available = self.voice_options(owner, valid)
+        if rev != revision or not clean(quote) or len(quote) > 160:
+            raise ValueError("Changed follow-up")
+        now = dt.datetime.now()
+        with self.lock:
+            path, state = self.load(owner)
+            if not valid() or state["rev"] != rev or not self.lab.research.archive_rag:
+                raise PermissionError()
+            if action == "start":
+                if key or not clean(option.get("topic")) or len(option["topic"]) > 48:
+                    raise ValueError("Invalid conversation")
+                # This is an explicit request to track a new conversation, not
+                # acceptance of an unrelated suggestion that may be on screen.
+                item = dict(topic=option["topic"], advice=quote, check="看本人后续反馈",
+                            followup=secrets.token_hex(12), basis=[], links={}, user=quote,
+                            decision="voice_start", at=now.isoformat(timespec="minutes"))
+                state.setdefault("tracking", {})[item["followup"]] = item
+                state["log"].append(item)
+            else:
+                if (not key or available.get(key) != option or option["kind"] == "已结案"
+                        or action not in ("accept", "progress", "result")):
+                    raise ValueError("Not an open follow-up")
+                if option["kind"] == "当前建议":
+                    card = state["card"]
+                    if card["expires"] <= now.timestamp():
+                        raise ValueError("Expired")
+                    self.record(state, card, "accept", {}, now)
+                    key = state["log"][-1]["followup"]
+                elif action == "accept":
+                    raise ValueError("Already following")
+                if action != "accept":
+                    self.record(state, state["tracking"][key], action, dict(id=key, note=quote), now)
+            if not valid():
+                raise PermissionError()
+            self.save(path, state)
+
     def schedule(self, req, owner, card, now):
         # Only a foreground confirmation, scoped to the live card and exact edited text/time.
         proposal = req.get("proposal")
@@ -464,7 +542,8 @@ class Proactive:
                 if req.get("rev") != state["rev"]:
                     raise ValueError("Outdated request")
                 if action == "configure":
-                    if type(req["enabled"]) is not bool or type(req["files"]) is not bool:
+                    if (type(req["enabled"]) is not bool or type(req["files"]) is not bool
+                            or type(req.get("voice_follow", False)) is not bool):
                         raise ValueError()
                     topics = req["topics"]
                     if type(topics) is not list or not all(public(s) for s in topics):
@@ -476,6 +555,7 @@ class Proactive:
                         state.pop("notes", None)
                         state.pop("seen", None)
                     state.update(enabled=req["enabled"], files=req["files"],
+                                 voice_follow=req["enabled"] and req.get("voice_follow", False),
                                  daily=req.get("daily", False), explore=req.get("explore", False),
                                  topics={f"P{i}": v for i, v in enumerate(topics, 1)},
                                  status="pending" if req["enabled"] else "off", due=0, scan=0)
@@ -538,7 +618,8 @@ class Proactive:
                 else:
                     raise ValueError()
                 self.save(path, state)
-            result = dict(progress_supported=True, finance_supported=True, draft_supported=True, enabled=state["enabled"], files=state["files"], topics=list(state["topics"].values()),
+            result = dict(voice_follow_supported=True, voice_follow=state.get("voice_follow", False),
+                          progress_supported=True, finance_supported=True, draft_supported=True, enabled=state["enabled"], files=state["files"], topics=list(state["topics"].values()),
                           status=state["status"], rev=state["rev"], running=self.running,
                           daily=state.get("daily", False), explore=state.get("explore", False),
                           research=state.get("research", [])[-12:])

@@ -14,6 +14,7 @@ from knowledge import Knowledge
 from memory_store import MemoryStore
 from personal import Library
 import proactive as pa
+import voice_turn as vt
 import proactive_research as pr
 from research import Research, owner_id
 from web_answer import Page
@@ -90,6 +91,114 @@ class Advice(unittest.IsolatedAsyncioTestCase):
 
     def enable(self, enabled=True, files=False, topics=None):
         return self.request("configure", enabled=enabled, files=files, topics=topics or [])
+
+    def allow_voice(self):
+        self.request("configure", enabled=True, files=False, topics=[], voice_follow=True)
+        self.dialogue = vt.FollowSession()
+        self.turns = []
+
+    async def say(self, phrase, kind, choice=None, epoch=1, speaker="self"):
+        self.turns.append(dict(role="user", content=phrase))
+        async def think():
+            return kind, ""
+        async def select(instruction, context):
+            self.assertEqual(instruction, vt.FOLLOW_MATCH)
+            self.assertIsNotNone(choice)
+            return choice
+        async def follow(intent):
+            return await self.dialogue.handle(intent, epoch, self.turns, self.owner, self.engine,
+                                               SimpleNamespace(ask=select), lambda: True)
+        d = await vt.route(self.turns, len(self.turns)==1, speaker, None, think, lambda: True, follow=follow)
+        if d.reply:
+            self.turns.append(dict(role="assistant", content=d.reply))
+        return d.reply
+
+    async def test_voice_progress_recall_and_result(self):
+        self.allow_voice()
+        await self.engine.cycle(self.now)
+        card = self.request()["card"]
+        choose = dict(key="F1", anchor=card["topic"])
+        await self.say("我想试试你说的打样办法", "follow", dict(choose, action="accept", quote="我想试试"))
+        self.assertFalse(self.request()["tracking"])
+        await self.say("可以，跟进这件事", "follow_yes")
+        target, = self.request()["tracking"]
+        self.assertFalse(target["updates"])
+        self.turns = []
+        await self.say("上次那个试了", "follow", dict(action="clarify"))
+        await self.say("样品没有通过验收", "follow", dict(choose, action="progress", quote="通过验收"))
+        await self.say("记下来吧", "follow_yes")
+        current, = self.request()["tracking"]
+        self.assertEqual(current["updates"][-1]["note"], "样品没有通过验收")
+        self.assertEqual(current["id"], target["id"])
+        self.engine = self.agent.proactive = pa.Proactive(self.lab, provider=self.engine.provider)
+        self.turns = []
+        recall = await self.say("后来打样怎么样了", "follow", dict(choose, action="recall"))
+        self.assertIn("没有通过", recall)
+        reply = await self.say("还照旧做吗", "follow", dict(choose, action="reflect",
+                              evidence="已经通过", say="继续量产"))
+        self.assertNotIn("量产", reply)
+        await self.say("重新做的样品通过了，结束吧", "follow", dict(choose, action="result", quote="样品通过了"))
+        await self.say("确认结束跟进", "follow_yes")
+        self.assertFalse(self.request().get("tracking"))
+        self.assertIn("重新做的", await self.say("上次怎样了", "follow", dict(choose, action="recall")))
+        self.assertFalse(self.agent.plan.load()["added"])
+
+    async def test_voice_draft_not_reusable(self):
+        self.allow_voice()
+        phrase = "请持续跟进排练室的隔音改造"
+        start = dict(action="start", topic="隔音改造", quote="排练室的隔音改造")
+        await self.say(phrase, "follow", start)
+        await self.say("不是这个", "follow_no")
+        await self.say("好", "follow_yes")
+        await self.say(phrase, "follow", start)
+        await self.say("好", "follow_yes", epoch=2)
+        await self.say(phrase, "follow", start)
+        await self.say("好", "follow_yes", speaker="unknown")
+        await self.say("他原话说可以", "quote")
+        await self.say("好", "follow_yes")
+        self.assertFalse(self.request().get("tracking"))
+        await self.say(phrase, "follow", start)
+        self.enable()
+        await self.say("确认", "follow_yes")
+        self.assertFalse(self.request().get("tracking"))
+        self.allow_voice()
+        await self.say(phrase, "follow", start)
+        await self.say("确认跟进", "follow_yes")
+        self.assertEqual(self.request()["tracking"][0]["topic"], "隔音改造")
+        self.assertTrue(self.request()["tracking"][0]["from_voice"])
+        self.assertFalse(self.agent.plan.load()["added"])
+
+    async def test_voice_similar_topics_require_unique_reference(self):
+        self.allow_voice()
+        for phrase in ("核对北馆图纸", "核对南馆图纸"):
+            await self.say(phrase, "follow", dict(action="start", topic="图纸", quote=phrase))
+            await self.say("确定", "follow_yes")
+        question = await self.say("我已经核对了", "follow",
+                                  dict(key="F1", action="progress", anchor="图纸", quote="核对了"))
+        self.assertIn("哪件事", question)
+        confirm = await self.say("是南馆那份", "follow",
+                                 dict(key="F1", action="progress", anchor="南馆图纸", quote="已经核对了"))
+        self.assertIn("南馆图纸", confirm)
+        await self.say("确定", "follow_yes")
+        north, south = self.request()["tracking"]
+        self.assertFalse(north["updates"])
+        self.assertEqual(south["updates"][0]["note"], "我已经核对了")
+
+    async def test_voice_withdrawal_and_private_cards(self):
+        self.allow_voice()
+        await self.engine.cycle(self.now)
+        card = self.request()["card"]
+        path, state = self.engine.load(self.owner)
+        state["card"]["spending_id"] = "private"
+        self.engine.save(path, state)
+        self.assertFalse(self.engine.voice_options(self.owner, lambda: True)[1])
+        del state["card"]["spending_id"]
+        self.engine.save(path, state)
+        await self.say("我试过了", "follow", dict(key="F1", action="progress", anchor=card["topic"], quote="试过了"))
+        self.lab.memory.save(dict(self.note, revision=2, text="撤回工坊原说明"), self.owner)
+        await self.say("记下来", "follow_yes")
+        self.assertFalse(self.request().get("tracking"))
+        self.assertEqual(len(self.engine.load(self.owner)[1]["log"]), 1)
 
     async def test_draft_requires_live_explicit_confirmation(self):
         self.enable()

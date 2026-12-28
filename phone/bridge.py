@@ -1090,6 +1090,8 @@ class Lab:
         async def transcribe():
             nonlocal last_turn, expires, processing, generation
             aside = standalone_wake = None
+            follow_session = voice_turn.FollowSession()
+            follow_clip = None
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20, connect=5), trust_env=False) as client:
                 while True:
                     clip, path, prior, turn, clip_id, confirmed, closed = await queue.get()
@@ -1102,6 +1104,8 @@ class Lab:
                     follow_person = None
                     displayed = ""
                     speaker = await live.identify(clip, closed) if live else ""
+                    if speaker != "self" or follow_clip != clip_id - 1:
+                        follow_session.pending = None
                     corrected = False
                     control = False
 
@@ -1176,22 +1180,42 @@ class Lab:
                     blocked = False
 
                     async def route(messages, text):
-                        nonlocal blocked, follow_person, aside
+                        nonlocal blocked, follow_person, aside, follow_clip
                         addressed = (confirmed or spoken_request(text) is not None or
                                      standalone_wake == (chat.epoch, clip_id-1))
                         background = (aside[2] if aside and aside[0] == chat.epoch and
                                       closed-aside[1] < chat.WINDOW else None)
                         aside = None
+                        epoch = chat.epoch
                         def current():
-                            return turn == generation and chat.active and owner_id(self.phone) == voice_owner
+                            return (turn == generation and chat.active and chat.epoch == epoch
+                                    and owner_id(self.phone) == voice_owner)
+                        follow_state = follow_session.state(epoch, messages)
+                        async def follow(kind):
+                            from proactive_research import DeepSeek
+                            engine = getattr(self.agent, "proactive", None)
+                            def permitted():
+                                if not current() or speaker != "self" or engine is None:
+                                    raise PermissionError()
+                                with engine.lock:
+                                    _, state = engine.load(voice_owner)
+                                    if not (state["enabled"] and state.get("voice_follow") and self.research.archive_rag):
+                                        raise PermissionError()
+                            async def guard():
+                                await asyncio.to_thread(permitted)
+                            return await follow_session.handle(kind, epoch, messages, voice_owner,
+                                engine, DeepSeek(self, client, guard), current)
                         async def think():
                             context = await self.voice_snapshot.for_turn(voice_owner)
                             if not current():
                                 return "unknown", ""
                             return await voice_turn.classify(client, self.key, messages, addressed, speaker,
-                                                           context, measured, token_counts, background)
+                                                           context, measured, token_counts, background, follow_state)
                         decision = await voice_turn.route(messages, addressed, speaker, clock_file, think, current,
-                                                          background=background)
+                                                          background=background, follow=follow)
+                        follow_clip = clip_id
+                        if not decision or not follow_session.pending or decision.reply != follow_session.pending["question"]:
+                            follow_session.pending = None
                         if not current():
                             return Decision("ignore", "", text)
                         if decision is None and semantic:

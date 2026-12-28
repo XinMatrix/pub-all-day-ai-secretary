@@ -440,6 +440,13 @@ public final class Today extends LocalPage {
         CheckBox files=new CheckBox(this);
         files.setText("也允许分析已登记的项目和已导入的文件");
         files.setChecked(state.optBoolean("files"));box.addView(files);
+        CheckBox voiceFollow=new CheckBox(this);
+        if(state.optBoolean("voice_follow_supported")){
+            voiceFollow.setText("允许用语音回顾和跟进建议");
+            voiceFollow.setChecked(state.optBoolean("voice_follow"));
+            box.addView(voiceFollow);
+            label(box,"主动建议开启且声音识别为本人时，按需将建议和反馈摘要交给 DeepSeek，可能产生费用。可用语音回顾，确认后才记录。涉及独立消费档案的建议请在页面跟进。声纹识别可能出错。",14);
+        }
         label(box,"联网研究会产生额外费用。可以只开一项。研究过的主题可以在这里回看。",14);
         CheckBox daily=new CheckBox(this);
         daily.setText("每天找适合我的新闻、工具和机会");
@@ -463,6 +470,7 @@ public final class Today extends LocalPage {
                         if(!line.trim().isEmpty()) list.put(line.trim());
                     advice("configure",state,new JSONObject().put("enabled",enable.isChecked())
                         .put("files",files.isChecked()).put("topics",list)
+                        .put("voice_follow",voiceFollow.isChecked())
                         .put("daily",daily.isChecked()).put("explore",explore.isChecked()));
                 } catch(JSONException ignored) {}
             }).show();
@@ -488,8 +496,9 @@ public final class Today extends LocalPage {
 
     private void showProgress(JSONObject state,JSONObject item) {
         String title=item.optString("topic"),id=item.optString("id");
-        StringBuilder body=new StringBuilder("当时的建议\n").append(item.optString("advice"))
-            .append("\n\n愿意试试　").append(item.optString("accepted").replace('T',' '));
+        boolean fromVoice=item.optBoolean("from_voice");
+        StringBuilder body=new StringBuilder(fromVoice?"你想跟进的事\n":"当时的建议\n").append(item.optString("advice"))
+            .append(fromVoice?"\n\n开始跟进　":"\n\n愿意试试　").append(item.optString("accepted").replace('T',' '));
         JSONArray tasks=item.optJSONArray("tasks");
         for(int i=0;tasks!=null && i<tasks.length();i++){
             JSONObject task=tasks.optJSONObject(i);
