@@ -9,6 +9,7 @@ import threading
 
 import aiohttp
 
+import advice_outcomes as outcomes
 import daily_work
 import project_index
 from planner import token
@@ -456,7 +457,8 @@ class Proactive:
                 [dict(at=u["at"], note=u["note"][:180]) for u in row["updates"]], row["tasks"])
         index = task_index(rows)
         for entry in reversed(state["log"]):
-            if entry["decision"] == "result" and resolve(entry, rows, index) is not None:
+            if (entry["decision"] == "result" and entry["followup"] not in options
+                    and resolve(entry, rows, index) is not None):
                 add(entry["followup"], entry, "已结案", entry["at"],
                     [dict(at=entry["at"], note=entry["user"][:180])])
             if len(options) >= 32:
@@ -581,6 +583,8 @@ class Proactive:
                         # Derived hints may depend on another record. Rebuild on scope change.
                         state.pop("archive", None)
                         state.pop("notes", None)
+                        state.pop("reflections", None)
+                        state.pop("outcome_signals", None)
                         state.pop("seen", None)
                     state.update(enabled=req["enabled"], files=req["files"],
                                  voice_follow=req["enabled"] and req.get("voice_follow", False),
@@ -591,7 +595,21 @@ class Proactive:
                     state.pop("hidden", None)
                 elif state["enabled"]:
                     card = current_card(state, current)
-                    if action == "dismiss_portfolio":
+                    if action in ("outcomes", "amend_result"):
+                        if not self.lab.research.archive_rag:
+                            raise PermissionError()
+                        past = history(state, current)
+                        if action == "outcomes":
+                            return outcomes.page(state, current, past, req.get("offset", 0))
+                        uid = req.get("id")
+                        items = outcomes.trials(past, outcomes.blocked_trials(state, current))
+                        if not isinstance(uid, str) or uid not in items or not items[uid]["closed"]:
+                            raise ValueError("No closed proposal")
+                        previous = next(e for e in reversed(state["log"])
+                                        if e.get("followup") == uid and e["decision"] == "result")
+                        self.record(state, previous, "result", dict(id=uid, note=req.get("note")), now)
+                        state["log"][-1]["amendment"] = True
+                    elif action == "dismiss_portfolio":
                         state.pop("portfolio", None)
                         state["dismissed_balance"] = state.get("balance_signature")
                     elif action == "dismiss_project":
@@ -646,7 +664,8 @@ class Proactive:
                 else:
                     raise ValueError()
                 self.save(path, state)
-            result = dict(tree_supported=bool(self.lab.research.archive_rag), voice_follow_supported=True, voice_follow=state.get("voice_follow", False),
+            result = dict(outcomes_supported=bool(self.lab.research.archive_rag),
+                          tree_supported=bool(self.lab.research.archive_rag), voice_follow_supported=True, voice_follow=state.get("voice_follow", False),
                           progress_supported=True, finance_supported=True, draft_supported=True, enabled=state["enabled"], files=state["files"], topics=list(state["topics"].values()),
                           status=state["status"], rev=state["rev"], running=self.running,
                           daily=state.get("daily", False), explore=state.get("explore", False),
@@ -703,7 +722,7 @@ class Proactive:
                 raise ValueError()
             if fields:
                 note = " ｜ ".join(f"{labels[k]}　{fields[k]}" for k in labels if k in fields)
-            item.update(experience=fields, accepted_at=card.get("at"), followup=req["id"])
+            item.update(experience=fields, accepted_at=card.get("accepted_at", card.get("at")), followup=req["id"])
         if action in ("correct", "progress", "result") and (not clean(note) or len(note) > 900):
             raise ValueError()
         item.update(decision=action, user=note, at=now.isoformat(timespec="minutes"),
@@ -712,10 +731,13 @@ class Proactive:
             ref = card["reminder_ref"]
             item.update(basis=[*item["basis"], ref], links={**item["links"], ref: ref})
         state["log"].append(item)
+        if action in ("progress", "result"):
+            state.get("reflections", {}).pop(req["id"], None)
+            state.get("outcome_signals", {}).pop(req["id"], None)
         if action == "accept":
             state.setdefault("tracking", {})[item["followup"]] = item
         if action == "result":
-            state["tracking"].pop(req["id"])
+            state.get("tracking", {}).pop(req["id"], None)
         elif action != "progress":
             state.pop("card")
             state.pop("hidden", None)
@@ -779,7 +801,8 @@ class Proactive:
             # research wake us. Merely reaching a polling interval isn't a reason to pay.
             if not rows or (not due_research and cadence == "日常" and stamp < state["due"] and same):
                 if not rows:
-                    self.commit(owner, rev, status="empty", card=None, archive={}, notes={}, seen=[], ongoing={}, projects={},
+                    self.commit(owner, rev, status="empty", card=None, archive={}, notes={},
+                                reflections={}, outcome_signals={}, seen=[], ongoing={}, projects={},
                                 portfolio=None, balance_ids=[], balance_signature=None,
                                 scan=stamp+1800, due=stamp+1800)
                 else:
@@ -805,8 +828,12 @@ class Proactive:
 
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=150)) as client:
                 model = self.provider(lab, client, guard)
+                items = outcomes.trials(past, outcomes.blocked_trials(state, rows))
+                signals = outcomes.signals_for(items, rows, state.get("outcome_signals", {}))
+                reflections = await outcomes.reflect(model, past, state.get("reflections", {}), clean, items)
                 card, delay = await asyncio.wait_for(
                     deliberate(model, now, rows, past, state["topics"], due=due_research,
+                               trials=items, signals=signals,
                                recent=recent, audit=audit, cadence=cadence, notes=notes, archive=archive,
                                changed=rows.keys() - seen if "ongoing" in state else None, ongoing=ongoing,
                                suppressed=suppressed, projects=projects,
@@ -879,6 +906,7 @@ class Proactive:
                 card = previous
             self.commit(owner, rev, status="ready" if card else "quiet", card=card, due=due,
                         scan=stamp+1800, fingerprint=fingerprint, log=log, research=audit[-100:],
+                        reflections=reflections, outcome_signals=signals,
                         reviews=reviews, notes=notes, archive=archive, seen=list(rows), ongoing=ongoing, projects=projects,
                         portfolio=saved, balance_ids=focus, balance_signature=signature,
                         balance_pending=pending)

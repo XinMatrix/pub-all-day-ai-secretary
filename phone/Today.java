@@ -281,6 +281,7 @@ public final class Today extends LocalPage {
     @Override protected void onPause() {
         treeTurn++;
         if(treeDialog!=null)treeDialog.dismiss();
+        if(outcomeDialog!=null)outcomeDialog.dismiss();
         financeTurn++;
         if(financeDialog!=null)financeDialog.dismiss();
         adviceTurn++;advice.removeAllViews();
@@ -306,7 +307,10 @@ public final class Today extends LocalPage {
                 JSONObject reply=call(this,req);
                 runOnUiThread(()->{
                     if(turn!=adviceTurn||!visible||!Assistant.unlocked(this)) return;
-                    renderAdvice(reply);
+                    if("outcomes".equals(action)){
+                        renderAdvice(state);
+                        showOutcomes(state,reply);
+                    }else renderAdvice(reply);
                     if(reply.has("reminder_saved")){
                         Toast.makeText(this,"电脑提醒已保存",Toast.LENGTH_SHORT).show();
                         load("today",null);
@@ -322,6 +326,59 @@ public final class Today extends LocalPage {
                 });
             }
         });
+    }
+
+    private AlertDialog outcomeDialog;
+
+    private void outcomePage(JSONObject state,int offset) {
+        if(outcomeDialog!=null)outcomeDialog.dismiss();
+        try {advice("outcomes",state,new JSONObject().put("offset",offset));}
+        catch(JSONException ignored) {}
+    }
+
+    private void showOutcomes(JSONObject state,JSONObject reply) {
+        ScrollView pane=new ScrollView(this);
+        LinearLayout box=new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20),dp(10),dp(20),dp(18));
+        pane.addView(box);
+        JSONArray items=reply.optJSONArray("items");
+        label(box,"这里只看你愿意试的建议。复盘可能看错，随时可以补充或更正。",14);
+        if(items==null||items.length()==0)label(box,"还没有可以回顾的建议。",16);
+        for(int i=0;items!=null&&i<items.length();i++){
+            JSONObject row=items.optJSONObject(i);
+            String id=row.optString("id"),title=row.optString("topic");
+            boolean closed=row.optBoolean("closed");
+            label(box,"\n"+title+(closed?" · 已结束":" · 跟进中"),18);
+            label(box,row.optString("accepted").replace('T',' ')+"\n当时建议　"+row.optString("advice")
+                +"\n想验证的是　"+row.optString("check"),15);
+            JSONArray facts=row.optJSONArray("feedback");
+            for(int j=0;facts!=null&&j<facts.length();j++){
+                JSONObject fact=facts.optJSONObject(j);
+                label(box,(fact.optBoolean("correction")?"你后来更正　":"你的反馈　")
+                    +fact.optString("at").replace('T',' ')+"\n"+fact.optString("text"),15);
+            }
+            if(row.has("signal"))label(box,"可能有关，还没算作你的反馈\n"+row.optString("signal"),15);
+            JSONObject report=row.optJSONObject("review");
+            if(report==null)label(box,"还没有可靠的复盘结论。",14);
+            else label(box,"我的理解　"+report.optString("finding")
+                +"\n还说不准的地方　"+report.optString("limits")
+                +"\n适用情况　"+report.optString("scope")
+                +"\n下次我会怎么做　"+report.optString("adjust"),16);
+            button(box,closed?"更正结果":"补充实际情况",v->{
+                if(outcomeDialog!=null)outcomeDialog.dismiss();
+                if(closed)giveFeedback(state,"amend_result","更正结果 · "+title,id);
+                else recordExperience(state,"补充进展 · "+title,id,true);
+            });
+        }
+        int offset=reply.optInt("offset");
+        if(offset>0)button(box,"上一页",v->outcomePage(state,offset-10));
+        if(reply.optBoolean("more"))button(box,"下一页",v->outcomePage(state,offset+10));
+        AlertDialog dialog=prompt("shield","建议效果复盘").setView(pane).setNegativeButton("关闭",null).create();
+        outcomeDialog=dialog;
+        dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.setOnDismissListener(d->{if(outcomeDialog==dialog)outcomeDialog=null;});
+        dialog.show();
     }
 
     private AlertDialog treeDialog;
@@ -891,6 +948,8 @@ public final class Today extends LocalPage {
             button(advice,"看最近研究过什么",v->prompt("shield","研究记录")
                 .setMessage(report.toString()).setPositiveButton("知道了",null).show());
         }
+        if(state.optBoolean("enabled")&&state.optBoolean("outcomes_supported"))
+            button(advice,"建议效果复盘",v->outcomePage(state,0));
         if(state.optBoolean("enabled")&&state.optBoolean("tree_supported"))
             button(advice,"记忆目录与原文搜索",v->memoryPage("","",0,"",0));
         if(state.optBoolean("finance_supported"))button(advice,"预算与消费偏好",v->financeRequest("finance",new JSONObject(),null));

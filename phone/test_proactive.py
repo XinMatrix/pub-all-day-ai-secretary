@@ -29,6 +29,8 @@ class Model:
     async def ask(self, instruction, context):
         await self.guard()
         self.calls.append((instruction, json.loads(json.dumps(context))))
+        if instruction == pa.outcomes.REFLECT:
+            return getattr(self, "reflection", {})
         if instruction == pr.TEMPORAL:
             return dict(time_updates=[], consider=False)
         if instruction == pr.HORIZONS:
@@ -1153,6 +1155,172 @@ class Advice(unittest.IsolatedAsyncioTestCase):
         with patch.object(pr, "review_window", return_value=(4,0)):
             card, _ = await pr.deliberate(self.model, self.now, rows, [], {}, changed={"L3"}, archive=saved)
         self.assertIsNone(card)
+
+    async def test_outcomes_follow_feedback_and_corrections(self):
+        self.enable()
+        await self.engine.cycle(self.now)
+        uid = self.request("accept")["tracking"][0]["id"]
+        self.assertIsNone(self.request("outcomes")["items"][0]["review"])
+        with self.assertRaises(ValueError):
+            self.request("amend_result", id=uid, note="还没结束")
+        self.model.show = False
+        self.model.reflection = dict(action="tried", action_id="F1", effect="better", effect_id="F2",
+            proof=["F1", "F2"], finding="看起来快了。", limits="只看了一次。",
+            scope="打样排期", adjust="下次也核实实际交付。")
+        self.request("result", id=uid, experience=dict(attempt="排了整段空档", effect="提前两天"))
+        await self.engine.cycle(self.now)
+        self.assertNotIn("items", self.request())
+        page = self.request("outcomes")
+        row, = page["items"]
+        self.assertEqual("better", row["review"]["effect"])
+        discovery = [ctx for inst, ctx in self.model.calls if inst == pr.DISCOVER][-1]
+        self.assertEqual("better", discovery["past"][-1]["reflection"]["effect"])
+        self.assertNotIn("reflection", self.engine.load(self.owner)[1]["log"][-1])
+        await self.engine.cycle(self.now + dt.timedelta(days=1))
+        self.assertEqual(1, sum(inst == pa.outcomes.REFLECT for inst, _ in self.model.calls))
+        with self.assertRaises(ValueError):
+            self.request("amend_result", id=uid, rev=page["rev"], note="旧页面")
+        self.request("amend_result", id=uid, note="核实后实际晚了两天")
+        row, = self.request("outcomes")["items"]
+        self.assertTrue(row["closed"] and row["feedback"][-1]["correction"])
+        self.assertIsNone(row["review"])
+        self.assertFalse(self.request().get("tracking"))
+        self.model.reflection.update(effect="worse", effect_id="F3", proof=["F1", "F3"], finding="实际更慢。")
+        await self.engine.cycle(self.now + dt.timedelta(days=1))
+        self.assertEqual("worse", self.request("outcomes")["items"][0]["review"]["effect"])
+        self.lab.memory.save(dict(self.note, revision=2, text="改用外协"), self.owner)
+        self.assertEqual([], self.request("outcomes")["items"])
+
+    async def test_outcome_signal_is_not_feedback(self):
+        self.enable()
+        await self.engine.cycle(self.now)
+        uid = self.request("accept")["tracking"][0]["id"]
+        past = pa.history(self.engine.load(self.owner)[1], pa.collect(self.lab, self.owner, self.now, False))
+        items = pa.outcomes.trials(past)
+        t = self.now + dt.timedelta(hours=1)
+        row = dict(source="本人", text="后来拿到了样品", recorded=t.isoformat(), dialogue="original")
+        rows = dict(new=row, old=dict(row, recorded=self.now.isoformat()),
+                    other=dict(row, uncertain=True), hidden=dict(row), file=dict(source="项目", text="拿到了"))
+        signals = {}
+
+        async def predict(instruction, context):
+            self.assertEqual(pr.DISCOVER, instruction)
+            self.assertEqual({"old","new"}, set(context["signal_ids"]))
+            return dict(route="quiet", signals=[dict(followup=uid, id=k) for k in rows])
+
+        card, _ = await pr.deliberate(SimpleNamespace(ask=predict), t, rows, past, {}, trials=items,
+                                      signals=signals, suppressed={"hidden"})
+        self.assertIsNone(card)
+        self.assertEqual("new", signals[uid]["id"])
+        self.assertEqual({}, await pa.outcomes.reflect(None, past, {}, pr.clean))
+        state = dict(log=[], outcome_signals=signals, rev="1")
+        page = pa.outcomes.page(state, rows, past, 0)["items"][0]
+        self.assertIn("样品", page["signal"])
+        self.assertFalse(page["feedback"] or page["review"] or page["closed"])
+        rows["new"] = dict(row, text="修订后的记录")
+        self.assertNotIn("signal", pa.outcomes.page(state, rows, past, 0)["items"][0])
+
+    async def test_transfer_needs_new_original_and_cannot_force_announcement(self):
+        records = dict(A=dict(source="本人", text="以前要联系所有人"),
+                       B=dict(source="本人", text="现在可按组确认"))
+        past = [dict(followup="key", decision="result", reflection=dict(adjust="先看耗时"),
+                     topic="安排", advice="逐个联系")]
+        chosen = dict(followup="wrong", now_id="B", change="可以分组")
+        cite = "B"
+        calls = []
+
+        async def predict(instruction, ctx):
+            calls.append(instruction)
+            if instruction == pr.DISCOVER:
+                return dict(route="quiet", transfer=chosen)
+            if instruction == pr.CHECK:
+                self.assertEqual("B", ctx["new_option"])
+                return {"pass":True, "voice":True, "advice_until":until}
+            if instruction == pa.outcomes.GROUND:
+                self.assertNotIn("reflection", ctx)
+                return dict(audit=audit, unsupported=gaps, supported=True)
+            self.assertEqual(pr.REVIEW, instruction)
+            return dict(show=True, topic="分组", advice="先试小组确认", why="省时", against="可能漏人",
+                        check="看耗时", proof=[dict(id=cite, quote=records[cite]["text"])],
+                        delivery="voice", voice_until=(self.now+dt.timedelta(hours=1)).isoformat())
+
+        async def suggest():
+            trials = {"key":dict(closed=True, topic="安排", advice="逐个联系", check="看时间", feedback={})}
+            card, _ = await pr.deliberate(SimpleNamespace(ask=predict), self.now, records, past, {},
+                                          changed={"B"}, trials=trials)
+            return card
+
+        self.assertIsNone(await suggest())
+        chosen.update(followup="key", now_id="A")
+        self.assertIsNone(await suggest())
+        self.assertEqual([pr.DISCOVER]*2, calls)
+        chosen.update(now_id="B")
+        cite = "A"
+        self.assertIsNone(await suggest())
+        cite = "B"
+        until = self.now.isoformat(timespec="minutes")
+        self.assertIsNone(await suggest())
+        until = (self.now+dt.timedelta(minutes=35)).isoformat(timespec="minutes")
+        gaps, audit = [], []
+        self.assertIsNone(await suggest())
+        audit = [dict(claim="支持分组", source="现在可按组确认")]
+        gaps = ["不能保证来得及"]
+        self.assertIsNone(await suggest())
+        gaps = []
+        card = await suggest()
+        self.assertLess(card["valid"], 0.59)
+        self.assertTrue(card["time_sensitive"])
+        self.assertFalse(card["announce"])
+        self.assertEqual([pr.CHECK, pa.outcomes.GROUND], calls[-2:])
+
+    async def test_private_comparison_checks_identity_and_does_not_require_a_card(self):
+        records = dict(A=dict(source="本人", text="下一期拼布课又得排座位了"))
+        items = {"abc":dict(topic="拼布课", advice="先登记", check="看座位", closed=True,
+                            feedback={"F1":dict(field="note", text="试过了，还是不好排")})}
+        past = [dict(followup="abc", reflection=dict(adjust="改成分区"))]
+        target = dict(followup="abc", now_id="wrong", change="可以分区")
+        calls = []
+
+        async def predict(instruction, ctx):
+            calls.append(instruction)
+            if instruction == pr.DISCOVER:
+                return dict(route="quiet")
+            if instruction == pa.outcomes.COMPARE:
+                self.assertNotIn("route", ctx)
+                return target
+            self.assertEqual(instruction, pr.REVIEW)
+            return dict(show=False)
+
+        async def quiet(changed):
+            card, _ = await pr.deliberate(SimpleNamespace(ask=predict), self.now, records,
+                                          past, {}, changed=changed, trials=items)
+            self.assertIsNone(card)
+
+        await quiet(set())
+        self.assertEqual([pr.DISCOVER], calls)
+        await quiet({"A"})
+        self.assertEqual(pa.outcomes.COMPARE, calls[-1])
+        target["now_id"] = "A"
+        await quiet({"A"})
+        self.assertEqual(pr.REVIEW, calls[-1])
+
+    def test_reflection_requires_valid_evidence(self):
+        ao = pa.outcomes
+        base = dict(at="2027-06-01T08:00", topic="备料", advice="先称重", check="看损耗",
+                    basis=["a"], followup="uid", decision="accept")
+        log = [base, dict(base, decision="result", experience=dict(preference="不喜欢"), user="不喜欢")]
+        trial = ao.trials(log)["uid"]
+        answer = dict(action="tried", action_id="F1", effect="better", effect_id="F1", proof=["F1"],
+                      finding="改善", limits="还需观察", scope="同一批", adjust="延续")
+        self.assertIsNone(ao.checked(answer, trial, pr.clean))
+        self.assertIsNone(ao.checked(dict(answer, proof=["MISSING"]), trial, pr.clean))
+        trial["feedback"]["F1"]["field"] = "note"
+        self.assertIsNone(ao.checked(dict(answer, action="skipped"), trial, pr.clean))
+        self.assertFalse(ao.trials([dict(base, decision="voice_start"), log[-1]]))
+        for state, rows in [(dict(log=log, suppressed=["a"]), {}), (dict(log=log), {"a":{"uncertain":True}}),
+                            (dict(log=[dict(base, spending_id="private")]), {}),
+                            (dict(log=log+[dict(topic="备料", decision="mute")]), {})]:
+            self.assertFalse(ao.trials(log, ao.blocked_trials(state, rows)))
 
     async def test_source_retracted(self):
         self.enable()
