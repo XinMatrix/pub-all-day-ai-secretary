@@ -13,12 +13,13 @@ import android.widget.*;
 public class Main extends LocalPage {
     private final PhoneActions phoneActions=new PhoneActions(this);
     private VoiceLight light;
-    private TextView status,response,listen,wakeButton;
+    private TextView status,response,listen;
     private LinearLayout controls;
     private Meter meter;
+    private InitialSetup setup;
 
     private final class Meter extends TextView {
-        private boolean waving;
+        private boolean waving,waiting;
         final int[] levels=new int[25];
         final android.graphics.Paint pen=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
         Meter(){
@@ -28,11 +29,17 @@ public class Main extends LocalPage {
             pen.setStrokeCap(android.graphics.Paint.Cap.ROUND);
         }
         void listening(boolean active,CharSequence label){
+            waiting=false;
             waving=active;
             java.util.Arrays.fill(levels,0);
             setText(active?"":label);
             setContentDescription(label.toString().trim());
             invalidate();
+        }
+        void loading(){
+            listening(false,"");
+            waiting=true;
+            setContentDescription("加载中，点击停止");
         }
         void tick(int level){
             if(!waving)return;
@@ -48,6 +55,24 @@ public class Main extends LocalPage {
             if(changed)invalidate();
         }
         @Override public void onDraw(android.graphics.Canvas c){
+            if(waiting){
+                float y=getHeight()/2f, r=dp(9);
+                pen.setTextSize(getTextSize());
+                pen.setTypeface(getTypeface());
+                float x=(getWidth()-pen.measureText("加载中")-dp(10))/2f;
+                pen.setColor(Color.parseColor("#654552"));
+                pen.setStyle(android.graphics.Paint.Style.STROKE);
+                pen.setStrokeWidth(dp(2));
+                c.drawCircle(x,y,r,pen);
+                pen.setColor(Color.parseColor("#FFB9C8"));
+                c.drawArc(x-r,y-r,x+r,y+r,(SystemClock.elapsedRealtime()%1100)*360f/1100,100,false,pen);
+                pen.setStyle(android.graphics.Paint.Style.FILL);
+                pen.setTextAlign(android.graphics.Paint.Align.LEFT);
+                c.drawText("加载中",x+r+dp(10),y-(pen.ascent()+pen.descent())/2,pen);
+                pen.setStrokeWidth(dp(3));
+                postInvalidateOnAnimation();
+                return;
+            }
             if(!waving){
                 super.onDraw(c);
                 return;
@@ -65,13 +90,13 @@ public class Main extends LocalPage {
         }
     }
 
-    private static String speaker(org.json.JSONObject entry){
+    private String speaker(org.json.JSONObject entry){
         if(entry.has("speakerOverride"))return entry.optString("speakerOverride");
         String tag=entry.optString("speaker");
         if(SpeakerBook.person(tag))return SpeakerBook.name(tag);
         if(tag.matches("guest_[A-H]"))return "其他人 "+tag.substring(6);
         switch(tag){
-            case "self":return "我";
+            case "self":return setup==null || setup.nickname.isEmpty()?"我":setup.nickname;
             case "different":return "可能是他人";
             case "short":return "语音太短";
             case "quiet":return "声音偏轻";
@@ -114,6 +139,14 @@ public class Main extends LocalPage {
     }
 
     private boolean headsetSelected,pendingHeadset;
+    private TextView boardChoice,phoneChoice;
+    private AlertDialog boardDialog;
+    private boolean requestBoard,wasActive,askedPermission,resumed;
+    private long startingUntil,reconnectAfter;
+    private int lastBadge=-1,lastButton=-1;
+    private final Runnable expireStandby=()->{
+        if(!resumed && !Mic.active)HeadsetStandby.release();
+    };
     private WakeEdge edge;
     private ListView history;
     private SettingsMenu settings;
@@ -352,7 +385,7 @@ public class Main extends LocalPage {
     private void renderHistory(boolean unlocked,boolean active) {
         // A pending encrypted read is not an empty conversation.
         boolean empty=unlocked && displayed==SpeechLog.revision && lines.getCount()==0 && response.length()==0;
-        light.setVisibility(empty?View.VISIBLE:View.GONE);
+        light.setVisibility(empty && setup.getVisibility()!=View.VISIBLE?View.VISIBLE:View.GONE);
         light.listening(active && empty);
         history.setVisibility(unlocked && lines.getCount()>0?View.VISIBLE:View.GONE);
     }
@@ -390,6 +423,8 @@ public class Main extends LocalPage {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         choices=getSharedPreferences("choices",MODE_PRIVATE);
+        headsetSelected=Mic.active?Mic.usingHeadset:choices.getBoolean("headsetDefault",true);
+        requestBoard=headsetSelected && !Mic.active;
         NoteStore.IO.execute(()->Reminder.restore(getApplicationContext()));
         scroll.removeView(column);
         FrameLayout root=new FrameLayout(this);
@@ -415,12 +450,14 @@ public class Main extends LocalPage {
         toolbar=new LinearLayout(this);
         toolbar.setGravity(Gravity.CENTER_VERTICAL|Gravity.END);
         column.addView(toolbar,-1,-2);
-        TextView title=label(toolbar,getApplicationInfo().loadLabel(getPackageManager()).toString(),18);
-        title.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1f));
-        title.setSingleLine(true);
-        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        title.setTextColor(Color.parseColor(INK));
+        LinearLayout capsule=new LinearLayout(this);
+        capsule.setGravity(Gravity.CENTER);
+        capsule.setBackground(surface(SOFT,24));
+        capsule.setPadding(dp(3),dp(3),dp(3),dp(3));
+        toolbar.addView(capsule,dp(138),dp(42));
+        boardChoice=choice(capsule,"耳麦",true);
+        phoneChoice=choice(capsule,"手机",false);
+        toolbar.addView(new Space(this),new LinearLayout.LayoutParams(0,1,1f));
         status=label(toolbar,"",14);
         status.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));
         status.setPadding(dp(12),0,dp(10),0);
@@ -448,6 +485,10 @@ public class Main extends LocalPage {
             if(!selected.isEmpty())SpeechLog.markMine(this,new java.util.LinkedHashMap<>(selected));
             endSelection();
         });
+        setup=new InitialSetup(this,choices);
+        LinearLayout.LayoutParams setupBounds=new LinearLayout.LayoutParams(-1,-2);
+        setupBounds.topMargin=dp(8);
+        column.addView(setup,setupBounds);
         FrameLayout content=new FrameLayout(this);
         column.addView(content,new LinearLayout.LayoutParams(-1,0,1));
         light=new VoiceLight(this);
@@ -542,11 +583,6 @@ public class Main extends LocalPage {
         button(actions,"确认存到电脑",v -> {
             if (shown!=null) Tasks.submit(getApplicationContext(),"",shown);
         }).setLayoutParams(approve);
-        wakeButton=center("按键唤醒",16);
-        wakeButton.setMinHeight(dp(48));
-        wakeButton.setTextColor(Color.parseColor(ACCENT));
-        wakeButton.setVisibility(View.GONE);
-        wakeButton.setOnClickListener(v->Mic.wakeFromKey());
         meter=new Meter();
         listen=meter;
         listen.setGravity(Gravity.CENTER);
@@ -982,6 +1018,7 @@ public class Main extends LocalPage {
     }
 
     private boolean options() {
+        if(testing())return true;
         if(settings!=null && settings.showing()) return true;
         settings=new SettingsMenu(this);
         fillSettings(settings);
@@ -1013,8 +1050,14 @@ public class Main extends LocalPage {
             menu.row("stop","结束这轮对话","继续聆听，等待下次唤醒",Mic::requestLeave);
         }
         menu.section("常用");
+        menu.row("wave","耳麦音量","耳机播放和麦克风收音",this::volumeDialog);
+        menu.row("gear","初始设置","称呼、声纹和收音测试",()->{
+            if(Mic.active || startingUntil>SystemClock.elapsedRealtime()){toast("请先停止聆听");return;}
+            closeSettings();setup.display();
+        });
         menu.row("search","搜索与记忆","",this::ask);
         menu.row("calendar","今天与提醒","",()->open(Today.class));
+        menu.row("bell","微信耳麦播报",Inbox.broadcastStatus(this),()->open(Inbox.class));
         menu.row("shield","管理权限","",()->open(Info.class));
         menu.row("mic","我的声纹",live?"停止聆听后录入":"",()->{
             if(Mic.active)toast("请先停止聆听");
@@ -1076,16 +1119,225 @@ public class Main extends LocalPage {
         updateListenTitle();
     }
 
-    private void updateListenTitle() {
-        showListening(Mic.active);
+    private TextView choice(LinearLayout capsule,String name,boolean board){
+        TextView v=label(capsule,name,14);
+        v.setGravity(Gravity.CENTER);
+        v.setLayoutParams(new LinearLayout.LayoutParams(0,-1,1));
+        v.setPadding(0,0,0,0);
+        v.setSingleLine();
+        v.setOnClickListener(view->{
+            if(testing())return;
+            if(startingUntil>SystemClock.elapsedRealtime())return;
+            if(board==headsetSelected){
+                if(board && !Mic.active && !HeadsetStandby.ready())connectBoard(true);
+                return;
+            }
+            boolean live=Mic.active;
+            switchPrompt=prompt(board?"wave":"mic","是否切换到"+name+"？")
+                .setMessage(live?"切换会停止本次聆听，之后可重新开始。":
+                    board?"将连接蓝牙主板，用耳麦收音和播放。":"将断开耳麦，用手机收音和播放。")
+                .setNegativeButton("取消",null).setPositiveButton(live?"停止并切换":"切换",(d,w)->{
+                    if(!live && Mic.active)return;
+                    if(Mic.active)stopService(new Intent(this,Mic.class));
+                    selectDevice(board);
+                }).show();
+        });
+        return v;
+    }
+    private void paintChoice(TextView v,boolean selected){
+        v.setSelected(selected);
+        v.setTextColor(Color.parseColor(selected?DARK:MUTED));
+        v.setTypeface(selected?android.graphics.Typeface.DEFAULT_BOLD:android.graphics.Typeface.DEFAULT);
+        v.setBackground(selected?surface(ACCENT,22):null);
+    }
+    private AlertDialog switchPrompt;
+    private void volumeDialog(){
+        LinearLayout levels=new LinearLayout(this);
+        levels.setOrientation(LinearLayout.VERTICAL);
+        levels.setPadding(dp(24),0,dp(24),0);
+        label(levels,"耳机播放",17);
+        Headset.slider(this,levels,"gain",-12,20,-12);
+        label(levels,"麦克风收音",17);
+        Headset.slider(this,levels,"micGain",0,18,HeadsetInput.DEFAULT_DB);
+        label(levels,"调节后立即生效并保存。建议从低音量开始。",13);
+        prompt("wave","耳麦音量").setView(levels).setPositiveButton("完成",null).show();
+    }
+    private Boolean switching;
+    private TextView linkText;
+    private ProgressBar linkSpinner;
+    private boolean phoneReady,standbyPaused;
+    private String phoneFailure="";
+    private void dismissConnection(){
+        AlertDialog old=boardDialog;
+        boardDialog=null;
+        linkText=null;
+        linkSpinner=null;
+        if(old!=null)old.dismiss();
+    }
+    private void cancelSwitch(){
+        if(Boolean.TRUE.equals(switching)){
+            HeadsetStandby.release();
+            standbyPaused=true;
+        }
+        switching=null;
+        requestBoard=false;
+        dismissConnection();
+    }
+    private void commitDevice(boolean board){
+        if(board!=headsetSelected)setup.changedDevice();
+        headsetSelected=board;
+        standbyPaused=false;
+        choices.edit().putBoolean("headsetDefault",board).apply();
+        pendingMode=null;
+        switching=null;
+        requestBoard=false;
+        if(!board)HeadsetStandby.release();
+        dismissConnection();
+        lastBadge=-1;
+        deviceState(SystemClock.elapsedRealtime(),Mic.active);
+        updateListenTitle();
+    }
+    private void selectDevice(boolean board){
+        dismissConnection();
+        standbyPaused=false;
+        switching=board;
+        pendingMode=null;
+        requestBoard=board;
+        if(!board)openConnection(false);
+        else deviceState(SystemClock.elapsedRealtime(),Mic.active);
+    }
+    private void connectBoard(boolean manual){
+        if(!resumed || Mic.active || askedPermission || boardDialog!=null)return;
+        standbyPaused=false;
+        requestBoard=false;
+        switching=true;
+        if(!Headset.granted(this)){
+            boardDialog=prompt("wave","连接蓝牙耳麦").setMessage("请打开蓝牙并允许访问附近设备。连接后不会自动开麦。")
+                .setNegativeButton(headsetSelected?"使用手机":"取消",(d,w)->{
+                    cancelSwitch();
+                    if(headsetSelected)phoneChoice.performClick();
+                })
+                .setPositiveButton("允许并连接",(d,w)->{
+                    dismissConnection();
+                    askedPermission=true;
+                    requestPermissions(Headset.permissions(),81);
+                }).create();
+            boardDialog.setOnCancelListener(d->cancelSwitch());
+            boardDialog.show();
+            return;
+        }
+        HeadsetStandby.connect(this,manual);
+        openConnection(true);
+    }
+    private void openConnection(boolean board){
+        LinearLayout line=new LinearLayout(this);
+        line.setGravity(Gravity.CENTER_VERTICAL);
+        line.setPadding(dp(24),dp(10),dp(24),dp(20));
+        linkSpinner=new ProgressBar(this,null,android.R.attr.progressBarStyleSmall);
+        linkSpinner.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(Color.parseColor(ACCENT)));
+        LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(dp(22),dp(22));
+        size.rightMargin=dp(12);
+        line.addView(linkSpinner,size);
+        linkText=label(line,"正在连接",17);
+        linkText.setTextColor(Color.parseColor(INK));
+        linkText.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+        linkText.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        AlertDialog current=prompt(board?"wave":"mic",board?"连接蓝牙耳麦":"切换到手机")
+            .setView(line).setNegativeButton("取消",(d,w)->cancelSwitch())
+            .setPositiveButton("确定",null).create();
+        boardDialog=current;
+        current.setCanceledOnTouchOutside(false);
+        current.setOnCancelListener(d->cancelSwitch());
+        current.show();
+        Button confirm=current.getButton(AlertDialog.BUTTON_POSITIVE);
+        confirm.setVisibility(View.GONE);
+        confirm.setOnClickListener(v->{
+            if(current!=boardDialog)return;
+            if(board?HeadsetStandby.ready():phoneReady){
+                if(!Mic.active)commitDevice(board);
+            }else if(board){
+                HeadsetStandby.connect(this,true);
+                showConnection(false,true,"");
+            }else{
+                checkPhone(current);
+            }
+        });
+        if(!board)checkPhone(current);
+        else refreshConnection();
+    }
+    private void checkPhone(AlertDialog current){
+        phoneReady=false;
+        phoneFailure="";
+        showConnection(false,true,"");
+        Preflight.run(this,false,r->{
+            if(current!=boardDialog || isDestroyed() || isFinishing())return;
+            phoneReady=r.connected;
+            phoneFailure=r.connected?"":r.summary==null || r.summary.isEmpty()?"未能连接电脑，请检查网络。":r.summary;
+            refreshConnection();
+        });
+    }
+    private void showConnection(boolean ready,boolean busy,String error){
+        if(boardDialog==null || linkText==null)return;
+        boolean waiting=!ready && busy;
+        linkSpinner.setVisibility(waiting?View.VISIBLE:View.GONE);
+        update(linkText,ready?"连接成功":waiting?"正在连接":error);
+        Button confirm=boardDialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        confirm.setVisibility(waiting?View.GONE:View.VISIBLE);
+        confirm.setEnabled(!waiting && !Mic.active);
+        update(confirm,ready?"确定":"重试");
+    }
+    private void refreshConnection(){
+        if(boardDialog==null || linkText==null || switching==null)return;
+        if(switching)showConnection(HeadsetStandby.ready(),HeadsetStandby.busy(),HeadsetStandby.status());
+        else showConnection(phoneReady,phoneFailure.isEmpty(),phoneFailure);
+    }
+    private void deviceState(long now,boolean active){
+        if(setup.running)return;
+        if(active)startingUntil=0;
+        if(wasActive && !active)reconnectAfter=now+1200;
+        wasActive=active;
+        boolean idle=!active && now>=startingUntil && now>=reconnectAfter;
+        boolean boardWanted=switching!=null?switching:headsetSelected;
+        if(boardWanted && idle && resumed && !askedPermission && Assistant.unlocked(this)){
+            if(requestBoard)connectBoard(true);
+            else if(!standbyPaused && Headset.granted(this))HeadsetStandby.connect(this,false);
+        }
+        boolean linked=active?Mic.usingHeadset && Mic.capturing:HeadsetStandby.ready();
+        refreshConnection();
+        int badge=!headsetSelected?0:linked?1:HeadsetStandby.busy()?2:3;
+        if(lastBadge!=badge){
+            lastBadge=badge;
+            paintChoice(boardChoice,headsetSelected);
+            paintChoice(phoneChoice,!headsetSelected);
+            boardChoice.setText(badge==1?"● 耳麦":badge==2?"耳麦…":"耳麦");
+            boardChoice.setContentDescription(badge==1?"耳麦，已连接":badge==2?"耳麦，连接中":"耳麦，未连接");
+        }
     }
 
-    private void showListening(boolean active) {
+    private void updateListenTitle() {
+        lastButton=-1;
+        renderButton();
+    }
+
+    private void renderButton() {
+        boolean active=Mic.active;
+        int state=setup.running?5:active?(Mic.capturing && !Mic.reconnecting?2:1):
+                  startingUntil>SystemClock.elapsedRealtime()?1:
+                  headsetSelected && !HeadsetStandby.ready()?(HeadsetStandby.busy()?3:4):0;
+        if(state==lastButton)return;
+        lastButton=state;
+        active=state==1 || state==2;
         String selected=selectedMode();
         String suffix=selected.isEmpty()?"":" · "+Mode.valueOf(selected).title;
         String ink=active?"#FFB9C8":DARK;
         listen.setTextColor(Color.parseColor(ink));
         listen.setBackground(surface(active?"#EA40232F":"#EFC4B6FF",48));
+        if(state==1){meter.loading();return;}
+        if(state==5){meter.listening(false,"停止测试");return;}
+        if(state==3 || state==4){
+            meter.listening(false,state==3?"正在连接耳麦…":"连接耳麦");
+            return;
+        }
         if(active){
             // Keep the stop action available to screen readers without drawing text.
             meter.listening(true,"停止聆听"+suffix);
@@ -1142,8 +1394,9 @@ public class Main extends LocalPage {
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
         if(request==81 && result==RESULT_OK && data!=null && !Mic.active){
-            headsetSelected=data.getBooleanExtra("headset",false);
-            toast(headsetSelected?"已选择耳麦板，点击开始聆听后才会开麦":"已切换回手机");
+            boolean board=data.getBooleanExtra("headset",false);
+            closeSettings();
+            column.post(()->{if(resumed)(board?boardChoice:phoneChoice).performClick();});
         }
     }
     @Override public boolean onKeyDown(int code,KeyEvent event){
@@ -1156,7 +1409,10 @@ public class Main extends LocalPage {
     }
 
     private void toggle() {
+        if(setup.running){setup.stop();return;}
         if (Mic.active) { stopService(new Intent(this,Mic.class)); return; }
+        if(startingUntil>SystemClock.elapsedRealtime())return;
+        if(headsetSelected && !HeadsetStandby.ready()){connectBoard(true);return;}
         if (!ready()) return;
         Assistant.clear();
         String selected=selectedMode();
@@ -1232,19 +1488,14 @@ public class Main extends LocalPage {
             update(response,answer);
             response.setVisibility(answer.isEmpty()?View.GONE:View.VISIBLE);
             actions.setVisibility(unlocked && shown!=null?View.VISIBLE:View.GONE);
-            boolean external=active?Mic.usingHeadset:headsetSelected;
-            wakeButton.setVisibility(active && external && Mic.capturing && !Mic.reconnecting?View.VISIBLE:View.GONE);
-            String awake=Mic.lastWakeAt>0 && now-Mic.lastWakeAt<6000 ? Mic.wakeLabel : "已唤醒";
-            update(wakeButton,Mic.speaking?"打断播报":Mic.inChat?awake+" · 直接说话":"按键唤醒");
-            wakeButton.setBackgroundColor(Color.parseColor(Mic.inChat?"#283E3C":BG));
-            wakeButton.setTextColor(Color.parseColor(Mic.inChat?"#B4F3D6":ACCENT));
-            wakeButton.setEnabled(!Mic.inChat || Mic.speaking);
-            update(status,active?"":!updateVersion.isEmpty()?"更新至 "+updateVersion:external?"蓝牙耳麦板":
+            update(status,active?"":!updateVersion.isEmpty()?"更新至 "+updateVersion:
                 online || checking?"":"未连接");
             status.setVisibility(status.length()>0?View.VISIBLE:View.GONE);
             status.setTextColor(Color.parseColor(!active && !updateVersion.isEmpty()?ACCENT:MUTED));
             if(unlocked)updatePreviews(now);
-            if(meter.waving!=active)updateListenTitle();
+            deviceState(now,active);
+            setup.tick(unlocked,active);
+            renderButton();
             meter.tick(unlocked?Mic.waveLevel(now):0);
             renderHistory(unlocked,active);
             edge.awake(unlocked && active && !Mic.reconnecting && (Mic.inChat || Mic.speaking));
@@ -1254,6 +1505,8 @@ public class Main extends LocalPage {
 
     @Override protected void onResume() {
         super.onResume();
+        resumed=true;
+        Assistant.UI.removeCallbacks(expireStandby);
         IntentFilter calendar=new IntentFilter(Intent.ACTION_DATE_CHANGED);
         calendar.addAction(Intent.ACTION_TIME_CHANGED);
         calendar.addAction(Intent.ACTION_TIMEZONE_CHANGED);
@@ -1268,10 +1521,14 @@ public class Main extends LocalPage {
         returningFromSource=false;
         nextCheck=0;
         updateListenTitle();
+        setup.resume();
         refresh.run();
     }
 
     @Override protected void onPause() {
+        resumed=false;
+        setup.pause();
+        Assistant.UI.postDelayed(expireStandby,60000);
         unregisterReceiver(calendarChanged);
         // Only retain a numeric viewport while navigating from Settings.
         if((returningFromSource || settings!=null && settings.showing()) && displayed>=0 && Assistant.unlocked(this)) {
@@ -1296,6 +1553,10 @@ public class Main extends LocalPage {
     }
 
     @Override protected void onDestroy() {
+        if(switchPrompt!=null)switchPrompt.dismiss();
+        Assistant.UI.removeCallbacks(expireStandby);
+        dismissConnection();
+        if(!isChangingConfigurations() && !Mic.active)HeadsetStandby.release();
         closeSettings();
         super.onDestroy();
     }
@@ -1305,7 +1566,7 @@ public class Main extends LocalPage {
         pendingMode=mode;
         pendingHeadset=headsetSelected;
         if(pendingHeadset){
-            if(!Headset.granted(this)){toast("请在耳麦中继中允许蓝牙连接");return;}
+            if(!Headset.granted(this) || !HeadsetStandby.ready()){connectBoard(true);return;}
             if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){
                 requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},80);
             }else begin();
@@ -1322,11 +1583,39 @@ public class Main extends LocalPage {
     }
     @Override public void onRequestPermissionsResult(int code, String[] names, int[] results) {
         super.onRequestPermissionsResult(code,names,results);
+        if(code==82){
+            setup.permission(results.length>0 && results[0]==PackageManager.PERMISSION_GRANTED);
+            return;
+        }
+        if(code==81){
+            askedPermission=false;
+            if(Headset.granted(this) && Boolean.TRUE.equals(switching))requestBoard=true;
+            else {cancelSwitch();toast("未授权蓝牙，可点耳麦重试或选择手机");}
+            return;
+        }
         if (code!=80 || results.length==0) return;
         for (int r:results) if (r!=PackageManager.PERMISSION_GRANTED) {
             Toast.makeText(this,"需要麦克风和通知权限，方便随时停止",Toast.LENGTH_LONG).show(); return;
         }
         begin();
+    }
+    private boolean testing(){
+        if(!setup.running)return false;
+        toast("请先停止收音测试");return true;
+    }
+    void refreshName(){lines.notifyDataSetChanged();}
+    boolean boardMode(){return headsetSelected;}
+    boolean testReady(){
+        if(!resumed || Mic.active || switching!=null || startingUntil>SystemClock.elapsedRealtime()
+                || !Assistant.unlocked(this))return false;
+        if(headsetSelected && !HeadsetStandby.ready()){connectBoard(true);return false;}
+        return true;
+    }
+    void afterTest(){
+        if(headsetSelected){
+            lastBadge=-1;
+            reconnectAfter=SystemClock.elapsedRealtime()+1200;
+        }
     }
     private void begin() {
         NotificationManager nm = getSystemService(NotificationManager.class);
@@ -1337,10 +1626,12 @@ public class Main extends LocalPage {
             return;
         }
         if (pendingMode==null || Mic.active) return;
+        if(pendingHeadset!=headsetSelected)return;
+        if(pendingHeadset && !HeadsetStandby.ready()){connectBoard(true);return;}
         Intent i=new Intent(this,Mic.class)
             .putExtra("mode",pendingMode).putExtra("headset",pendingHeadset);
         pendingMode=null;
-        try { startForegroundService(i); closeSettings(); showListening(true); }
+        try { startForegroundService(i); setup.fold(false); closeSettings(); startingUntil=SystemClock.elapsedRealtime()+5000; renderButton(); }
         catch (IllegalStateException | SecurityException e) {
             Toast.makeText(this, "启动失败，请在前台确认权限后重试", Toast.LENGTH_LONG).show();
         }

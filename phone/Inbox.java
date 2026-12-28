@@ -41,7 +41,25 @@ public class Inbox extends LocalPage {
         return count==0?"未选择应用 · 不读取":"仅接收已选 "+count+" 个应用的新通知";
     }
 
+    static final String WECHAT="com.tencent.mm";
+    static String broadcastStatus(Context c){
+        if(contacts(c).isEmpty())return "未开启";
+        if(!authorized(c) || !sources(c).contains(WECHAT))return "需要通知权限";
+        return "已开启 · "+contacts(c).size()+" 位联系人";
+    }
+    static Set<String> contacts(Context c){
+        return prefs(c).getStringSet("wxContacts",Collections.emptySet());
+    }
     public static class Listener extends NotificationListenerService {
+        private final BroadcastReceiver unlock=new BroadcastReceiver(){
+            public void onReceive(Context c,Intent i){ WechatNotice.cancel(); }
+        };
+        @Override public void onCreate(){
+            super.onCreate();
+            IntentFilter filter=new IntentFilter(Intent.ACTION_USER_PRESENT);
+            if(android.os.Build.VERSION.SDK_INT>=33)registerReceiver(unlock,filter,Context.RECEIVER_NOT_EXPORTED);
+            else registerReceiver(unlock,filter);
+        }
         @Override public void onListenerConnected(){listening=true;}
         @Override public void onNotificationPosted(StatusBarNotification item) {
             if (item==null || item.isOngoing() || !authorized(this) ||
@@ -53,6 +71,9 @@ public class Inbox extends LocalPage {
                     return;
                 String title=String.valueOf(n.extras.getCharSequence(Notification.EXTRA_TITLE,""));
                 String body=String.valueOf(n.extras.getCharSequence(Notification.EXTRA_TEXT,""));
+                if(WECHAT.equals(item.getPackageName()) && listening){
+                    WechatNotice.post(this,item,n,title,body);
+                }
                 if(!title.isEmpty() && !body.isEmpty() && Notification.CATEGORY_MESSAGE.equals(n.category)){
                     String app=item.getPackageName();
                     long posted=item.getPostTime();
@@ -73,10 +94,13 @@ public class Inbox extends LocalPage {
         }
 
         @Override public void onNotificationRemoved(StatusBarNotification item) {
-            if (item!=null) cache.remove(item.getKey());
+            if (item!=null){
+                cache.remove(item.getKey());
+                if(WECHAT.equals(item.getPackageName()))WechatNotice.remove(item.getKey());
+            }
         }
-        @Override public void onListenerDisconnected() { listening=false;cache.clear(); }
-        @Override public void onDestroy(){listening=false;cache.clear();super.onDestroy();}
+        @Override public void onListenerDisconnected() { listening=false;WechatNotice.cancel();cache.clear(); }
+        @Override public void onDestroy(){listening=false;unregisterReceiver(unlock);WechatNotice.cancel();cache.clear();super.onDestroy();}
     }
 
     static void search(Context c,PhoneData.Result result,String q) throws Exception {
@@ -104,9 +128,18 @@ public class Inbox extends LocalPage {
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        label(column,"其他应用的通知",26);
+        label(column,"微信耳麦播报",26);
+        LinearLayout wx=card("仅播报指定私聊","手机锁屏、电脑已空闲 10 分钟，且耳麦正在聆听时才处理新通知。解锁或断开就跳过，不用手机外放。");
+        broadcast=label(wx,"",15);
+        button(wx,"设置播报联系人",v -> configure());
+        button(wx,"关闭微信播报",v -> {
+            prefs(this).edit().remove("wxContacts").apply();
+            WechatNotice.cancel();
+            render();
+        });
+        label(column,"其他应用的通知",22);
         label(column,"系统授权范围覆盖多款应用。秘书仅查看你另外勾选的应用新通知。通知可能含私人消息，请谨慎选择。",15);
-        LinearLayout box=card("仅在本机暂存","最近 20 条标题与摘要。通知被移除、连接断开或进程退出后可能消失。不会自动保存、发送到电脑或交给模型。");
+        LinearLayout box=card("本机暂存","最近 20 条标题与摘要。除单独开启的微信播报外，不会自动发给电脑或模型。");
         state=label(box,"",15);
         button(box,"选择允许的应用",v -> choose());
         button(box,"系统通知访问设置",v -> {
@@ -114,7 +147,8 @@ public class Inbox extends LocalPage {
             catch (RuntimeException e) { state.setText("请在系统设置中管理通知访问权限"); }
         });
         button(box,"停止接收并清空暂存",v -> {
-            prefs(this).edit().remove("apps").apply();
+            prefs(this).edit().remove("apps").remove("wxContacts").apply();
+            WechatNotice.cancel();
             cache.clear();
             render();
         });
@@ -122,6 +156,31 @@ public class Inbox extends LocalPage {
         fixed=column.getChildCount();
     }
 
+    private TextView broadcast;
+    private void configure(){
+        EditText input=new EditText(this);
+        inputStyle(input);
+        input.setHint("填写微信私聊备注名，每行一位");
+        input.setText(String.join("\n",contacts(this)));
+        input.setMinLines(2);
+        prompt("bell","设置微信耳麦播报")
+            .setMessage("只填私聊的唯一备注名，别填群名或重名。开启后允许读取微信新通知。匹配的来信和备注名会发给已配对电脑，正文交给 DeepSeek 官方判断和摘要。截断时可能临时显示微信并在本机截图核对当前聊天，随后恢复。不上传截图，不代发消息。")
+            .setView(input).setNegativeButton("取消",null)
+            .setPositiveButton("同意并开启",(d,w)->{
+                Set<String> names=new LinkedHashSet<>();
+                for(String s:input.getText().toString().split("\n"))if(!s.trim().isEmpty())names.add(s.trim());
+                if(names.isEmpty() || names.size()>50 || names.stream().anyMatch(n->n.length()>64 || n.equals("微信"))){
+                    Toast.makeText(this,"请填写 1 至 50 个私聊备注名，每个最多 64 字",Toast.LENGTH_LONG).show();return;
+                }
+                Set<String> apps=sources(this);
+                apps.add(WECHAT);
+                WechatNotice.cancel();
+                prefs(this).edit().putStringSet("apps",apps).putStringSet("wxContacts",names).apply();
+                render();
+                if(!authorized(this))try{startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));}
+                catch(RuntimeException ignored){}
+            }).show();
+    }
     private void choose() {
         Intent launcher=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
         TreeMap<String,String> labels=new TreeMap<>();
@@ -144,7 +203,9 @@ public class Inbox extends LocalPage {
             .setPositiveButton("确认范围",(d,w) -> {
                 Set<String> allow=new HashSet<>();
                 for (int i=0;i<apps.length;i++) if (checked[i]) allow.add(apps[i]);
-                prefs(this).edit().putStringSet("apps",allow).apply();
+                SharedPreferences.Editor edit=prefs(this).edit().putStringSet("apps",allow);
+                if(!allow.contains(WECHAT)){edit.remove("wxContacts");WechatNotice.cancel();}
+                edit.apply();
                 cache.clear();
                 render();
             }).create();
@@ -159,6 +220,7 @@ public class Inbox extends LocalPage {
 
     private void render() {
         state.setText(status(this));
+        broadcast.setText(broadcastStatus(this)+"\n"+WechatNotice.status);
         column.removeViews(fixed,column.getChildCount()-fixed);
         if (!authorized(this)) cache.clear();
     }

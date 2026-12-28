@@ -1,20 +1,22 @@
 package top.xinmatrix.secretarylab;
 
 import android.media.AudioFormat;
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.speech.tts.*;
 import java.io.*;
-import java.net.Socket;
-import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
-import javax.net.ssl.SSLSocket;
 
 /** Only audio and device control. Mic still owns the conversation, wake logic and assistant. */
-final class LiveHeadset extends UtteranceProgressListener implements AutoCloseable {
-    private final Mic mic;
+final class LiveHeadset extends UtteranceProgressListener implements AutoCloseable, SharedPreferences.OnSharedPreferenceChangeListener {
+    private final android.content.Context mic;
     private final BoardGatt radio;
+    private final HeadsetStandby.Link standby;
+    private volatile String failure="";
     private final HeadsetSound sound;
+    private volatile HeadsetInput input;
+    private final SharedPreferences levels;
     private final BlockingQueue<byte[]> frames=new ArrayBlockingQueue<>(6);
     private volatile boolean closed;
     private BufferedReader in;
@@ -22,38 +24,49 @@ final class LiveHeadset extends UtteranceProgressListener implements AutoCloseab
     private Thread io;
     private String current;
     private static final byte[] EMPTY=new byte[60],QUIET=new byte[640];
-    LiveHeadset(Mic service){
+    LiveHeadset(android.content.Context service,HeadsetStandby.Link ready){
         mic=service;
-        radio=new BoardGatt(service,s->Mic.state=s);
-        sound=new HeadsetSound(service.getSharedPreferences("headset",0).getInt("gain",-12));
+        standby=ready;
+        radio=ready.radio;
+        levels=service.getSharedPreferences("headset",0);
+        sound=new HeadsetSound(levels.getInt("gain",-12));
+        input=new HeadsetInput(levels.getInt("micGain",HeadsetInput.DEFAULT_DB));
+        levels.registerOnSharedPreferenceChangeListener(this);
+    }
+    @Override public void onSharedPreferenceChanged(SharedPreferences prefs,String key){
+        if("gain".equals(key))sound.setGain(prefs.getInt(key,-12));
+        if("micGain".equals(key))input=new HeadsetInput(prefs.getInt(key,HeadsetInput.DEFAULT_DB));
     }
     void connect()throws Exception{
-        SSLSocket socket=Peer.connect(mic,radio::track);
-        socket.setSoTimeout(12000);
-        in=new BufferedReader(new InputStreamReader(socket.getInputStream(),StandardCharsets.US_ASCII));
-        out=socket.getOutputStream();
-        String reply=Peer.authenticate(in,out,"headset-link/1");
-        if(reply==null || !reply.matches("BOARD XM80[0-9A-F]{4}"))
-            throw new IOException("Board unavailable");
-        radio.connect(reply.substring(6));
+        standby.handoff();
+        in=standby.in;
+        out=standby.out;
+    }
+    String problem(){
+        return radio.error(failure.isEmpty()?"耳麦音频启动失败，请重新连接耳麦。":failure);
     }
     void start(){
         io=new Thread(()->{
             try {
                 while(!closed)epoch();
-            } catch(Exception | LinkageError failure) {
-                if(!closed)frames.offer(new byte[0]);
+            } catch(Exception | LinkageError ex) {
+                if(!closed){
+                    if(failure.isEmpty())failure="耳麦音频传输中断，请重连。";
+                    frames.clear();frames.offer(new byte[0]);
+                }
             } finally {radio.close();}
         },"headset-audio");
         io.start();
     }
     private boolean first=true;
     private void epoch()throws Exception{
+        failure=first?"主板没有确认音频启动，请重连耳麦。":"耳麦音频续接失败，请重连。";
         out.write(first?'A':'R');out.flush();
         String reply=in.readLine();
         if(reply==null || !reply.startsWith("LIVE "))throw new IOException("Board unavailable");
         HeadsetWire wire=new HeadsetWire(Base64.getDecoder().decode(reply.substring(5)));
         first=false;
+        failure="蓝牙已连接，但没有收到主板音频。";
         try(HeadsetCodec codec=new HeadsetCodec()){
             radio.start();
             radio.send(wire.send(4,EMPTY,false));
@@ -63,6 +76,7 @@ final class LiveHeadset extends UtteranceProgressListener implements AutoCloseab
             for(int i=0;i<1400 && !closed;i++){
                 codec.decode(wire.receive(radio.next()),pcm,(i%5)*640);
                 if(i%5==4){
+                    failure="耳麦音频传输中断，请重新连接。";
                     if(!frames.offer(pcm))throw new IOException("Headset overrun");
                     pcm=new byte[3200];
                 }
@@ -88,10 +102,11 @@ final class LiveHeadset extends UtteranceProgressListener implements AutoCloseab
             if(!closed)radio.send(wire.send(7,EMPTY,true));
         }
     }
-    void read(byte[] frame)throws Exception{
-        byte[] data=frames.poll(4,TimeUnit.SECONDS);
+    void read(byte[] frame,boolean cue)throws Exception{
+        byte[] data=frames.poll(12,TimeUnit.SECONDS);
         if(data==null || data.length!=3200)throw new IOException("Headset disconnected");
         System.arraycopy(data,0,frame,0,3200);
+        input.apply(frame,cue || Mic.speaking || sound.playing());
     }
     boolean chime(short[] cue)throws InterruptedException{
         long ticket=sound.chime(cue);
@@ -99,6 +114,7 @@ final class LiveHeadset extends UtteranceProgressListener implements AutoCloseab
         return !closed && sound.sent(ticket);
     }
     boolean playing(){return sound.playing();}
+    synchronized boolean synthesizing(){return current!=null;}
     synchronized void cut(){
         current=null;
         sound.stop();
@@ -141,6 +157,7 @@ final class LiveHeadset extends UtteranceProgressListener implements AutoCloseab
         }
     }
     public void close(){
+        levels.unregisterOnSharedPreferenceChangeListener(this);
         closed=true;cut();
         if(io!=null)io.interrupt();
         radio.cancel();

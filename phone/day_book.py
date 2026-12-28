@@ -42,10 +42,29 @@ class Entry:
     uid: str
     size: int
     offset: int = 0
+    value: str = ""
+    excerpt: str = ""
+
+    @property
+    def useful(self):
+        return self.value in ("", "recap", "memory")
+
+    @property
+    def memorable(self):
+        return self.value in ("", "memory")
+
+    def evidence(self, raw):
+        if not self.useful:
+            return ""
+        if not self.value:
+            return raw
+        return self.excerpt if self.excerpt and self.excerpt in raw else ""
 
     def line(self):
+        # Keep the eight-column header and the original byte offsets intact.
+        source = self.source if not self.value else f"{self.source}~{self.value}~{self.excerpt}"
         return " | ".join((self.stamp, self.kind, self.topic, self.title, self.tags,
-                           self.source, self.uid, str(self.size))) + "\n"
+                           source, self.uid, str(self.size))) + "\n"
 
 
 def clean(text):
@@ -53,7 +72,7 @@ def clean(text):
 
 
 def subject(rows, slot):
-    return [r for r in rows if r.topic == slot and r.kind in ("安排", "待定", "取消")]
+    return [r for r in rows if r.useful and r.topic == slot and r.kind in ("安排", "待定", "取消")]
 
 
 def classify(text, rows, active):
@@ -102,7 +121,7 @@ def classify(text, rows, active):
 def current(rows):
     latest = {}
     for row in rows:
-        if row.kind in ("安排", "待定", "待确认", "取消"):
+        if row.useful and row.kind in ("安排", "待定", "待确认", "取消"):
             key = row.topic if row.topic in MEALS.values() else row.topic + row.title
             latest[key] = row
     return sorted(latest.values(), key=lambda r: r.offset)
@@ -117,7 +136,8 @@ def describe(r):
 
 def overview(rows):
     parts = [describe(r) for r in current(rows)[-8:]]
-    parts += [r.title for r in rows if r.source == "AI" and r.kind == "日常"][-3:]
+    parts += [r.excerpt or r.title for r in rows if r.useful and
+              (r.source == "AI" or r.value) and r.kind == "日常"][-3:]
     return "；".join(dict.fromkeys(parts)) or "暂无明确安排"
 
 
@@ -203,7 +223,9 @@ class DayBook:
                 fields = line.rstrip("\n").split(" | ")
                 if len(fields) != 8 or not 0 < int(fields[-1]) <= 8192:
                     raise ValueError("Invalid reference")
-                rows.append(Entry(*fields[:-1], int(fields[-1]), offset))
+                fields[5], _, extra = fields[5].partition("~")
+                value, _, excerpt = extra.partition("~")
+                rows.append(Entry(*fields[:-1], int(fields[-1]), offset, value, excerpt))
                 offset += rows[-1].size
 
     @staticmethod
@@ -238,25 +260,51 @@ class DayBook:
         finally:
             stage.unlink(missing_ok=True)
 
-    def record(self, raw, prompt, active, now, *, speech_only=False, annotated=False, uid=None):
+    def record(self, raw, prompt, active, now, *, speech_only=False, annotated=False, uid=None, review=False):
         with self.lock:
             path = self.path(now)
             rows, start = self.directory(path)
             stamp = now.strftime("%H:%M:%S")
             line = (stamp + "  " + json.dumps(raw, ensure_ascii=False) + "\n").encode("utf8")
-            if annotated:
+            if review:
+                kind, topic, title = ("提问" if speech_only else "日常"), "原话", clean(prompt)[:24] or "语音"
+            elif annotated:
                 kind, topic, title = "日常", "原话", clean(prompt)[:18] or "语音"
             elif speech_only:
                 kind, topic, title = "提问", "对话", clean(prompt)[:18] or "语音"
             else:
-                kind, topic, title = classify(prompt, rows, active)
+                kind, topic, title = classify(prompt, [r for r in rows if r.useful], active)
             if uid is not None and (not re.fullmatch("[a-f0-9]{16}", uid) or any(r.uid == uid for r in rows)):
                 raise ValueError("Invalid or duplicate journal reference")
             row = Entry(stamp, kind, topic, title, "", "对话" if active else "听到",
-                        uid or secrets.token_hex(8), len(line), sum(r.size for r in rows))
+                        uid or secrets.token_hex(8), len(line), sum(r.size for r in rows),
+                        "pending" if review else "")
             rows.append(row)
             self.write(path, rows, start, line)
             return row
+
+    def apply_reviews(self, date, owner, updates, *, legacy=False):
+        """Commit validated decisions atomically. No audio or transcript edits."""
+        with self.lock:
+            path = self.path(date)
+            if path.parent.name != owner:
+                raise PermissionError("Pairing changed")
+            rows, start = self.directory(path)
+            positions = {r.uid:i for i,r in enumerate(rows)}
+            for uid, (raw, value, quote) in updates.items():
+                i = positions[uid]
+                row = rows[i]
+                if (row.value not in (("",) if legacy else ("pending", "wait")) or
+                        self.original(path, start, row) != raw):
+                    raise ValueError("Changed source")
+                if (value not in ("wait", "raw", "recap", "memory") or
+                        (value in ("memory", "recap")) != bool(quote.strip()) or
+                        quote not in raw or re.search(r"[|\r\n]", quote)):
+                    raise ValueError("Invalid review")
+                rows[i] = replace(row, value=value, excerpt=quote,
+                                  title=clean(quote)[:32] if quote and not legacy else row.title)
+            if updates:
+                self.write(path, rows, start)
 
     def annotate(self, date, uid, info):
         # AI annotations may arrive late. They cannot reorder, execute or confirm anything.
@@ -264,7 +312,7 @@ class DayBook:
             path = self.path(date)
             rows, start = self.directory(path)
             for i, row in enumerate(rows):
-                if row.uid == uid and row.source == "听到":
+                if row.uid == uid and row.source == "听到" and row.useful:
                     kind, title, tags = info
                     if row.kind == "日常" and row.title != "未提取":
                         row = replace(row, kind=kind, title=title, topic="承诺" if kind=="待确认" else "其他")
@@ -286,7 +334,7 @@ class DayBook:
             path = self.path(date)
             rows, start = self.directory(path)
             for i, row in enumerate(rows):
-                if row.uid != uid or row.source != "听到":
+                if row.uid != uid or row.source != "听到" or not row.useful:
                     continue
                 try:
                     raw = self.original(path, start, row)
@@ -368,6 +416,7 @@ class DayBook:
         with self.lock:
             path = self.path(date)
             rows, start = self.directory(path)
+            rows = [r for r in rows if r.useful]
             if meal:
                 slot = MEALS[meal[1]]
                 found = subject(rows, slot)
@@ -422,7 +471,7 @@ class DayBook:
                 if not hits:
                     return "当天的语音目录里没找到相关记录。"
                 match = hits[0]
-            source = self.original(path, start, match)
+            source = match.evidence(self.original(path, start, match))
             if re.search(SKIP,source):
                 return "请解锁后在日记里查看这条记录。"
             if sources is not None:

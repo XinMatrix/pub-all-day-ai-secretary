@@ -163,7 +163,8 @@ class Full(unittest.IsolatedAsyncioTestCase):
                 pcm = struct.pack("<h", 4200)*1600 if inner.seq <= 2 else bytes(FRAME)
                 return struct.pack(">I", inner.seq) + pcm
 
-        with patch("aiohttp.ClientSession.post", return_value=Response(dict(text="周末准备去湖边散步"))), \
+        with patch("information_value.assess", AsyncMock(return_value={1:("recap","周末准备去湖边散步")})), \
+                patch("aiohttp.ClientSession.post", return_value=Response(dict(text="周末准备去湖边散步"))), \
                 patch("cloud_link.local_proxy", return_value=None), patch("skills80.reason", reason), \
                 patch("skills80.organize", organize):
             writer = Mock(drain=AsyncMock())

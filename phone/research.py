@@ -330,9 +330,9 @@ class Research:
                     return None
                 rows, start = day.directory(path)
                 row = next((r for r in rows if e.ref == f"voice-{e.at:%Y%m%d}-{r.uid}"), None)
-                if not row or row.source not in ("听到", "AI") or row.kind != "日常" or row.title == "未提取":
+                if not row or not row.memorable or row.source not in ("听到", "AI") or row.kind != "日常" or row.title == "未提取":
                     continue
-                raw = day.original(path, start, row)
+                raw = row.evidence(day.original(path, start, row))
                 fragment = ambient_clause(raw, topic, field, items)
                 if fragment:
                     matches[fragment] = e
@@ -573,6 +573,7 @@ class Research:
                     if path.parent.name != scope.owner:
                         raise PermissionError()
                     entries, _ = lab.day.directory(path)
+                    entries = [e for e in entries if e.useful]
                 if not entries:
                     continue
                 summary = diary_record(day, overview(entries), 1)

@@ -3,7 +3,6 @@ package top.xinmatrix.secretarylab;
 import android.app.KeyguardManager;
 import android.content.Context;
 import android.os.*;
-import java.text.DateFormat;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.*;
@@ -219,13 +218,12 @@ final class Assistant {
             if(task.has("sender"))FollowUp.prefs(c).edit().putBoolean("waiting."+id,true).commit();
             status[0]="scheduled";
             found[0]=row;
-            String prep=task.has("travel")?(task.optLong("traffic")>0?"已核对路况，按较长用时倒推。":"按你给的路程和准备时间倒推。"):"";
-            return (task.has("sender")?"没有观察到相应新消息才会提醒。":"")+prep+Schedule.label(repeat)+Reminder.label(level)+"，"+DateFormat.getDateTimeInstance(DateFormat.SHORT,
-                DateFormat.MEDIUM).format(new Date(at))+"。";
         } catch (Exception e) {
             status[0]="failed";
             return "记下了，但没能设置提醒。";
         }
+        return ChatText.scheduled(text,at,System.currentTimeMillis(),interval,repeat,level,
+                task.has("sender"),task.has("travel"),task.optLong("traffic")>0);
     }
 
     static void accept(Context context, JSONObject task, boolean voice, BooleanSupplier live,

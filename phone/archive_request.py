@@ -16,6 +16,7 @@ RULES = """
 查项目依赖、展示关系或跨项目联系时用 project_links，query 必须只含起点名称，明确第二个项目时用 focus 给出终点名称，不要把两个项目合在 query 里。只查项目卡时不要调用 personal。
 当用户明确要求汇总同一人或项目的多类资料（包括关联文档、待办、人物记录）时，用 related，query 仅给一个具体人名、已知别名或项目名，保留区分同名的限定词。单独查询一种范围时不能扩大范围。
 按时间回顾时，view 选择 plans（日程和待办合看，包括未明确指明来源的个人时间安排）、tasks（仅未完成的待办提醒）、speech（原话）、activity（活动记录）、diary（日记概览）、meals（饮食）、promises（承诺）。
+回顾说过、聊过、问过的内容用 speech。只有明确限定话题时另给 focus，填原话中的具体关键词。泛问整个时段时不要加 focus，也不要沿用上一轮的话题。
 这些时间范围必须另加 start 和 end 两个本地时间字段，格式 YYYY-MM-DDTHH:MM，含起点不含终点，整天到次日零点，周一为一周开始。未来短时安排从当前时间算起。最多31天。仅 meals 可加 slot 取早餐、午餐、晚餐。
 超范围或时间不明确且无法结合上下文确定时先澄清。只有明确指定手机提醒才用 agenda，明确指定手机记忆才用 recall。仅明确查询专门的个人资料库业务才用 personal。
 不要使用公开搜索来查个人资料，不得在查询中包含凭据。
@@ -27,7 +28,7 @@ def filters(obj):
     if not isinstance(view, str) or view not in WINDOWS | DIRECT:
         raise ValueError("Unknown archive view")
     fields = {"action", "query", "view"}
-    option = "field" if view == "facts" else "focus" if view in ("plans", "promises","projects","project_links") else None
+    option = "field" if view == "facts" else "focus" if view in ("plans", "promises","projects","project_links","speech") else None
     if option and option in obj:
         value = obj[option]
         if not isinstance(value, str) or not value.strip() or len(value) > 48:

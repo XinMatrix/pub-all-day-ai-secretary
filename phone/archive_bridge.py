@@ -24,7 +24,17 @@ from archive_rag import ArchiveRag, ArchiveRecord, EvidenceItem, Grant, Result
 from day_book import DayBook, MEALS, overview
 from hybrid_memory import KINDS
 from planner import token as task_token
-from web_answer import SECRET
+from web_answer import SECRET, UNTRUSTED
+
+
+def _recap_candidates(records, limit):
+    """Limit display size only after value review. No content scoring here."""
+    pool = [row for row in records if not UNTRUSTED.search(row.text)]
+    if limit <= 1:
+        return pool[-1:] if limit else []
+    if len(pool) <= limit:
+        return pool
+    return [pool[round(i * (len(pool) - 1) / (limit - 1))] for i in range(limit)]
 
 _STATE = {"安排": "confirmed", "待定": "tentative", "取消": "cancelled", "待确认": "tentative"}
 
@@ -262,8 +272,13 @@ class ArchiveBridge:
         self._week_window = None
 
     # -- record builders (also used by the authoritative reader) -----------
-    def _voice(self, day, entry, raw):
-        if entry.kind == "提问" or entry.title == "未提取":
+    def _voice(self, day, entry, raw, *, speech=False):
+        # Passive clips attributed to a different speaker also use 提问.
+        # A question may be quoted in a recap, never used as a factual claim.
+        if entry.title == "未提取" or (entry.kind == "提问" and not (speech and entry.source == "对话")):
+            return None
+        raw = entry.evidence(raw)
+        if not raw:
             return None
         at = dt.datetime.combine(day, dt.time.fromisoformat(entry.stamp))
         series = f"meal/{day.isoformat()}/{entry.topic}" if entry.topic in MEALS.values() else ""
@@ -276,7 +291,7 @@ class ArchiveBridge:
             state=_STATE.get(entry.kind, "observed"),
             revision=1,
             series=series,
-            tags=" ".join((entry.topic, entry.title, entry.tags)),
+            tags=entry.excerpt or " ".join((entry.topic, entry.title, entry.tags)),
             said_at=at,
             locator=f"voice/{day.isoformat()}/{entry.uid}",
         )
@@ -352,7 +367,7 @@ class ArchiveBridge:
             pass
         return []
 
-    def _load(self, now, extra_dates=(), *, only_dates=None):
+    def _load(self, now, extra_dates=(), *, only_dates=None, speech=False):
         records = {}
         day = self.lab.day
         if day:
@@ -374,6 +389,7 @@ class ArchiveBridge:
                     if path.parent.name != self.owner:
                         break
                     entries, start = DayBook.directory(path)
+                entries = [e for e in entries if e.useful]
                 if not entries:
                     continue
                 selected = entries[-remaining:]
@@ -385,9 +401,11 @@ class ArchiveBridge:
                     raw = DayBook.original(path, start, entry)
                     if SECRET.search(raw):
                         continue
-                    record = self._voice(date, entry, raw)
+                    record = self._voice(date, entry, raw, speech=speech)
                     if record:
                         records[record.id] = record
+        if speech:
+            return records
         memory = self.lab.memory
         if memory:
             for item in memory.scoped(self.owner, 80):
@@ -406,7 +424,7 @@ class ArchiveBridge:
                 records[record.id] = record
         return records
 
-    def _read(self, owner, ref):
+    def _read(self, owner, ref, *, speech=False):
         if owner != self.owner:
             return None
         day = self.lab.day
@@ -427,7 +445,7 @@ class ArchiveBridge:
                 raw = DayBook.original(path, start, entry)
             if SECRET.search(raw):
                 return None
-            return self._voice(date, entry, raw)
+            return self._voice(date, entry, raw, speech=speech)
         if ref.startswith("diary-") and day:
             date_text = ref[len("diary-") :]
             try:
@@ -439,6 +457,7 @@ class ArchiveBridge:
                 if path.parent.name != self.owner:
                     return None
                 entries, _ = DayBook.directory(path)
+            entries = [e for e in entries if e.useful]
             if not entries:
                 return None
             summary = self._diary(date, entries)
@@ -490,10 +509,10 @@ class ArchiveBridge:
             found = _limit_period(found, window)
         return found
 
-    def _verify(self, records, *, unchanged=False):
+    def _verify(self, records, *, unchanged=False, speech=False):
         evidence = []
         for r in records:
-            fresh = self._read(self.owner, r.id)
+            fresh = self._read(self.owner, r.id, speech=True) if speech else self._read(self.owner, r.id)
             if fresh is None or (unchanged and fresh != r):
                 continue
             evidence.append(
@@ -513,7 +532,7 @@ class ArchiveBridge:
             )
         return tuple(evidence[: self.max_evidence])
 
-    def window(self, now, view, start, end, slot=None, focus=""):
+    def window(self, now, view, start, end, slot=None, focus="", exclude_uid=""):
         """Filter by validated local times, without interpreting the user's words."""
         self._now = now
         start, end = map(dt.datetime.fromisoformat, (start, end))
@@ -522,7 +541,7 @@ class ArchiveBridge:
         last = (end - dt.timedelta(microseconds=1)).date()
         days = (last - dt.timedelta(days=i) for i in range((last - start.date()).days + 1))
         dates = [d for d in days if 0 <= (now.date() - d).days <= 180]
-        self._records = self._load(now, only_dates=dates if view != "tasks" else [])
+        self._records = self._load(now, only_dates=dates if view != "tasks" else [], speech=view == "speech")
         from diary_index import DiaryIndex, describe, key
         dated, indexed = [], set()
         if self.lab.day and view in ("plans", "promises"):
@@ -559,9 +578,12 @@ class ArchiveBridge:
         if view in ("plans", "meals"):
             heads = {r.series or r.id: r for r in records}
             records = [r for r in records if heads[r.series or r.id] is r and r.state != "cancelled"]
-        if view not in ("plans", "tasks"):
+        if view == "speech":
+            records = _recap_candidates([r for r in records if r.at <= now and
+                                         r.id.rsplit("-", 1)[-1] != exclude_uid], self.max_evidence)
+        elif view not in ("plans", "tasks"):
             records.reverse()
-        items = self._verify(records[:self.max_evidence], unchanged=True)
+        items = self._verify(records[:self.max_evidence], unchanged=True, speech=view == "speech")
         if dated:
             from diary_semantics import PERIODS
             ordered = [(e.due or e.at, e) for e in items]
@@ -765,7 +787,7 @@ class ArchiveBridge:
         if _SAID.match(q):
             records = [r for r in self._day_records(day, now, {"voice"}) if r.state != "cancelled"]
             records.sort(key=lambda r: (r.at, r.id))
-            items = self._verify(records)
+            items = self._verify(_recap_candidates(records, self.max_evidence), unchanged=True)
             if items:
                 parts = [f"{e.when():%H:%M} {e.excerpt.rstrip('。；; ')}" for e in items]
                 text = f"{label}说过的：" + "；".join(parts) + "。"

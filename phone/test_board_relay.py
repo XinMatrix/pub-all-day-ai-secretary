@@ -11,6 +11,26 @@ from board_usb import Board
 
 
 class Protocol(unittest.TestCase):
+    def test_link_only_on_supported_firmware(self):
+        for version, mode in [("0.5.1", b"voice live "), ("0.5.2", b"voice link ")]:
+            board = Board("fake")
+            board.dev = Mock()
+            board.dev.readline.side_effect = [
+                b"BLE name=XM80ABCD state=2 window=1\n", b"RESULT ESP_OK\n",
+                f"XM80 fw={version} chip=esp32s3 cores=2 flash_read=ESP_OK audio=idle wifi=off reset=1\n".encode(),
+                b"RESULT ESP_OK\n", b"ACK 0x1a; test\n", b"RESULT ESP_OK\n",
+                b"VOICE nonce=0011223344556677\n", b"RESULT ESP_OK\n"]
+            board.audio_device("XM80ABCD")
+            self.assertTrue(board.dev.write.call_args.args[0].startswith(mode))
+
+    def test_renewal_does_not_ignore_dropped_data(self):
+        board = Board("fake")
+        board.lines = lambda _: iter(["VOICE sent=1252 rx=0 bad=0 reject=0 gap=0 tx_fail=0 full=1 overflow=0",
+                                      "END voice ESP_OK shutdown=ESP_OK"])
+        with self.assertRaises(ValueError):
+            board.renew()
+        self.assertEqual(board.renew_phase, "传输计数")
+
     def test_usb_authorization_and_shutdown(self):
         board = Board("fake")
         board.dev = Mock()
@@ -40,6 +60,14 @@ class Protocol(unittest.TestCase):
             board.audio_device("XM80FFFF")
         board.close()
         board.dev.write.assert_called_once_with(b"ble status\n")
+
+    def test_cycle_report_is_fixed_and_counts_partial_lines(self):
+        board = Board("fake")
+        board.dev = Mock()
+        board.dev.readline.side_effect = [b"HP link=cold\n", b"HP link=w", b"arm\n",
+                                          b"HP link=other\n", b"RESULT ESP_OK\n"]
+        board.command("stop")
+        self.assertEqual(board.output_counts, {"cold": 1, "warm": 1})
 
     def test_counters(self):
         for bad in ("reject=1","gap=1","rx=1","starts=0","decoded=5","tx_fail=1","full=1","overflow=1"):
@@ -94,6 +122,29 @@ class Link(unittest.IsolatedAsyncioTestCase):
         self.connect = False
         await self.run_link(b'A')
         self.usb.audio_device.assert_not_called()
+        self.usb.close.assert_called_once()
+
+    async def test_standby_keeps_control_only(self):
+        self.connect = False
+        await self.run_link(b'PPP')
+        self.assertEqual(self.usb.standby.call_count, 3)
+        self.assertEqual(self.events[1:], [b'READY\n']*3)
+        self.usb.audio_device.assert_not_called()
+        self.usb.close.assert_called_once()
+        self.assertIsNone(self.lab.headset_link)
+
+    async def test_standby_needs_separate_stream(self):
+        self.connect = False
+        await self.run_link(b'PA')
+        self.usb.standby.assert_called_once()
+        self.usb.audio_device.assert_not_called()
+
+    async def test_standby_promotes_same_connection(self):
+        await self.run_link(b'PPARQ')
+        self.usb.open.assert_called_once()
+        self.assertEqual(self.usb.standby.call_count, 2)
+        self.assertEqual(self.usb.audio_device.call_count, 2)
+        self.usb.renew.assert_called_once()
         self.usb.close.assert_called_once()
 
     async def test_check_never_arms(self):

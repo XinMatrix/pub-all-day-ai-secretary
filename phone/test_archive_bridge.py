@@ -89,6 +89,33 @@ class BridgeTest(unittest.TestCase):
         # Original time is preserved and the superseded plan is labelled old.
         self.assertTrue(any("旧版本" in e.cite() for e in result.evidence))
 
+    def test_speech_recap_excludes_controls_current_query_and_other_speaker(self):
+        def record(text, hour, active=True, question=False, value="recap"):
+            row = self.lab.day.record(text, text, active, NOW.replace(hour=hour), speech_only=question, review=True)
+            self.lab.day.apply_reviews(NOW, self.owner, {row.uid:(text, value, text if value=="recap" else "")})
+            return row
+        record("我把画纸收进柜子里了。", 7, False)
+        record("我打算下午去看展览，顺便买点水果。", 10, False)
+        record("我说了不相关的对话。", 11, False, True)
+        record("这个方案还需要哪些工具？", 14, True, True)
+        record("喂喂，你好呢。", 15, value="raw")
+        record("斯克。", 16, value="raw")
+        record("马斯克，退下吧。", 17, True, True, value="raw")
+        current = record("之前聊了些什么？", 18, True, True)
+        scope = dict(view="speech", start="2032-06-15T00:00", end="2032-06-16T00:00", exclude_uid=current.uid)
+        bridge = ArchiveBridge(self.lab, self.owner)
+        result = bridge.window(NOW, **scope)
+        self.assertEqual([e.at.hour for e in result.evidence], [7, 10, 14])
+        answer = research.archive_result(result, "口述")
+        for term in ("画纸", "打算", "工具"):
+            self.assertIn(term, answer["brief"])
+        self.assertNotIn("…", answer["brief"])
+        self.assertEqual(answer["sources"].count("voice/"), 3)
+        single = bridge.window(NOW, **scope, focus="工具")
+        self.assertEqual(len(single.evidence), 1)
+        self.assertIsNone(bridge._read(self.owner, single.evidence[0].ref))
+        self.assertFalse(ArchiveBridge(self.lab, self.other).window(NOW, **scope).evidence)
+
     def test_other_owner_is_invisible_and_memory_owner_checked(self):
         self.voice("我的备用钥匙放在玄关抽屉。", "我的备用钥匙放在玄关抽屉。")
         self.memory("备用钥匙在邻居家。", owner=self.other)

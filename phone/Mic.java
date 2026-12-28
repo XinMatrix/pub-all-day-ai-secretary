@@ -36,7 +36,7 @@ public class Mic extends Service {
     static final class Previews {
         private final LinkedHashMap<String,Partial> pending=new LinkedHashMap<>();
         synchronized void update(String key,String text,long now){
-            if(text.trim().isEmpty())return;
+            if(ChatText.emptySpeech(text)){pending.remove(key);return;}
             pending.put(key,new Partial(text,now+30000));
             if(pending.size()>8)pending.remove(pending.keySet().iterator().next());
         }
@@ -89,8 +89,6 @@ public class Mic extends Service {
         while(lines.size()>35) lines.removeLast();
     }
     static volatile boolean usingHeadset;
-    static volatile String wakeLabel="";
-    static volatile long lastWakeAt;
     private volatile LiveHeadset device;
     private final java.util.concurrent.atomic.AtomicBoolean keyWake=new java.util.concurrent.atomic.AtomicBoolean();
     static void wakeFromKey(){
@@ -107,6 +105,33 @@ public class Mic extends Service {
     private volatile boolean privatePlayback;
     private boolean assistantMode;
     private static volatile Mic running;
+    private volatile String noticeId;
+    static Mic noticeSession(){
+        Mic s=running;
+        if(s==null || s.finished || !s.assistantMode || !active || !capturing || !usingHeadset
+            || leaving || reconnecting || speaking || inChat || thinking || s.mediaHeld || s.cuePlaying
+            || !s.ready || s.engine==null || s.device==null || s.device.playing() || s.privatePlayback
+            || SystemClock.elapsedRealtime()<Math.max(heardUntil,s.muteUntil))return null;
+        return s;
+    }
+    boolean playNotice(String id,String speech){
+        if(this!=noticeSession() || !WechatNotice.locked(this))return false;
+        LiveHeadset target=device;
+        if(target==null)return false;
+        noticeId=id;
+        privatePlayback=true;
+        muteUntil=SystemClock.elapsedRealtime()+1800;
+        if(target.speak(engine,speech,false))return true;
+        noticeId=null;
+        privatePlayback=false;
+        return false;
+    }
+    synchronized void cancelNotice(String id){
+        if(id.equals(noticeId)){
+            noticeId=null;
+            if(device!=null)device.cut();
+        }
+    }
 
     static String reminderSpeech(boolean headset,String level,String text){
         return headset ? Reminder.label(level)+"，"+text : "有一条提醒到时间了，请查看手机。";
@@ -153,8 +178,6 @@ public class Mic extends Service {
         if(i==null || "stop".equals(i.getAction())) {stopSelf();return START_NOT_STICKY;}
         if(active) return START_NOT_STICKY;
         usingHeadset=i.getBooleanExtra("headset",false);
-        lastWakeAt=0;
-        wakeLabel="";
         String mode=i.getStringExtra("mode");
         if(mode==null){stopSelf();return START_NOT_STICKY;}
         assistantMode="assist-full/3".equals(mode) || "assist-both/3".equals(mode) || "assist/3".equals(mode) || "assist-ai/3".equals(mode) || "assist-auto/3".equals(mode);
@@ -197,7 +220,15 @@ public class Mic extends Service {
         getSharedPreferences("choices",MODE_PRIVATE).edit().remove("nextListeningMode").apply();
         lock=getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Secretary:Mic");
         lock.acquire(86410000L);
-        if(usingHeadset)device=new LiveHeadset(this);
+        if(usingHeadset){
+            HeadsetStandby.Link standby=HeadsetStandby.take();
+            if(standby==null){
+                problem("耳麦待机连接已断开，请先重新连接。");
+                stopSelf();
+                return START_NOT_STICKY;
+            }
+            device=new LiveHeadset(this,standby);
+        }
         if(cloud) setupVoice();
         new Thread(()->capture(mode,cloud),"capture").start();
         return START_NOT_STICKY;
@@ -235,17 +266,16 @@ public class Mic extends Service {
         speak(text,false);
     }
     private void speak(String text,boolean quiet) {
+        noticeId=null;
         if(finished || leaving || !ready || engine==null) return;
         muteUntil=SystemClock.elapsedRealtime()+1100;
         if(device!=null ? !device.speak(engine,text,quiet) :
                 engine.speak(text,TextToSpeech.QUEUE_FLUSH,null,"answer")==TextToSpeech.ERROR)
             log("本地播报不可用，请看文字");
     }
-    private void confirmWake(int id,String source) {
+    private void confirmWake(int id) {
         if (finished || leaving || !cloudMode || id<=lastWake) return;
         lastWake=id;
-        wakeLabel="手机按键".equals(source)?"按键已唤醒":"手机（旧版，来源未区分）".equals(source)?"已唤醒":"语音已唤醒";
-        lastWakeAt=SystemClock.elapsedRealtime();
         SpeechLog.beginRound(this,recordMode);
         ui.post(()->{
             if(!finished && Assistant.draft==null && !Assistant.sending) Assistant.clear();
@@ -339,7 +369,7 @@ public class Mic extends Service {
                 if(mic.getRecordingState()!=AudioRecord.RECORDSTATE_RECORDING) throw new IOException("Mic denied");
             }
             if(finished) return;
-            capturing=device==null;
+            capturing=false;
             running=this;
             if (assistantMode) log("assist-full/3".equals(mode) ? "完整聆听 · 备份状态和费用请在电脑查看" : "assist-both/3".equals(mode) ?
                 "后台 AI 整理和本轮长期记忆筛选已开启" : "assist-auto/3".equals(mode) ?
@@ -392,8 +422,7 @@ public class Mic extends Service {
             byte[] frame=new byte[3200];
             while(!finished){
                 if(device!=null){
-                    device.read(frame);
-                    capturing=true;
+                    device.read(frame,cuePlaying);
                 }else{
                     int offset=0;
                     while(offset<frame.length && !finished){
@@ -416,9 +445,16 @@ public class Mic extends Service {
                     }
                 }
                 inputLevel=SpeechGate.level(frame,0);
+                capturing=true;
                 if(now<cueUntil) WakeTone.reduceEcho(frame);
                 boolean playing=device!=null ? device.playing() : ready && engine!=null && engine.isSpeaking();
-                if(privatePlayback && !playing && now>=muteUntil) privatePlayback=false;
+                String notice=noticeId;
+                if(notice!=null && (inChat || mediaHeld || !WechatNotice.locked(this)))cancelNotice(notice);
+                if(privatePlayback && !playing && now>=muteUntil &&
+                        (noticeId==null || device==null || !device.synthesizing())){
+                    privatePlayback=false;
+                    noticeId=null;
+                }
                 if(privatePlayback && playing) muteUntil=now+700;
                 if(privatePlayback) Arrays.fill(frame,(byte)0);
                 if(leaving && playing && !stopping){
@@ -453,8 +489,7 @@ public class Mic extends Service {
         }catch(AudioLink.Refused ex){
             if (!finished) problem(ex.getMessage());
         }catch(Exception | LinkageError ex){
-            if(!finished) problem(device==null?"聆听中断了，请检查网络和麦克风。":
-                "耳麦未连通或连接中断，已停止。请检查蓝牙和主板 USB。");
+            if(!finished) problem(device==null?"聆听中断了，请检查网络和麦克风。":device.problem());
         }finally{
             if(device!=null)device.close();
             if(echo!=null)echo.release();
@@ -577,7 +612,7 @@ public class Mic extends Service {
                             String caption=event.optString("display",event.getString("spoken"));
                             finalized=Math.max(finalized,clip);
                             // Keep the preview until Main binds the matching stored row.
-                            if(caption.trim().isEmpty())previews.remove(session+clip);
+                            if(ChatText.emptySpeech(caption))previews.remove(session+clip);
                             if(recordMode)SpeakerBook.receive(this,event.optJSONObject("speaker_book"));
                             SpeechLog.refineSpeakers(this,session,clip,event.optJSONArray("speaker_updates"),recordMode);
                             SpeechLog.caption(this,caption,recordMode,clip>0?session+clip:null,event.optString("source_uid"),
@@ -599,7 +634,7 @@ public class Mic extends Service {
                         continue;
                     }
                     if(!event.has("answer") && !msg.startsWith("转写 · ")) log(msg);
-                    if(event.has("wake_id")) confirmWake(event.optInt("wake_id"),event.optString("wake_source"));
+                    if(event.has("wake_id")) confirmWake(event.optInt("wake_id"));
                     if(event.has("answer") && !leaving){
                         String reply=event.getString("answer");
                         String spoken=event.optString("brief",reply);
@@ -621,7 +656,7 @@ public class Mic extends Service {
         reconnecting=false;
         AudioLink stream=link;
         if(stream!=null)new Thread(stream::close,"stop-link").start();
-        if (running==this) running=null;
+        if (running==this){running=null;WechatNotice.cancel();}
         speaking=manualCut=false;
         ready=false;
         ui.removeCallbacksAndMessages(null);

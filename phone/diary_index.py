@@ -160,12 +160,12 @@ class DiaryIndex:
             if ref["uid"] in self.excluded[date]:
                 return None
         row = by_id.get(ref["uid"])
-        if not row or row.stamp != at.strftime("%H:%M:%S"):
+        if not row or not row.useful or ("fact" in ref and not row.memorable) or row.stamp != at.strftime("%H:%M:%S"):
             return None
         raw = self.day.original(path, start, row)
         if digest(raw) != ref["hash"] or SECRET.search(raw):
             return None
-        return raw
+        return row.evidence(raw) or None
 
     def _heads(self):
         # Choose the latest revision before checking sources. Missing evidence

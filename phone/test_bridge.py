@@ -200,6 +200,89 @@ class PhoneTest(unittest.IsolatedAsyncioTestCase):
         _, w, ack = await self.connect("cloud", "no")
         self.assertEqual(ack, b"FAIL\n")
         w.close()
+
+    async def wechat_pair(self):
+        import base64
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from trusted_phone import TrustedPhone
+        if self.lab.phone is None:
+            self.lab.phone = TrustedPhone(self.path)
+            self.wx_key = ec.generate_private_key(ec.SECP256R1())
+            self.wx_pub = self.wx_key.public_key().public_bytes(
+                serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+            self.lab.phone.file.write_bytes(self.wx_pub)
+            self.lab.wechat.adapter = self.lab.wechat.key_file = self.lab.phone.file.resolve()
+        r,w,challenge = await self.connect("wechat/1","device/1")
+        self.assertTrue(challenge.startswith(b"secretary-device-v1 wechat/1 "))
+        proof = self.wx_key.sign(challenge.rstrip(),ec.ECDSA(hashes.SHA256()))
+        w.write(base64.b64encode(self.wx_pub)+b" "+base64.b64encode(proof)+b"\n")
+        await w.drain()
+        return r,w,await r.readline()
+
+    async def test_wechat_handoff(self):
+        service = self.lab.wechat
+        event = dict(id="a"*32, sender="虚构联系人", text="明天下午三点到图书馆门口见，记得带蓝色雨伞。", age=1000)
+        async def send():
+            r,w,ready = await self.wechat_pair()
+            self.assertEqual(ready,b"READY wechat/1\n")
+            w.write((json.dumps(event)+"\n").encode())
+            return r,w
+        with patch("wechat_broadcast.desktop",return_value=(81,601000)) as sample, \
+                patch.object(service,"invoke",return_value=event["text"]) as model:
+            r,w = await send()
+            reply = json.loads(await r.readline())
+            self.assertEqual(reply,dict(id=event["id"],speech=event["text"]))
+            w.write(b"LOCKED\n")
+            self.assertEqual(await r.readline(),b"PLAY\n")
+            w.write(b"QUEUED\n")
+            self.assertFalse(await r.readline())
+            w.close()
+            self.assertEqual(service.last,"headset_queued")
+            r,w = await send()
+            self.assertFalse(await r.readline())
+            self.assertEqual(service.last,"duplicate")
+            w.close()
+            sample.return_value=(81,600999)
+            event["id"]="b"*32
+            r,w=await send()
+            self.assertFalse(await r.readline())
+            self.assertEqual(service.last,"desktop_active")
+            w.close()
+            model.assert_called_once()
+            sample.return_value=(81,601000)
+            for key in "bcde":
+                event["id"]=key*32
+                r,w=await send()
+                self.assertTrue(await r.readline())
+                if key=="b":sample.return_value=(82,0)
+                if key=="c":self.lab.phone.generation+=1
+                w.write(b"SKIP\n" if key=="d" else b"LOCKED\n")
+                if key=="e":
+                    self.assertEqual(await r.readline(),b"PLAY\n")
+                    w.write(b"SKIP\n")
+                self.assertFalse(await r.readline())
+                self.assertIn(service.last,("interrupted","cancelled"))
+                sample.return_value=(81,601000)
+                w.close()
+            self.assertNotIn(event["text"],str(service.status()))
+            self.assertNotIn(event["sender"],str(service.status()))
+
+    async def test_wechat_skips(self):
+        with patch("wechat_broadcast.desktop",return_value=(42,599999)) as sample, \
+                patch.object(self.lab.wechat,"invoke",return_value="") as model:
+            r,w,ready=await self.wechat_pair()
+            self.assertEqual(ready,b"IDLE_REQUIRED\n")
+            w.close()
+            sample.return_value=(42,700000)
+            for age,expected in ((-1,"invalid"),(46000,"invalid"),(500,"filtered")):
+                r,w,ready=await self.wechat_pair()
+                self.assertEqual(ready,b"READY wechat/1\n")
+                w.write((json.dumps(dict(age=age,id="f"*32,sender="测试",text="嗯"))+"\n").encode())
+                self.assertFalse(await r.readline())
+                self.assertEqual(self.lab.wechat.last,expected)
+                w.close()
+            model.assert_called_once()
         await w.wait_closed()
         self.assertFalse(self.lab.busy)
 
@@ -425,6 +508,12 @@ class PhoneTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(msg["chimes"], 1)
                 release.set()
                 await asyncio.wait_for(question.wait(), 2)
+                # The server event precedes delivery of the last TLS record.
+                while True:
+                    msg = json.loads(await asyncio.wait_for(reader.readline(), 2))
+                    if "answer" in msg:
+                        self.assertEqual(msg["answer"], "测试短答")
+                        break
                 self.assertEqual(seen[0], [])
                 self.assertEqual(seen[1][-1]["content"], "听清我的第一句话了吗")
                 self.assertIn(lead + voice, seen[2])

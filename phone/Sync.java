@@ -31,7 +31,7 @@ final class Sync {
         dialog.show();
     }
 
-    private static String transfer(android.content.Context c,JSONObject item) throws Exception {
+    static String transfer(android.content.Context c,JSONObject item) throws Exception {
         boolean current=false;
         JSONArray all=new NoteStore(c).load();
         for (int i=0;i<all.length();i++) {

@@ -147,10 +147,14 @@ public class Reminder extends BroadcastReceiver {
                 return "请明确推迟多久。";
             at=task.has("at")?task.getLong("at"):now+seconds*1000;
         }
-        return respond(c,match,active(c,match),at);
+        return respond(c,match,active(c,match),at,task.optLong("seconds",0));
     }
 
     static synchronized String respond(Context c,String id,long fired,long at){
+        return respond(c,id,fired,at,0);
+    }
+
+    private static synchronized String respond(Context c,String id,long fired,long at,long interval){
         if(fired<=0 || fired!=active(c,id))return "这次提醒已处理。";
         long next=when(c,id),now=System.currentTimeMillis();
         if(at!=0){
@@ -159,8 +163,7 @@ public class Reminder extends BroadcastReceiver {
             if(!Preflight.notifications(c,"remind") || !allowed(c))return "请检查通知和闹钟权限，原提醒仍有效。";
             replace(c,id,at,rule(c,id),level(c,id),prefs(c).getLong("base."+id,fired));
             FollowUp.state(c,id,"snoozed");
-            return "本次已推迟到"+java.text.DateFormat.getDateTimeInstance(
-                java.text.DateFormat.SHORT,java.text.DateFormat.MEDIUM).format(new Date(at))+"。";
+            return "好的，"+ChatText.when(at,now,interval,"")+"再提醒你。";
         }
         if(next==0){
             prefs(c).edit().remove(id).remove("active."+id).remove("retry."+id).remove("count."+id).commit();

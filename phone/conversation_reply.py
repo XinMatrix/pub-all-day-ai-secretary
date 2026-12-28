@@ -122,6 +122,25 @@ def ambient_clause(raw, topic, field, items):
     return fragment
 
 
+def speech_digest(rows):
+    """Quote representative speech without assigning ambient words to the owner."""
+    quotes = []
+    for row in rows:
+        text = clean(row.excerpt).strip(" 。")
+        if not text or re.search(r"(?i)https?://|[a-f0-9]{24,}|\[|\]|(?:voice|diary|memory|task)/", text):
+            continue
+        # An evidence excerpt may end mid-sentence. Never read a partial tail.
+        if len(row.excerpt) >= 120:
+            text = re.sub(r"[^。！？!?]*$", "", text).rstrip("。")
+        if text:
+            quotes.append(text)
+    if not quotes:
+        return LONG
+
+    label = "记录里有这样几句，" if len(quotes) > 1 else "记录里有一句，"
+    return label + "，".join("「" + line + "」" for line in quotes) + "。"
+
+
 def digest(found, query):
     """Use already verified records. Never use an older revision to fill a current answer."""
     if found.status != "answered" or not found.evidence:
@@ -132,6 +151,8 @@ def digest(found, query):
     if not rows:
         return None
     reason = found.reason
+    if reason in ("speech", "day_said"):
+        return speech_digest(rows)
     if reason in ("plans", "tasks", "promises", "week_plan", "day_tasks", "day_plan"):
         # Keep due dates, grouping and status from the canonical schedule rendering.
         main = clean(found.text)
@@ -154,10 +175,7 @@ def digest(found, query):
         if not fragment:
             continue
         if row.kind in ("voice", "memory"):
-            if reason in ("speech", "day_said"):
-                fragment = "当时的原话是，" + fragment
-            else:
-                fragment = spoken_clause(fragment, observed=row.kind == "voice" and row.state == "observed")
+            fragment = spoken_clause(fragment, observed=row.kind == "voice" and row.state == "observed")
         if row.kind == "task" and row.due:
             fragment = row.due.strftime("%m月%d日 %H:%M，") + fragment
         fragment = STATE.get(row.state, "") + fragment

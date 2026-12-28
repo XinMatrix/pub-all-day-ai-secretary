@@ -328,8 +328,10 @@ def read_day(day, owner, path, date, links):
                 raise ValueError("Mismatched time")
             at = dt.datetime.combine(date, dt.time.fromisoformat(stamp))
             label = "excluded" if entry.uid in excluded else ""
-            text = json.loads(raw)
+            text = entry.evidence(json.loads(raw)) if entry.memorable else ""
             asking = entry.kind == "提问"
+            if not label and entry.value in ("raw", "recap"):
+                continue
             if (entry.title == "未提取" or SECRET.search(text) or label not in ("", "self")
                     or asking and entry.source != "对话"):
                 text = ""
@@ -366,9 +368,9 @@ class Layers:
                 selected[date] = ({r.uid: r for r in entries}, start, excluded(self.owner, date))
             by_id, start, blocked = selected[date]
             row = by_id.get(uid)
-            if not row or uid in blocked or row.kind == "提问" or row.title == "未提取":
+            if not row or not row.memorable or uid in blocked or row.kind == "提问" or row.title == "未提取":
                 return False
-            original = day.original(path, start, row)
+            original = row.evidence(day.original(path, start, row))
             match = next((t for t in self.days[path][1] if t.row.cite.startswith(
                 f"[voice/voice-{date_text}-{uid}@")), None)
             if not match or match.row.quote != original or row.stamp != match.row.at.strftime("%H:%M:%S"):

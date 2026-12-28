@@ -340,7 +340,14 @@ final class SpeechLog {
                     head=NoteStore.speechPage(c,next--).load();
                     remaining=head.length();
                 }
-                if(remaining>0)older.add(head.getJSONObject(--remaining));
+                if(remaining>0){
+                    JSONObject row=head.getJSONObject(--remaining);
+                    // Filter only the reading view, including older encrypted pages.
+                    // Typed messages, replies and the original audio stay intact.
+                    if(!row.optBoolean("answer") && (row.has("raw") || row.has("caption"))
+                            && ChatText.emptySpeech(row.optString("text")))continue;
+                    older.add(row);
+                }
             }
             if(older.isEmpty())return;
             JSONArray expanded=new JSONArray();

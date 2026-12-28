@@ -51,10 +51,47 @@ public final class HeadsetDeviceTest {
         }
         check(sound.sent(ticket));
         check(notes==9);
+        byte[] buffered=new byte[640*3];
+        for(int i=0;i<buffered.length;i+=2)buffered[i+1]=4;
+        sound.begin(16000,1);
+        sound.add(buffered);
+        sound.finish();
+        sound.setGain(-12);
+        byte[] soft=sound.take();
+        check(sample(soft,0)==0 && sample(soft,200)==257);
+        sound.setGain(0);
+        byte[] normal=sound.take();
+        check(sample(normal,0)==257 && sample(normal,200)==1024);
+        sound.setGain(6);
+        byte[] loud=sound.take();
+        check(sample(loud,0)==1024 && sample(loud,200)==2043 && sample(loud,319)==0);
+        noise();
         sound.begin(16000,1);
         sound.add(new byte[3200]);
         sound.stop();
         check(sound.resetNeeded() && sound.take()==null);
         System.out.println("PASS 1400 full-duplex packets, sequencing, 24k stereo, 16k mono, chime and stop");
+    }
+    private static int sample(byte[] p,int j){return (p[j*2]&255)+(p[j*2+1]<<8);}
+    private static void noise()throws Exception{
+        HeadsetSound s=new HeadsetSound(20);
+        byte[] in=new byte[640*12];
+        Random r=new Random(73);
+        for(int i=0;i<in.length/2;i++){
+            int v=i<1600?r.nextInt(65)-32:(int)(24000*Math.sin(i*0.225));
+            in[2*i]=(byte)v;in[2*i+1]=(byte)(v>>8);
+        }
+        s.begin(16000,1);s.add(in);s.finish();
+        int noise=0,peak=0;
+        for(int j=0;j<12;j++){
+            byte[] out=s.take();
+            for(int i=0;i<320;i++){
+                int v=Math.abs(sample(out,i));
+                if(j<5)noise=Math.max(noise,v);
+                else peak=Math.max(peak,v);
+            }
+        }
+        check(noise<=30 && peak>14000 && peak<=20000);
+        System.out.println("Synthetic +20 dB: noise peak 320 -> "+noise+", loud peak "+peak);
     }
 }

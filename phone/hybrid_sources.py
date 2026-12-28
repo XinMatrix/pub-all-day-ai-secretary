@@ -9,8 +9,10 @@ def voice_record(date, entry, raw, revision=1):
     """Use a single DayBook directory entry and its verified timestamped source."""
     from day_book import MEALS
 
-    if entry.kind == "提问" or entry.title == "未提取":
+    if not entry.useful or entry.kind == "提问" or entry.title == "未提取":
         return None
+    if entry.value:
+        raw = entry.excerpt
     at = dt.datetime.combine(date, dt.time.fromisoformat(entry.stamp))
     state = {"安排": "confirmed", "待定": "tentative", "取消": "cancelled", "待确认": "tentative"}.get(
         entry.kind, "observed"

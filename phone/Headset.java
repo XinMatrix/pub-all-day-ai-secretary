@@ -14,9 +14,9 @@ import javax.net.ssl.SSLSocket;
 
 /** Select an audio device without starting capture. */
 public final class Headset extends LocalPage {
-    private TextView state,level;
+    private TextView state;
     private Button ask,check,stop;
-    private SeekBar gain;
+    private SeekBar gain,input;
     private Thread worker;
     private BoardGatt active;
     private boolean permissionPending;
@@ -25,36 +25,45 @@ public final class Headset extends LocalPage {
         super.onCreate(bundle);
         label(column,"耳麦中继",26);
         label(column,"主板通过蓝牙连接手机，测试时用 USB 连着电脑。",14);
-        LinearLayout box=card("选择收音和播放设备","选择后返回设置，退出设置再点「开始聆听」。只在本次打开应用期间有效。");
-        state=label(box,"选择设备不会开麦",16);
+        LinearLayout box=card("收音和播放设备","耳麦由应用直接连接，可能不会显示在系统耳机列表。点主页「开始聆听」或初始设置里的「测试」才会打开耳麦。");
+        state=label(box,HeadsetStandby.ready()?"蓝牙耳麦已连接，未开麦":"选择设备不会开麦",16);
         ask=button(box,"使用蓝牙耳麦板",v->begin(true));
         tint(ask,ACCENT,DARK);
         stop=button(box,"停止",v->cancel());
         check=button(box,"只检查连接",v->begin(false));
         button(box,"使用手机麦克风和扬声器",v->choose(false));
-        label(box,"可以直接说唤醒词，或在主页点「按键唤醒」。耳机线控尚未接入。",13);
-        LinearLayout audio=card("耳机音量","控制下一次聆听的双响和回答，不改变麦克风收音。硬件保持原档。");
-        level=label(audio,"",16);
-        gain=new SeekBar(this);
+        LinearLayout audio=card("耳机音量","调节双响和回答的音量。请从低音量开始。");
+        gain=slider(this,audio,"gain",-12,20,-12);
+        LinearLayout capture=card("麦克风收音","小声时自动放大，靠近说话时减少增益。调高上限也可能放大环境声。");
+        input=slider(this,capture,"micGain",0,18,HeadsetInput.DEFAULT_DB);
+        busy(false);
+    }
+    static SeekBar slider(LocalPage page,LinearLayout box,String key,int min,int max,int initial){
+        final TextView level=page.label(box,"",16);
+        SeekBar bar=new SeekBar(page);
         android.content.res.ColorStateList color=android.content.res.ColorStateList.valueOf(android.graphics.Color.parseColor(ACCENT));
-        gain.setProgressTintList(color);
-        gain.setThumbTintList(color);
-        gain.setMax(32);
-        audio.addView(gain,-1,dp(48));
-        gain.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+        bar.setProgressTintList(color);
+        bar.setThumbTintList(color);
+        bar.setMax(max-min);
+        box.addView(bar,-1,page.dp(48));
+        boolean mic="micGain".equals(key);
+        bar.setContentDescription(mic?"麦克风自动增益上限":"耳机音量");
+        SeekBar.OnSeekBarChangeListener change=new SeekBar.OnSeekBarChangeListener(){
             public void onStartTrackingTouch(SeekBar v){}
             public void onStopTrackingTouch(SeekBar v){}
             public void onProgressChanged(SeekBar v,int value,boolean user){
-                level.setText("软件增幅  "+(value>12?"+":"")+(value-12)+" dB");
-                if(user) getSharedPreferences("headset",0).edit().putInt("gain",value-12).apply();
+                int db=value+min;
+                level.setText(mic && db==0?"自动增益已关闭":(mic?"自动增益上限  ":"播放增益  ")+(db>0?"+":"")+db+" dB");
+                if(user) page.getSharedPreferences("headset",0).edit().putInt(key,db).apply();
             }
-        });
-        gain.setProgress(getSharedPreferences("headset",0).getInt("gain",-12)+12);
-        if(level.length()==0) level.setText("软件增幅  −12 dB");
-        busy(false);
+        };
+        bar.setProgress(page.getSharedPreferences("headset",0).getInt(key,initial)-min);
+        change.onProgressChanged(bar,bar.getProgress(),false);
+        bar.setOnSeekBarChangeListener(change);
+        return bar;
     }
     private void busy(boolean running) {
-        ask.setEnabled(!running);check.setEnabled(!running);gain.setEnabled(!running);
+        ask.setEnabled(!running);check.setEnabled(!running);gain.setEnabled(!running);input.setEnabled(!running);
         stop.setVisibility(running?android.view.View.VISIBLE:android.view.View.GONE);
         if(running)getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -63,7 +72,7 @@ public final class Headset extends LocalPage {
         setResult(RESULT_OK,new android.content.Intent().putExtra("headset",headset));
         finish();
     }
-    private static String[] permissions(){
+    static String[] permissions(){
         return Build.VERSION.SDK_INT>=31 ?
             new String[]{Manifest.permission.BLUETOOTH_SCAN,Manifest.permission.BLUETOOTH_CONNECT} :
             new String[]{Manifest.permission.ACCESS_FINE_LOCATION};
@@ -81,6 +90,9 @@ public final class Headset extends LocalPage {
     }
     private void begin(boolean speak){
         if(worker!=null || permissionPending)return;
+        if(!speak && (HeadsetStandby.ready() || HeadsetStandby.busy())){
+            state.setText(HeadsetStandby.status());return;
+        }
         if(Mic.active || Mic.capturing || Mic.reconnecting){state.setText("请先结束手机聆听。");return;}
         if(!granted(this)){
             permissionPending=true;

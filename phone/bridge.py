@@ -21,9 +21,11 @@ from pathlib import Path
 
 import aiohttp
 import skills80
+import information_value
 import transcript_polish as polish
 import cloud_link
 import app_update
+from wechat_broadcast import WechatBroadcast
 from voice_codec import QuietDecoder
 from traffic import VoiceUsage
 from day_book import DayBook, SourceTimes
@@ -207,6 +209,7 @@ class Lab:
         self.secretary = None
         self.agent = None
         self.release = None
+        self.wechat = WechatBroadcast(os.environ.get("SECRETARY_WECHAT_ADAPTER"))
         self.updating = False
         self.lan_ready = False
         self.operations = collections.Counter()
@@ -256,7 +259,7 @@ class Lab:
         with (self.root / "events.log").open("a", encoding="utf-8") as stream:
             stream.write(entry + "\n")
 
-    def enqueue_index(self, mode, row, text, stamp):
+    def enqueue_index(self, mode, row, text, stamp, review=None):
         # The computer owns these jobs. A new wake, chat exit or reconnect does not
         # cancel already authorized work. No old audio or entire journals are replayed.
         if (mode not in (b"assist-ai/3", b"assist-both/3") or not self.day
@@ -272,13 +275,18 @@ class Lab:
         async def run():
             self.cloud_session(True)
             try:
+                grounded = text
+                if review is not None:
+                    value, grounded = await asyncio.shield(review)
+                    if value not in ("memory", "recap"):
+                        return
                 async with self.index_slots:
                     if self.phone.generation != epoch or time.monotonic()-queued > 120:
                         return
                     timeout = aiohttp.ClientTimeout(total=20, connect=5)
                     async with aiohttp.ClientSession(timeout=timeout, trust_env=False) as client:
                         enabled = getattr(getattr(self, "research", None), "archive_rag", False)
-                        info = await skills80.organize(client, self.key, text, self.usage, token_counts,
+                        info = await skills80.organize(client, self.key, grounded, self.usage, token_counts,
                                                        stamp if enabled else None)
                     # Allow concurrent inference but commit annotations in capture order.
                     if enabled and previous and not previous.done():
@@ -290,6 +298,7 @@ class Lab:
                         try:
                             result = await asyncio.to_thread(self.day.annotate_guarded, stamp, row.uid, info[:3])
                             if (enabled and len(info) == 4 and result.get("applied")
+                                    and (review is None or value == "memory")
                                     and self.phone.generation == epoch):
                                 index = DiaryIndex(self.day, owner_id(self.phone))
                                 await asyncio.to_thread(index.append, stamp, row.uid, text,
@@ -392,7 +401,7 @@ class Lab:
             return web_answer.result("这个姓名有歧义。请补充部门或身份，或明确更正原关系。原记忆没有改动。")
         return None
 
-    async def run_task(self, task, *, refs=None):
+    async def run_task(self, task, *, refs=None, current_voice=""):
         if task["action"] in ("schedule", "event_alarm"):
             return web_answer.result("没有对应的日记记录，未修改日程。")
         if task["action"] == "archive":
@@ -407,6 +416,8 @@ class Lab:
                     if "view" in task:
                         from archive_request import filters
                         options["scope"] = filters(task)
+                        if current_voice and task["view"] == "speech":
+                            options["scope"]["exclude_uid"] = current_voice
                     if refs is not None:
                         options["refs"] = refs
                     reply = await asyncio.to_thread(
@@ -774,6 +785,12 @@ class Lab:
                 writer.write(b"OFF\n")  # Legacy single-question client must update.
                 await writer.drain()
                 return
+            if self.phone and mode == b"wechat/1":
+                generation = self.phone.generation
+                await self.wechat.accept(reader, writer, lambda: (
+                    generation == self.phone.generation and not self.stop.is_set()
+                    and not self.metrics.get("chat_active") and not self.metrics.get("chat_busy")))
+                return
             if self.phone and mode == b"alarm-revisions/1":
                 import reminder_plan
                 owner, generation = owner_id(self.phone), self.phone.generation
@@ -939,6 +956,9 @@ class Lab:
         if full:
             assistant_mode = b"assist-both/3"
         day = self.day if assistant_mode in DAY_MODES and record else None
+        review_session = (information_value.Session(self, token_counts)
+                          if day and assistant_mode in (b"assist-both/3", b"assist-ai/3", b"assist-auto/3")
+                          else None)
         captions = assistant_mode in DAY_MODES or assistant_mode in (b"assist/2", b"assist-auto/2", b"talk/2")
         sparse = isinstance(decoder, QuietDecoder)
         self.metrics.update(silent=0, local_wakes=0, codec="Opus" if decoder else "PCM", audio_bytes=0)
@@ -1029,7 +1049,7 @@ class Lab:
         clarification = Followup()
         passive_jobs = set()
 
-        async def ambient(client, text, epoch, number, shown):
+        async def ambient(client, text, epoch, number, shown, review):
             try:
                 edits = [] if captions else None
                 result = await skills80.reason(client, self.key, [{"role": "user", "content": text}],
@@ -1037,6 +1057,16 @@ class Lab:
                 # Key revisions to the original clip even after a subsequent phrase.
                 if edits and shown == polish.light(text) and epoch == generation:
                     await send(dict(text="转写已整理", revise=edits[-1], clip_id=number))
+                if isinstance(result, dict) and review_session:
+                    if review is None:
+                        return
+                    value, quote = await asyncio.shield(review)
+                    if value != "memory" or not review_session.current():
+                        return
+                    if quote != text:
+                        # Never persist the rejected parts or ungrounded tags from a mixed utterance.
+                        result = await skills80.reason(client, self.key, [{"role":"user","content":quote}],
+                                                       True, self.usage, token_counts)
                 if isinstance(result, dict) and epoch == generation and not chat.active:
                     await send({"assistant": await self.run_task(result)})
             except Exception:
@@ -1108,11 +1138,19 @@ class Lab:
                     # The caption arrives before journaling. Reserve the same identity for both.
                     source_uid = secrets.token_hex(8) if day else None
                     journal_uid = source_uid
+                    review = None
 
                     async def add_entry(*args, **kwargs):
-                        nonlocal journal_uid
+                        nonlocal journal_uid, review
                         uid, journal_uid = journal_uid, None
-                        return await asyncio.to_thread(day.record, *args, uid=uid, **kwargs)
+                        # Explicit schedule actions have their own validated transaction.
+                        assess = review_session is not None and not kwargs.get("annotated")
+                        row = await asyncio.to_thread(day.record, *args, uid=uid, review=assess, **kwargs)
+                        if assess:
+                            review = review_session.add(row, args[0], stamp, speaker)
+                        elif review_session and speaker != "different":
+                            review_session.observe(args[0], stamp, speaker)
+                        return row
 
                     semantic = bool(research and getattr(research, "archive_rag", False))
                     pending_diary = None
@@ -1203,7 +1241,7 @@ class Lab:
                         if not messages:
                             if speaker != "different" and assistant_mode in (b"assist-auto/1", b"assist-auto/2", b"assist-auto/3", b"assist-both/3") and not chat.active:
                                 if len(passive_jobs) < 2:
-                                    job = asyncio.create_task(ambient(client, text, turn, clip_id, displayed))
+                                    job = asyncio.create_task(ambient(client, text, turn, clip_id, displayed, review))
                                     passive_jobs.add(job)
                                     job.add_done_callback(passive_jobs.discard)
                                 else:
@@ -1238,7 +1276,9 @@ class Lab:
                                 question = (decision is None or isinstance(decision, dict) and
                                             decision.get("action") in ("archive", "agenda", "recall", "personal", "phone"))
                                 try:
-                                    marked = isinstance(decision, dict) and decision.get("action") in ("schedule", "event_alarm", "remember")
+                                    marked = isinstance(decision, dict) and (
+                                        decision.get("action") in ("schedule", "event_alarm") or
+                                        (decision.get("action") == "remember" and not review_session))
                                     row = await add_entry(raw, prompt, True, stamp,
                                                                   speech_only=question, annotated=marked)
                                     if isinstance(decision, Decision) and decision.action == "reply":
@@ -1264,10 +1304,20 @@ class Lab:
                         if decision["action"] in ("schedule","event_alarm"):
                             result = await self.record_plan(decision, text, stamp, row)
                         elif decision["action"] == "archive":
-                            result = await self.run_task(decision, refs=refs)
+                            result = await self.run_task(decision, refs=refs, current_voice=row.uid if row else "")
                         else:
                             blocked = None
-                            if (semantic and row and decision["action"] == "remember"
+                            if review_session and decision["action"] == "remember":
+                                value, evidence = await asyncio.shield(review) if review else ("wait", "")
+                                if turn != generation or not review_session.current():
+                                    return None
+                                fact = decision.get("fact")
+                                if value != "memory" or (fact and (fact["subject"] not in evidence
+                                                                  or fact["value"] not in evidence)):
+                                    blocked = web_answer.result("这条还不能确认为长期记忆，本次没有写入。")
+                                else:
+                                    decision = dict(decision, text=evidence)
+                            if (not blocked and semantic and row and decision["action"] == "remember"
                                     and decision.get("fact") and not decision.get("ambient")):
                                 try:
                                     blocked = await self.record_fact(decision, text, stamp, row)
@@ -1332,6 +1382,8 @@ class Lab:
                                 await progress("unclear", "没听清，请再说一次", error=True, clip_id=clip_id)
                             else:
                                 if answer:
+                                    if review_session:
+                                        review_session.reply(answer, stamp)
                                     self.metrics.update(voice_status="已回答", voice_error="")
                                 await emit(text, answer)
                         if path and text.startswith("转写 · "):
@@ -1357,7 +1409,7 @@ class Lab:
                             try:
                                 row = await add_entry(raw, raw, False, stamp, speech_only=speaker=="different")
                                 if speaker != "different":
-                                    self.enqueue_index(assistant_mode, row, raw, stamp)
+                                    self.enqueue_index(assistant_mode, row, raw, stamp, review)
                             except Exception:
                                 self.note("日记不可用，未写入明文")
                     try:
@@ -1650,6 +1702,7 @@ class Lab:
                     counts = {"unavailable": True}
             return web.json_response({"personal": bool(self.phone), "relay": bool(self.relay_address),
                                       "alarm_receipts": counts,
+                                      "wechat": self.wechat.status(),
                                       "agent": self.agent.diagnostics() if self.agent else None,
                                       "version": self.release["name"] if self.release else "",
                                       "updating": self.updating, "lan": self.lan_ready, "install": time.monotonic() - self.started < 3600,
@@ -2086,6 +2139,7 @@ def main(meter=None):
     from memory_store import MemoryStore
     memory = MemoryStore(args.memory_dir) if args.memory_dir else None
     lab = Lab(args.work, key, archive, meter, memory, personal=args.personal)
+    lab.wechat.key_file = args.key_file
     if args.action_audit:
         from action_audit import AuditLog
         lab.desk.audit = AuditLog(args.action_audit)

@@ -69,6 +69,7 @@ final class BoardGatt extends BluetoothGattCallback implements AutoCloseable {
         if(closed) throw new IOException("已取消");
     }
     String error(String fallback){return failure!=null?failure:fallback;}
+    boolean healthy(){return !closed && failure==null;}
     @Override public void onConnectionStateChange(BluetoothGatt g,int result,int state) {
         if(state==BluetoothProfile.STATE_CONNECTED) event("connected",result);
         else if(state==BluetoothProfile.STATE_DISCONNECTED) fail("主板蓝牙已断开。");
@@ -105,12 +106,15 @@ final class BoardGatt extends BluetoothGattCallback implements AutoCloseable {
         try {
             scanner.startScan(Collections.singletonList(filter),new ScanSettings.Builder()
                 .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),scan);
-            await(true,"found",10);
+            try {await(true,"found",12);}
+            catch(IOException ex){throw new IOException(error("没有搜到耳麦板，请确认手机蓝牙已开、主板在附近。"));}
         } finally {scanner.stopScan(scan);}
         status("正在连接耳麦板…");
         gatt=found.connectGatt(context,false,this,BluetoothDevice.TRANSPORT_LE);
         await(gatt!=null,"connected",9);
-        await(mtu>=87 || gatt.requestMtu(185),"mtu",5);
+        // Some Android stacks already report the negotiated MTU on connection.
+        if(mtu==0)await(gatt.requestMtu(185),"mtu",5);
+        else await(true,"mtu",5);
         if(mtu<87) throw new IOException("蓝牙数据包长度不足。");
         await(gatt.discoverServices(),"services",6);
         BluetoothGattService service=gatt.getService(SERVICE);
