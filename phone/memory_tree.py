@@ -1,8 +1,11 @@
 """Derived five-level archive. The caller supplies a fresh, owner-scoped snapshot."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 import hashlib
 import json
+import math
 import unicodedata
+
+from hybrid_memory import words
 
 
 def key(value):
@@ -38,6 +41,9 @@ class Archive:
         self.entries = saved["entries"] = {
             k: item for k, item in saved.get("entries", {}).items()
             if k in self.rows and item["version"] == key(self.rows[k])}
+        # A cue is inferred search material, not a label for display or evidence.
+        # Freeze the previous index, including cues, for this decision.
+        self.cues = {uid: item.get("cue", "") for uid, item in self.entries.items()}
         self.links = {}
         self.nodes = {"": ()}
         self.members = defaultdict(dict)
@@ -98,7 +104,8 @@ class Archive:
         limit = 18 if routine else 54
         self.saved["branch_cursor"] = offset + limit//2
         choices = list(dict.fromkeys([k for k in branches if k in focus][:limit//2] + branches))
-        return dict(total=len(order), pending=len(pending), to_file=self.offered,
+        return dict(total=len(order), outside=len(self.rows.keys() - visible.keys()),
+                    pending=len(pending), to_file=self.offered,
                     branches={n: [self.nodes[n], len(self.members[n])] for n in choices[:limit]})
 
     def apply(self, proposals):
@@ -124,6 +131,9 @@ class Archive:
                 invalid.add(uid)
                 continue
             entry = updates.setdefault(uid, dict(version=key(self.rows[uid]), start=text.index(quote), paths=[]))
+            cue = item.get("cue")
+            if self.clean(cue) and len(cue) <= 120:
+                entry["cue"] = cue.strip()
             for path in paths:
                 if path not in entry["paths"]:
                     entry["paths"].append(path)
@@ -143,6 +153,35 @@ class Archive:
                 indirect.append(uid)
         yield from indirect
 
+    def associations(self, question, queries, visible, anchor):
+        """Local, query-specific word overlap. Frequent fragments carry less weight."""
+        focus = {t for phrase in queries for t in words(phrase) if len(t) > 1}
+        # Paraphrases sometimes lose the actual entity. Reuse the chosen
+        # original only after the model has independently opted to look back.
+        if isinstance(anchor, str) and anchor in visible and anchor in self.rows:
+            focus.update(t for t in words(self.rows[anchor]["text"][:480]) if len(t) > 1)
+        terms = focus | {t for t in words(question) if len(t) > 1}
+        if not terms:
+            return []
+        candidates, counts = {}, Counter()
+        for uid in reversed(self.rows):
+            if uid in visible:
+                continue
+            row = self.rows[uid]
+            labels = (" ".join(" ".join(self.nodes[n]) for n in self.links[uid])
+                      if uid in self.cues else "")
+            fragments = terms.intersection(words(" ".join((row["text"], labels, self.cues.get(uid, "")))))
+            counts.update(fragments)
+            # One accidental overlapping pair is too weak. Direct phrases have
+            # their own independent retrieval stream, including short names.
+            # Question wording can rank a match, but generic question fragments
+            # should not manufacture one when the model supplied specific probes.
+            if len(fragments & (focus or terms)) > 1:
+                candidates[uid] = fragments
+        n = len(self.rows.keys() - visible)
+        weights = {t: math.log1p((n - df + .5) / (df + .5)) for t, df in counts.items()}
+        return sorted(candidates, key=lambda k: -math.fsum(weights[t] for t in candidates[k]))
+
     def retrieve(self, lookup, visible):
         """Interleave keyword and branch hits, then follow shared leaves by one hop."""
         if not isinstance(lookup, dict):
@@ -150,7 +189,11 @@ class Archive:
         def strings(name):
             values = lookup.get(name)
             return [v for v in values[:6] if isinstance(v, str) and v.strip()] if isinstance(values, list) else []
-        streams = [self.matches(q) for q in strings("queries")]
+        queries = [q.strip() for q in strings("queries") if len(q) <= 120 and self.clean(q)]
+        streams = [self.matches(q) for q in queries]
+        question = lookup.get("question")
+        if self.clean(question) and len(question) <= 180:
+            streams.insert(0, iter(self.associations(question, queries, visible, lookup.get("anchor"))))
         branches = [k for k in strings("branches") if k in self.members]
         streams.extend(iter(reversed(self.members[k])) for k in branches)
         hits, bridges = {}, {}
@@ -160,7 +203,7 @@ class Archive:
                     for n in self.links[uid]:
                         # The same event may join two topics. Read other events in
                         # the linked topic, without treating co-membership as proof.
-                        if uid in self.entries:
+                        if uid in self.cues:
                             topic = key(self.nodes[n][:2])
                             if topic not in branches:
                                 bridges[topic] = None

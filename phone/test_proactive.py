@@ -889,6 +889,78 @@ class Advice(unittest.IsolatedAsyncioTestCase):
         rows[uid]["dialogue"] = "new-revision"
         self.assertNotIn(uid, pr.Archive(rows, saved, {"6"}, pr.clean).entries)
 
+    async def test_recall_keeps_entity_from_selected_source(self):
+        rows = {"L1": dict(source="前次", text="春山影院的走廊没有插座。"),
+                "L2": dict(source="本次", text="安排春山影院做直播。")}
+        tree = pr.Archive(rows, {}, set(), pr.clean)
+        question = dict(question="上一次场地有什么不便？", queries=["临时供电"])
+        self.assertEqual(tree.retrieve({}, {"L2"}), [])
+        self.assertEqual(tree.retrieve(question, {"L2"}), [])
+        self.assertEqual(tree.retrieve(dict(question, anchor="L2"), {"L2"}), ["L1"])
+
+    async def test_recall_context_cues_are_never_evidence(self):
+        rows = {"L1": dict(source="项目", text="还原屏幕颜色后再出样。"),
+                "L2": dict(source="记忆", text="后来去取了快递。")}
+        saved = {}
+        tree = pr.Archive(rows, saved, set(), pr.clean)
+        tree.hints(rows, set(rows), True)
+        cue = "对色时核实显示器校准"
+        req = dict(question="后来是否出现过偏差", queries=["校准 对色 失真"])
+        tree.apply([dict(id="L1", quote="屏幕颜色", area="项目", topic="打样", event="准备", cue=cue)])
+        self.assertEqual(tree.retrieve(req, {}), [])
+        tree = pr.Archive(rows, saved, set(), pr.clean)
+        self.assertEqual(tree.retrieve(req, {}), ["L1"])
+        self.assertEqual(tree.page(dict(query="校准"))["count"], 0)
+        self.assertNotIn(cue, str(tree.page({})))
+        self.assertNotIn(cue, str(tree.hints({}, set(), False)))
+        for change in ("suppressed", "uncertain", "revised"):
+            updated = {k: r.copy() for k, r in rows.items()}
+            if change == "uncertain":
+                updated["L1"]["uncertain"] = True
+            if change == "revised":
+                updated["L1"]["text"] = "改用实物样品。"
+            fresh = pr.Archive(updated, dict(saved), {"L1"} if change == "suppressed" else set(), pr.clean)
+            self.assertEqual(fresh.retrieve(req, {}), [])
+
+    async def test_quiet_can_recall_without_leaking_history_or_publishing_on_one_source(self):
+        rows = {"L1": dict(source="往事", text="借来的场地周五晚上不开放。"),
+                "L2": dict(source="现在", text="这次要定晚场。")}
+        async def trial(proof, changed, probe):
+            calls = []
+            async def ask(instruction, context):
+                calls.append(instruction)
+                if instruction == pr.DISCOVER:
+                    return dict(route="quiet")
+                if instruction == pr.RECALL:
+                    self.assertEqual(context["records"], {"L2": rows["L2"]})
+                    self.assertEqual(set(context), {"now", "records"})
+                    if isinstance(probe, Exception):
+                        raise probe
+                    return probe
+                if instruction == pr.REVIEW:
+                    self.assertEqual(context["recall"], dict(current=["L2"], found=["L1"], required=True))
+                    self.assertNotIn("queries", str(context))
+                    return dict(show=True, topic="晚场安排", advice="先问问这次晚上是否开放。",
+                                why="上次有时间限制。", against="场地可能不同。", check="以本次回复为准。",
+                                delivery="page", deep=False, proof=proof)
+                self.assertEqual(instruction, pr.CHECK)
+                return {"pass": True}
+            self.model.ask = ask
+            with patch.object(pr, "review_window", return_value=(len(rows["L2"]["text"]), 0)):
+                card, _ = await pr.deliberate(self.model, self.now, rows, [], {}, changed=changed, archive={})
+            return card, calls
+        req = dict(need=True, anchor="L2", question="当时场地有何限制？", queries=["场地"])
+        card, calls = await trial(["L2", "L1"], {"L2"}, req)
+        self.assertTrue(card)
+        self.assertEqual(calls, [pr.DISCOVER, pr.RECALL, pr.REVIEW, pr.CHECK])
+        for proof in (["L1"], ["L2"]):
+            card, calls = await trial(proof, {"L2"}, req)
+            self.assertIsNone(card)
+            self.assertNotIn(pr.CHECK, calls)
+        for probe in ({}, dict(req, need=False), dict(req, question=""), dict(req, anchor="L1"), ValueError("bad response")):
+            self.assertEqual(await trial([], {"L2"}, probe), (None, [pr.DISCOVER, pr.RECALL]))
+        self.assertEqual(await trial([], set(), req), (None, [pr.DISCOVER]))
+
     async def test_tree_reopens_unseen_original_before_review(self):
         records = {f"L{i:04}": dict(source="虚构日记", text=("例会记录"+str(i)).ljust(100,"。"))
                    for i in range(1200)}
