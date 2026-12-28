@@ -12,6 +12,7 @@ import aiohttp
 import cloud_link
 from memory_tree import Archive
 from memory_time import Timeline
+from memory_trail import TRACE, Trail
 import web_answer as web
 
 
@@ -129,7 +130,7 @@ goal:{id:本人目标依据,quote:连续原话},result:{id:实际效果或关键
 无目标依据就略过 worth。结合具体情况说人话，不打分，不指挥用户，也不要在 next 里另写矛盾建议。
 紧凑输出，理由、反例、动作和改判条件各用一句短话，引用只摘能支持判断的片段。避免在 notes 中重抄项目详情。
 优先保留重要变化和决策关口，其余可下次再看。总回复尽量控制在三千 token 内，务必闭合 JSON。"""
-TEMPORAL = """你只负责校对私人记忆的时效性。独立判断哪些过去的情况今天还能作为行动依据。time_links 仅是历史推测，须对照原件，可推翻。
+TEMPORAL = """你只负责校对私人记忆的时效性。若有 trail，先独立验证其中的联系是否成立，再按事件时间串起所有关键原件，包含中间转接、更正和后续恢复，保留足够的依据编号。相似无关的资料不要串在一起。独立判断哪些过去的情况今天还能作为行动依据。time_links 仅是历史推测，须对照原件，可推翻。
 把记录日、事件发生日、实际生效范围分开。按同一主体、用途、条件和适用时间比较。新记录可能只是回忆、转述或一次例外，不能只按录入先后覆盖。
 区别经历与现在的偏好。人仍认识、能找到、仍有相应权限、有意愿、已经同意这次帮忙是不同的事。资源归属、可借用窗口、适用对象和实际可用性分开看。
 有矛盾要找后续更正和相反证据，无近况不代表关系失效也不能认定可用。不能按固定天数决定失效。避免把计划当成已实现。
@@ -202,7 +203,7 @@ shared 是本人与人共同消费时的沟通意愿。区分原先答应的费�
 事后吐槽本身不用打扰。用户随口想的备选做法也要核实场地、关系和实际可行性。
 不按品类写死喜好，不一律选最便宜的，不因喜爱就劝花钱。留意最新更正，条件不足先核实。
 不复述财务档案与总额度，不向外发布。费用不明、币种不明或超过上限时不建议直接消费。"""
-REVIEW = FOLLOW + SPENDING + """若有 time_links，它们只是可能有错的线索。按原文、now 和行动预计发生时间逐项重核。不能只按记录先后覆盖，区别临时例外和长期变化、认识与能决定、曾拥有与目前可用。历史状态不等于今天能用。提到变更时引用关键变更原文。
+REVIEW = FOLLOW + SPENDING + """若有 trail，chain 标记待核原件，changes 是可能改变判断的原件。先独立确认身份、实际时间、适用范围和最新结果。遗漏关键变化或说不清是否同一对象就不能把往事当现状。若依赖这段历史，proof 必须包含 changes 中最后一个关键原件对应的段落。过去最后已知的状态可能已经有变化。未核实现状时，advice 本身要说清是哪次记录、出发或承诺前需要核实什么。若有 time_links，它们只是可能有错的线索。按原文、now 和行动预计发生时间逐项重核。不能只按记录先后覆盖，区别临时例外和长期变化、认识与能决定、曾拥有与目前可用。历史状态不等于今天能用。提到变更时引用关键变更原文。
 有 spending 时若提议支出，另给 cost_cny 为实际新增总支出数字，无法核实则不推荐购买。
 若只建议核实或无新增投入给 0。不凭空预设分摊、打折或免费替代，不擅自加上用户没提出的硬条件。你是独立复核者。先自己审视证据，主动推翻不成立的假设。比较不行动、替代办法、风险、
 现在说的收益和用户负担。反驳可以坦率，尊重本人取舍。识别举例、反问、已经解决、来源不独立、
@@ -860,7 +861,7 @@ async def deliberate(model, now, records, history, topics, *, due=(), recent=(),
     if projects is not None and (context["new_ids"] or not routine):
         sources, previous = project_sources(projects, records, visible, suppressed)
         context.update(project_sources=sources, previous_projects=previous)
-    tree = Archive(records, archive, suppressed, clean) if archive is not None else None
+    tree = await asyncio.to_thread(Archive, records, archive, suppressed, clean) if archive is not None else None
     timeline = Timeline(tree, now) if tree is not None else None
     if tree is not None:
         context["memory_tree"] = tree.hints(visible, changed, routine)
@@ -904,13 +905,19 @@ async def deliberate(model, now, records, history, topics, *, due=(), recent=(),
     initial = set(visible)
     recalled, anchors = set(), set()
 
-    def lookup(request):
+    probes = {}
+
+    async def lookup(request):
         if tree is None or not isinstance(request, dict) or tree.rows.keys() <= visible.keys():
             return
         anchor = request.get("anchor")
         if anchor is not None and (not isinstance(anchor, str) or anchor not in initial or anchor not in tree.rows):
             return
-        ids = tree.retrieve(request, visible)
+        if anchor and clean(request.get("question")) and len(request["question"]) <= 180:
+            qs = request.get("queries")
+            probes[anchor] = ([q for q in qs[:6] if clean(q) and len(q) <= 120]
+                               if isinstance(qs, list) else [])
+        ids = await asyncio.to_thread(tree.retrieve, request, visible)
         expand(ids, retrieved=True)
         hits = visible.keys() & set(ids)
         if hits:
@@ -918,14 +925,14 @@ async def deliberate(model, now, records, history, topics, *, due=(), recent=(),
             if anchor:
                 anchors.add(anchor)
 
-    lookup(plan.pop("lookup", None))
+    await lookup(plan.pop("lookup", None))
     expand(plan.get("read"))
     deep = plan.get("route") == "deep"
     if deep:
         counter = await model.ask(COUNTER, dict(now=context["now"], records=visible,
                                   past=history, directory=directory, hypothesis=plan,
                                   branches=menu.get("branches", {})))
-        lookup(counter.get("lookup"))
+        await lookup(counter.get("lookup"))
         expand(counter.get("read"))
         context["counter"] = counter.get("objection")
     elif (tree is not None and changed and not recalled and len(visible) == len(initial)
@@ -947,7 +954,31 @@ async def deliberate(model, now, records, history, topics, *, due=(), recent=(),
             if (isinstance(probe, dict) and probe.get("need") is True and isinstance(probe.get("anchor"), str)
                     and probe["anchor"] in fresh and clean(probe.get("question"))
                     and len(probe["question"]) <= 180):
-                lookup(probe)
+                await lookup(probe)
+    trail = {}
+    missing = set()
+    if probes and not tree.rows.keys() <= visible.keys():
+        # Search extends a question chosen by the model. No user-specific names,
+        # dates, negations or target record IDs are built into this walk.
+        index = await asyncio.to_thread(Trail, tree, timeline)
+        candidates = await asyncio.to_thread(index.candidates, probes, recalled,
+            [q for qs in probes.values() for q in qs], visible)
+        if candidates.keys() - visible.keys():
+            subject = {k: dict(source=visible[k]["source"], text=visible[k]["text"][:600]) for k in probes}
+            try:
+                choice = await model.ask(TRACE, dict(now=context["now"], current=subject, candidates=candidates))
+            except (ValueError, aiohttp.ClientError, asyncio.TimeoutError):
+                choice = {}
+            chosen, changes = await asyncio.to_thread(index.follow, choice, candidates, visible)
+            if chosen:
+                expand(changes + chosen, retrieved=True)
+                missing = set(chosen) - visible.keys()
+                anchors.update(probes)
+                recalled.update(k for k in chosen if k in visible)
+                trail = dict(chain=[k for k in chosen if k in visible],
+                             changes=[k for k in changes if k in visible])
+                context["trail"] = trail
+        del index
     # A hit on an old version also opens any linked changes, even if their
     # wording is entirely different. Do not wake a quiet review just for this.
     reconsider = False
@@ -956,11 +987,14 @@ async def deliberate(model, now, records, history, topics, *, due=(), recent=(),
         # Inspect actual changes independently of the filing and notification jobs.
         # Bound input, skip unchanged polls and never send uncertain/suppressed sources.
         if changed is None or changed or recalled:
-            sample = timeline.sample(visible, changed, recalled, anchors)
+            preferred = trail.get("changes", []) + trail.get("chain", [])
+            sample = timeline.sample(visible, changed, recalled, anchors, preferred=preferred)
             if sample and (len(sample) > 1 or plan.get("route") in ("check", "deep")):
                 try:
-                    report = await model.ask(TEMPORAL, dict(now=context["now"], records=sample,
-                                             time_links=timeline.view(sample)[:12]))
+                    payload = dict(now=context["now"], records=sample, time_links=timeline.view(sample)[:12])
+                    if trail:
+                        payload["trail"] = {k: [uid for uid in v if uid in sample] for k, v in trail.items()}
+                    report = await model.ask(TEMPORAL, payload)
                 except (ValueError, aiohttp.ClientError, asyncio.TimeoutError):
                     report = {}
                 if isinstance(report, dict):
@@ -1032,6 +1066,9 @@ async def deliberate(model, now, records, history, topics, *, due=(), recent=(),
         cited = {p["id"] for p in card["proof"]}
         if (recall_only or cited & recalled) and (cited.isdisjoint(recalled) or cited.isdisjoint(current)):
             # Retrieval alone must never turn an unrelated old fact into a notification.
+            return None, delay
+        if cited & recalled and (missing or (trail.get("changes") and trail["changes"][-1] not in cited)):
+            # Never publish a remembered conclusion with its material change missing.
             return None, delay
         timing = timeline.check(cited, {s["origin"] for s in spans.values()} & local) if timeline else None
         if reconsider and not timing and not searches and not recalled and plan.get("route") == "quiet":

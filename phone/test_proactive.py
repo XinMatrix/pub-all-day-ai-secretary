@@ -1001,6 +1001,65 @@ class Advice(unittest.IsolatedAsyncioTestCase):
         card, _ = await pr.deliberate(self.model, self.now, records, [], {}, archive={"cursor": 50})
         self.assertIsNone(card)
 
+    def test_trail_reaches_other_folders_without_trusting_their_titles(self):
+        records = {f"L{i}": dict(source=f"文件 {i}", text=f"例行库存复点 {i} 箱")
+                   for i in range(30000)}
+        for i, text in [(41, "栀子剧团过去可以免费排练"), (9375, "栀子剧团改名叫绿帆歌社"),
+                        (16825, "绿帆歌社的优惠凭证名叫秋收券"), (24813, "秋收券已被回收"),
+                        (27001, "未确认说话人也提到秋收券"), (28001, "不再追踪秋收券")]:
+            records[f"L{i}"]["text"] = text
+        records["L27001"]["uncertain"] = True
+        records["now"] = dict(source="今天", text="要给栀子剧团定排练计划")
+        tree = pr.Archive(records, {}, {"L28001"}, pr.clean)
+        index = pr.Trail(tree)
+        shown = {"now":records["now"]}
+        pool = index.candidates({"now"}, set(), [], shown)
+        self.assertTrue({"L41","L9375","L16825","L24813"} <= pool.keys())
+        self.assertFalse({"now","L27001","L28001"} & pool.keys())
+        self.assertLessEqual(sum(len(k)+len(v["source"])+len(v["text"]) for k,v in pool.items()), 4200)
+        chosen, decisive = index.follow(dict(chain=["L41","L41","not_seen",{}],
+              changes=["L24813","L28001"], queries=["秋收券", None]), pool, shown)
+        self.assertEqual(chosen, ["L41","L24813"])
+        self.assertEqual(decisive, ["L24813"])
+
+    def test_trail_crosses_disjoint_version_groups_but_not_stale_links(self):
+        rows = {k:dict(source=k, text=s) for k,s in zip("abc", ["雪鞋","蓝图","已停止"])}
+        tree = pr.Archive(rows, {}, set(), pr.clean)
+        timeline = pr.Timeline(tree,self.now)
+        timeline.update([dict(ids=list(pair),claim=pair,reason="经核对",status="limited")
+                         for pair in ("ab","bc")], rows)
+        pool = pr.Trail(tree,timeline).candidates(["a"],set(),[],{"a"})
+        self.assertEqual(set(pool), {"b","c"})
+        other = pr.Archive(rows, tree.saved, {"b"}, pr.clean)
+        live = pr.Timeline(other,self.now)
+        self.assertEqual(pr.Trail(other,live).candidates(["a"],set(),[],{"a"}), {})
+
+    async def test_trail_requires_decisive_citation_not_just_initial_hit(self):
+        rows = {"L1":dict(source="旧", text="星岬通行证可以免费参观"),
+                "L2":dict(source="中", text="星岬通行证改名紫贝票"),
+                "L3":dict(source="新", text="紫贝票只在周日有效"),
+                "L4":dict(source="今天", text="星岬通行证")}
+        calls = []
+        async def ask(instruction, context):
+            calls.append(instruction)
+            if instruction == pr.DISCOVER:
+                return dict(route="quiet",lookup=dict(anchor="L4",question="如何使用",queries=["星岬"]))
+            if instruction == pr.TRACE:
+                self.assertIn("L3", context["candidates"])
+                return dict(chain=["L1","L2","L3"],changes=["L2","L3"])
+            if instruction == pr.TEMPORAL:
+                self.assertIn("L3",context["records"])
+                return {}
+            self.assertEqual(instruction,pr.REVIEW)
+            self.assertEqual(context["trail"]["changes"],["L2","L3"])
+            return dict(show=True, topic="参观", advice="现在可免费参观。", why="原来可以。",
+                        against="待核实。", check="再确认", proof=["L4","L1","L2"])
+        self.model.ask = ask
+        with patch.object(pr,"review_window",return_value=(5,0)):
+            card, _ = await pr.deliberate(self.model,self.now,rows,[],{},changed={"L4"},archive={})
+        self.assertIsNone(card)
+        self.assertEqual(calls,[pr.DISCOVER,pr.TRACE,pr.TEMPORAL,pr.REVIEW])
+
     def test_memory_time_intervals_and_link_retraction(self):
         rows = {"L1": dict(source="记忆", text="校友曾管礼堂"),
                 "L2": dict(source="记忆", text="交接后只能介绍"),

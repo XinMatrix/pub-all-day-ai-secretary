@@ -25,13 +25,13 @@ class Timeline:
             if all(uid in tree.rows and key(tree.rows[uid]) == version
                    for uid, version in v["basis"].items())}
 
-    def sample(self, visible, changed, recalled, anchors, budget=4200):
+    def sample(self, visible, changed, recalled, anchors, budget=4200, preferred=()):
         # Preserve complete records and show dated evidence chronologically.
         eligible = [k for k in visible if k in self.tree.rows]
         priority = [k for k in eligible if k in anchors or k in recalled]
         recent = [k for k in eligible if changed and k in changed]
         focus = set(priority + recent)
-        order = priority + recent[:4] + self.companions(focus) + eligible
+        order = [k for k in eligible if k in anchors] + list(preferred) + priority + recent[:4] + self.companions(focus) + eligible
         selected = {}
         for uid in order:
             if uid in selected or uid not in visible:
