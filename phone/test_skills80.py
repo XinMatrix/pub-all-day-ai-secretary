@@ -1,4 +1,5 @@
 import asyncio
+import aiohttp
 import ipaddress
 import json
 import ssl
@@ -144,6 +145,58 @@ class Protocol(unittest.TestCase):
 
 
 class Tools(unittest.IsolatedAsyncioTestCase):
+    async def test_result_unit_only_labels_a_local_calculation(self):
+        desk = Desk(Path.cwd(), None)
+        op = dict(action="calculate", expression="3600/60")
+        task = plan(dict(op, unit="分钟"), prompt="三千六百秒是多少分钟")
+        result = await desk.execute(task)
+        self.assertEqual(result["text"], "60分钟")
+        self.assertEqual(result["detail"], op["expression"])
+        for unit in ("小时", "完成", "分钟已发送"):
+            task = plan(dict(op, unit=unit), prompt="完成换算，用分钟")
+            self.assertNotIn("unit", task)
+        for extra in (dict(unit=[]), dict(unit="分钟", text="完成"), dict(unit="秒", mode="实用")):
+            with self.assertRaises(ValueError):
+                plan(dict(op, **extra))
+        with self.assertRaises(ValueError):
+            plan(dict(op, unit="秒"), passive=True)
+
+    async def test_tradeoff_second_pass_is_text_only(self):
+        import skills80
+        calls = []
+        first = dict(action="reply", mode="权衡", reply="初稿。")
+        second = dict(basis="只剩三分钟", advice="别绕路了。")
+
+        async def run(a, b):
+            calls.clear()
+            answers = iter((a, b))
+
+            def post(url, **kw):
+                calls.append(kw["json"]["messages"])
+                return Response(dict(choices=[choice(next(answers))]))
+
+            with patch("aiohttp.ClientSession.post", side_effect=post):
+                async with aiohttp.ClientSession() as client:
+                    return await skills80.reason(client, "dummy", [
+                        dict(role="user", content="我只有十分钟。"),
+                        dict(role="assistant", content="路上要多久？"),
+                        dict(role="user", content="七分钟，绕路行吗？")
+                    ], False, None, None, voice=True)
+
+        reply = await run(first, second)
+        self.assertEqual(reply.reply, "只剩三分钟。别绕路了。")
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("初稿", str(calls[-1]))
+        self.assertIn("十分钟", str(calls[-1]))
+        self.assertNotIn("draft", calls[-1][0]["content"])
+        for invalid in (dict(action="draft", body="非法"), dict(second, action="end"), {}, dict(second, basis=[])):
+            fallback = await run(first, invalid)
+            self.assertEqual(fallback.reply, first["reply"])
+            self.assertEqual(len(calls), 2)
+        for simple in (dict(first, mode="简答"), dict(first, mode="脱险"), dict(first, screen="表格")):
+            self.assertEqual((await run(simple, second)).reply, first["reply"])
+            self.assertEqual(len(calls), 1)
+
     async def test_local_allowlist(self):
         desk = Desk(Path.cwd(), None)
         self.assertIn("12.5", (await desk.execute(plan(dict(action="calculate", expression="(3+22)/2"))))["text"])
@@ -298,6 +351,11 @@ class EndToEnd(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.lab.desk.folder.exists())
         self.assertEqual(await self.request("confirm/1", {"ticket": proposal["ticket"]}), "SAVED")
         self.assertNotIn("summer_demo_80", (self.path/"events.log").read_text(encoding="utf8"))
+
+    async def test_spoken_unit_reaches_handset(self):
+        task = dict(action="calculate", expression="1250/1000", unit="米")
+        msgs = await self.voice("assist/1", "马斯克，一千二百五十毫米换算成米是多少", task, "result")
+        self.assertEqual(msgs[-1]["assistant"]["text"], "1.25米")
 
     async def test_wake_to_computer(self):
         msgs = await self.voice("assist/1", "马斯克，帮我算一下", dict(action="calculate", expression="321/3"), "result")
