@@ -91,6 +91,347 @@ class Advice(unittest.IsolatedAsyncioTestCase):
     def enable(self, enabled=True, files=False, topics=None):
         return self.request("configure", enabled=enabled, files=files, topics=topics or [])
 
+    async def test_project_worth_reconsidered_in_quiet_review(self):
+        self.enable()
+        goal, outcome, correction = "做工具想让客户少抄单", "试用没有省时间", "换了输入法后省了半天"
+        def remember(i, text):
+            self.lab.memory.save(dict(self.note, id=str(i)*32, text=text), self.owner)
+        remember(2, goal)
+        remember(3, outcome)
+        signal = "换输入法后再看能否省时间"
+        calls = []
+        async def discover(instruction, context):
+            await self.model.guard()
+            self.assertEqual(instruction, pr.DISCOVER)
+            calls.append(instruction)
+            ids = {r["text"]: k for k, r in context["records"].items()}
+            prior = context["previous_projects"]
+            key = next(iter(prior), "")
+            if correction in ids:
+                self.assertEqual(prior[key]["review_if"], signal)
+            result = correction if correction in ids else outcome
+            review = dict(decision="坚持" if result == correction else "转向", why=result,
+                          against="要排除熟练程度差异", step="换人对照",
+                          review_if="新客户是否也省时" if result == correction else signal,
+                          goal=dict(id=ids[goal], quote=goal), result=dict(id=ids[result], quote=result))
+            return dict(route="quiet", projects=[dict(key=key, title="开单", link="减少抄写",
+                stage="试用", next="核实", blocks=[], worth=review,
+                work=[dict(name="设计", ids=[ids[goal]]), dict(name="验证", ids=[ids[result]])])])
+        self.model.ask = discover
+        await self.engine.cycle(self.now)
+        first, = self.request()["projects"]
+        self.assertEqual(first["worth"]["decision"], "转向")
+        remember(4, correction)
+        await self.engine.cycle(self.now + dt.timedelta(hours=1))
+        response = self.request()
+        latest, = response["projects"]
+        self.assertEqual(first["key"], latest["key"])
+        self.assertEqual(latest["worth"]["decision"], "坚持")
+        self.assertNotIn("card", response)
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(self.agent.plan.load()["added"])
+        self.lab.memory.save(dict(self.note, id="4"*32, revision=2, text="我记错了"), self.owner)
+        self.assertFalse(self.request().get("projects"))
+
+    def test_project_worth_citations_and_expiry(self):
+        rows = {k: dict(source="模拟", text=k, dialogue=k) for k in ("目标", "反馈", "别处")}
+        available = dict.fromkeys(rows, "")
+        value = dict(decision="停止新增投入", why="目标已消失", against="也许条件会变",
+                     step="履行承诺", review_if="新需求再看", goal=dict(id="目标", quote="目标"),
+                     result=dict(id="反馈", quote="反馈"))
+        item = dict(key="", title="工作室", link="同一订单", stage="评估", next="核实",
+                    blocks=[], work=[dict(name=k, ids=[k]) for k in ("目标", "反馈")])
+        def snap(**kw):
+            return pr.project_snapshot(dict(item, worth=dict(value, **kw)), available, rows, self.now)
+        saved = snap()
+        self.assertEqual(saved["worth"]["decision"], "停止新增投入")
+        self.assertIsNone(pr.recent_worth(saved, self.now + dt.timedelta(days=7)))
+        projects = {"X": saved}
+        sources, previous = pr.project_sources(projects, rows, rows, set())
+        pr.revise_projects(projects, [dict(item, key="X")], [], sources, previous, rows, self.now, [])
+        self.assertNotIn("worth", projects["X"])
+        self.assertEqual(pr.project_sources(projects, rows, rows, set())[1]["X"]["review_if"],
+                         value["review_if"])
+        for ref in (None, value["goal"], dict(id="反馈", quote="没发生"), dict(id="别处", quote="别处")):
+            self.assertNotIn("worth", snap(result=ref))
+        self.assertIn("worth", snap(decision="待验证", result=None))
+        self.assertNotIn("worth", snap(against=""))
+        self.assertNotIn("worth", snap(review_if=""))
+        self.assertIn("worth", pr.portfolio_context({"X": saved}, rows, [], self.now)["projects"]["X"])
+        rows["反馈"]["uncertain"] = True
+        self.assertNotIn("worth", snap())
+        self.assertNotEqual(pa.portfolio_basis({"X": saved}, rows, []),
+                            pa.portfolio_basis({"X": snap()}, rows, []))
+
+    async def test_portfolio_private_review_budget(self):
+        self.enable()
+        for name in ("展览录音", "展览交付", "工具导入", "工具试用"):
+            self.agent.plan.add(name, self.now, self.owner)
+        calls = []
+
+        async def respond(instruction, context):
+            await self.model.guard()
+            if instruction == pr.DISCOVER:
+                ids = {r["text"]: k for k, r in context["records"].items()}
+                def project(name, tasks):
+                    return dict(key="", title=name, stage="试制", next="核对", link="同一交付",
+                                work=[dict(name=t, ids=[ids[t]]) for t in tasks], blocks=[])
+                return dict(route="quiet", material_change=True,
+                            balance_ids=[k for t, k in ids.items() if "工坊" in t],
+                            projects=[project("展览", ["展览录音", "展览交付"]),
+                                      project("工具", ["工具导入", "工具试用"])])
+            self.assertEqual(instruction, pr.PORTFOLIO)
+            calls.append(context["now"])
+            return dict(show=True, proof=context["focus"], goal="复用", horizon="本周",
+                        unknown="等工坊核实", limits=[], relations=[], requires=[],
+                        items=[dict(key=k, evidence=p["evidence"][0], why="考虑承诺",
+                                    decision="待确认", step="先核对时间")
+                               for k, p in context["projects"].items()])
+
+        self.model.ask = respond
+        await self.engine.cycle(self.now)
+        view = self.request()
+        self.assertEqual(len(view["portfolio"]["items"]), 2)
+        self.assertNotIn("card", view)
+        self.lab.memory.save(dict(self.note, revision=2, text="虚构工坊改期"), self.owner)
+        self.assertNotIn("portfolio", self.request())
+        self.agent.proactive = self.engine = pa.Proactive(self.lab, provider=self.engine.provider)
+        await self.engine.cycle(self.now + dt.timedelta(hours=1))
+        self.assertEqual(len(calls), 1 if self.now.hour < 23 else 2)
+        if self.now.hour < 23:
+            self.assertNotIn("portfolio", self.request())
+            await self.engine.cycle(self.now + dt.timedelta(days=1))
+        self.assertEqual(len(calls), 2)
+        self.assertIn("portfolio", self.request())
+        self.request("dismiss_portfolio")
+        self.assertNotIn("portfolio", self.request())
+        self.assertEqual(len(self.agent.plan.load()["added"]), 4)
+
+    def test_portfolio_checks_dependencies_and_limits(self):
+        context = dict(projects={k: dict(title=k, evidence=[k]) for k in "ABC"},
+                       sources={k: dict(text="本周可用5小时") for k in "ABCG"},
+                       focus=["G"], now="2027-05-01T08:00", omitted=0)
+        need = dict(before="A", after="B", name="共用底稿", hours=3)
+        answer = dict(show=True, proof=["G"], goal="长期复用", horizon="本周", unknown="待核",
+                      limits=[dict(unit="小时", id="G", value=5, quote="本周可用5小时")],
+                      requires=[need, dict(need, after="C")], relations=[],
+                      items=[dict(key=k, evidence=k, why="试用", decision="继续", step="做样", hours=h)
+                             for k, h in zip("ABC", (3, 1, 1))])
+        check = lambda: pr.checked_portfolio(answer, context)
+        self.assertEqual(check()["totals"][0]["assigned"], 5)
+        answer["items"][0]["hours"] = 6
+        revised = check()
+        self.assertTrue(revised["adjusted"])
+        self.assertEqual(revised["totals"][0]["assigned"], 0)
+        self.assertIn("前置", revised["items"][1]["why"])
+        answer["items"][0]["hours"] = 2
+        self.assertEqual(check()["totals"][0]["assigned"], 0)
+        answer["items"][0]["hours"] = None
+        self.assertEqual(check()["items"][0]["decision"], "待确认")
+        answer["items"][0].update(hours=3, decision="合并")
+        self.assertIsNone(check())
+        answer["relations"] = [dict(a="A", b="B", how="共用底稿")]
+        self.assertEqual(check()["items"][0]["decision"], "合并")
+        answer["limits"][0]["value"] = 15
+        self.assertIsNone(check())
+        answer["limits"][0].update(value=5, quote="5小时")
+        context["sources"]["G"]["text"] = "本周可用15小时"
+        self.assertIsNone(check())
+        context["sources"]["G"]["text"] = "本周可用5小时"
+        self.assertIsNotNone(check())
+        answer["requires"].append(dict(need, before="C", after="A"))
+        self.assertIsNone(check())
+
+    async def test_project_across_task_change_and_unblock(self):
+        self.enable()
+        task = self.agent.plan.add("取回样品", self.now, self.owner)
+        async def discover(instruction, context):
+            self.assertEqual(instruction, pr.DISCOVER)
+            rows = context["records"]
+            job = next(k for k, v in rows.items() if v["text"] == "取回样品")
+            note = next(k for k, v in rows.items() if "工坊" in v["text"])
+            prior = next(iter(context["previous_projects"]), "")
+            blocked = [] if prior else [dict(need="完整时间", holds="打样",
+                                           id=note, quote="要连续六小时")]
+            return dict(route="quiet", projects=[dict(key=prior, title="样品", link="同批次",
+                stage="复查" if prior else "排期", next="核对", blocks=blocked,
+                work=[dict(name="工坊档期", ids=[note]), dict(name="取件", ids=[job])])])
+        self.model.ask = discover
+        await self.engine.cycle(self.now)
+        response = self.request()
+        self.assertNotIn("card", response)
+        initial, = response["projects"]
+        self.assertEqual(len(initial["blocks"]), 1)
+        self.agent.plan.change(task, "close", self.now)
+        self.assertFalse(self.request().get("projects"))
+        self.agent.proactive = self.engine = pa.Proactive(self.lab, provider=self.engine.provider)
+        await self.engine.cycle(self.now + dt.timedelta(hours=1))
+        updated, = self.request()["projects"]
+        self.assertEqual(updated["key"], initial["key"])
+        self.assertEqual(updated["stage"], "复查")
+        self.assertFalse(updated["blocks"])
+        self.assertNotIn("links", updated)
+        self.request("dismiss_project", id=initial["key"])
+        self.agent.plan.change(task, "reopen", self.now)
+        await self.engine.cycle(self.now + dt.timedelta(hours=2))
+        self.assertFalse(self.request().get("projects"))
+        self.assertEqual(len(self.agent.plan.load()["added"]), 1)
+
+    def test_independent_project_evidence(self):
+        rows = {k: dict(text="材料"+k, source="模拟", dialogue=k) for k in "ABCD"}
+        def project(a, b):
+            return dict(key="", title="同名", link="同一交付", stage="待核对", next="请复核",
+                        work=[dict(name="文案", ids=[a]), dict(name="排版", ids=[b])],
+                        blocks=[dict(need="签字", holds="印刷", id=b, quote="材料"+b)])
+        sources, previous = pr.project_sources({}, rows, rows, set())
+        snapshots = {}
+        reject = project("A","B")
+        reject["blocks"][0]["quote"] = "没有这句话"
+        self.assertIsNone(pr.project_snapshot(reject, sources, rows, self.now))
+        self.assertIsNone(pr.project_snapshot(project("A","Z"), sources, rows, self.now))
+        pr.revise_projects(snapshots, [project("A","B"), project("B","D")], [],
+                           sources, previous, rows, self.now, [])
+        self.assertFalse(snapshots)
+        pr.revise_projects(snapshots, [project("A","B"), project("C","D")], [],
+                           sources, previous, rows, self.now, [])
+        self.assertEqual(len(snapshots), 2)
+        self.assertEqual(len(pr.valid_projects(snapshots, rows, {"A"})), 1)
+        rows["B"]["dialogue"] = "另一版本"
+        rows.pop("C")
+        self.assertFalse(pr.valid_projects(snapshots, rows, set()))
+
+    async def test_quiet_threads_without_tasks(self):
+        self.enable()
+        first = self.now.replace(hour=0, minute=0, second=0, microsecond=0) - dt.timedelta(days=1)
+        phrases = ["我给松桥画室寄了色卡，等确认。", "松桥画室刚回了，色卡收到，颜色还没定。"]
+        calls = []
+        async def discover(instruction, context):
+            await self.model.guard()
+            self.assertEqual(instruction, pr.DISCOVER)
+            calls.append(context)
+            key = next(iter(context["ongoing"]), "")
+            changes = []
+            for uid in context["observation_ids"]:
+                quote = context["records"][uid]["text"]
+                if quote in phrases:
+                    changes.append(dict(id=uid, quote=quote, relation="direct", change="本人已确认颜色"))
+            return dict(route="quiet", updates=[dict(key=key, title="松桥色卡", events=changes)])
+        self.model.ask = discover
+        for n, quote in enumerate(phrases):
+            at = first.replace(hour=9 + n * 5)
+            with patch("day_book.encrypted"):
+                self.lab.day.record(quote, quote, False, at, annotated=True)
+            await self.engine.cycle(at + dt.timedelta(minutes=2))
+            response = self.request()
+            self.assertNotIn("card", response)
+            self.assertFalse(self.agent.plan.load()["added"])
+            thread, = response["ongoing"]
+            self.assertEqual(thread["count"], n + 1)
+            self.assertTrue(thread["events"][-1]["uncertain"])
+            self.assertNotIn("本人已确认", str(thread))
+            if not n:
+                first_key = thread["key"]
+                self.agent.proactive = self.engine = pa.Proactive(self.lab, provider=self.engine.provider)
+        self.assertEqual(first_key, thread["key"])
+        self.assertEqual([e["quote"] for e in thread["events"]], phrases)
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(self.request("dismiss_thread", id=first_key).get("ongoing"))
+        await self.engine.cycle(first + dt.timedelta(hours=19))
+        self.assertFalse(self.request().get("ongoing"))
+        self.assertIn(phrases[0], str(pa.collect(self.lab, self.owner, self.now, False)))
+
+    def test_threads_require_live_evidence(self):
+        rows = {k: dict(source="日记", text="物料收到", recorded=k, dialogue="rev1",
+                        uncertain=True) for k in ("A", "B")}
+        rows["C"] = dict(source="文件", text="物料收到")
+        threads = {}
+        def change(uid, key="", quote="物料收到", relation="direct"):
+            return dict(title="同名", key=key, events=[
+                dict(id=uid, quote=quote, change="收到", relation=relation)])
+        pr.extend_threads(threads, [change("A",quote="已验收"), change("B",relation="quote"),
+                                  change("C"), change("B",key="invented")], rows, set(rows))
+        self.assertFalse(threads)
+        pr.extend_threads(threads, [change("A"), change("B")], rows, set(rows))
+        self.assertEqual(len(threads), 2)
+        pr.extend_threads(threads, [change("B")], rows, set(rows))
+        self.assertEqual(len(threads), 2)
+        rows["A"]["dialogue"] = "rev2"
+        self.assertEqual(len(pr.valid_threads(threads, rows)), 1)
+        rows.pop("B")
+        self.assertFalse(pr.valid_threads(threads, rows))
+
+    async def test_task_followup_in_one_day(self):
+        self.enable()
+        day = self.now.replace(hour=9, minute=0, second=0, microsecond=0)
+        task = self.agent.plan.add("寄出样品", day.replace(hour=12), self.owner)
+        await self.engine.cycle(day)
+        follow = self.request("accept")["tracking"][0]["id"]
+        self.agent.plan.change(task, "later", day.replace(hour=10))
+        entry = self.request()["tracking"][0]
+        self.assertIn("10:15", entry["tasks"][0]["status"])
+        self.assertEqual(follow, entry["id"])
+        self.agent.plan.change(task, "close", day.replace(hour=11))
+        with self.assertRaises(ValueError):
+            self.request("progress", id=follow, experience={"attempt": "密码不可保存"})
+        view = self.request("progress", id=follow, experience={"attempt": "已寄出", "next": "等签收"})
+        self.assertIn("已勾选完成", view["tracking"][0]["tasks"][0]["status"])
+        self.assertIn("等签收", view["tracking"][0]["updates"][0]["note"])
+        # Restore the original schedule after reloading the encrypted store.
+        self.agent.proactive = self.engine = pa.Proactive(self.lab, provider=self.engine.provider)
+        self.agent.plan.change(task, "reopen", day.replace(hour=13))
+        current = self.request()["tracking"][0]["tasks"][0]
+        self.assertIn("12:00", current["status"])
+        self.assertTrue(current["revised"])
+        self.assertEqual(3, len(current["changes"]))
+        self.agent.plan.change(task, "close", day.replace(hour=14))
+        self.model.show = False
+        await self.engine.cycle(day.replace(hour=15))
+        past = self.model.calls[-1][1]["past"]
+        self.assertEqual(["offered", "accept", "progress"], [r["decision"] for r in past])
+        self.assertEqual(4, len(past[-1]["current_tasks"][0]["changes"]))
+        self.assertNotIn("effect", past[-1]["experience"])
+        done = self.request("result", id=follow, experience={"effect": "对方签收，尚未验收"})
+        self.assertFalse(done.get("tracking"))
+        with self.assertRaises(ValueError):
+            self.request("result", id=follow, note="重复")
+        rows = pa.collect(self.lab, self.owner, self.now, False)
+        past = pa.history(self.engine.load(self.owner)[1], rows)
+        self.assertEqual("对方签收，尚未验收", past[-1]["experience"]["effect"])
+        self.assertEqual(follow, past[-1]["followup"])
+
+    async def test_task_changes_invalidate_unaccepted_proposals(self):
+        self.enable()
+        task = self.agent.plan.add("先核对库存", self.now, self.owner)
+        await self.engine.cycle(self.now)
+        card = self.request()
+        self.assertIn("card", card)
+        self.agent.plan.change(task, "close", self.now)
+        self.agent.plan.change(task, "reopen", self.now)
+        self.assertNotIn("card", self.request())
+        with self.assertRaises(ValueError):
+            self.request("accept", rev=card["rev"])
+
+    async def test_task_same_name_replacement_and_withdrawal(self):
+        self.enable()
+        task = self.agent.plan.add("寄样", self.now, self.owner)
+        await self.engine.cycle(self.now)
+        follow = self.request("accept")["tracking"][0]["id"]
+        other = self.agent.plan.add("寄样", self.now, self.owner)
+        self.agent.plan.change(other, "close", self.now)
+        self.assertIn("待办", self.request()["tracking"][0]["tasks"][0]["status"])
+        snapshot = self.agent.plan.load()
+        for changed in (dict(task, text="另一件事"), dict(task, owner="someone-else"), None):
+            self.agent.plan.save(dict(snapshot, added=[other]+([changed] if changed else [])))
+            self.assertFalse(self.request()["tracking"])
+            with self.assertRaises(ValueError):
+                self.request("progress", id=follow, note="旧页误提交")
+        self.agent.plan.save(snapshot)
+        self.agent.plan.change(task, "later", self.now)
+        self.lab.memory.save(dict(self.note, revision=2, text="原资料已经更正"), self.owner)
+        self.assertFalse(self.request()["tracking"])
+        with self.assertRaises(ValueError):
+            self.request("result", id=follow, note="不能再提交")
+
     async def test_no_conversation_tracking_outcome_and_quiet(self):
         await self.engine.cycle(self.now)
         self.assertFalse(self.model.calls)

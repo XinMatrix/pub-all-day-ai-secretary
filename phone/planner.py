@@ -60,6 +60,8 @@ class Planner:
                    done=False, origin="桌面提醒")
         if owner:
             row["owner"]=owner
+        if owner:
+            row["created_at"] = dt.datetime.now().isoformat(timespec="seconds")
         state["added"].append(row)
         self.save(state)
         return row
@@ -76,6 +78,13 @@ class Planner:
             state["later"].pop(key, None)
         else:
             raise ValueError("Unknown update")
+        # Keep changes with the encrypted planner, independent of model availability.
+        # Only a task actually owned by this planner can acquire an event trail.
+        saved = next((r for r in state["added"] if r.get("owner") and token(r) == key), None)
+        if saved:
+            event = dict(action=action, at=now.isoformat(timespec="seconds"),
+                         due=state["later"].get(key, saved["at"]))
+            state.setdefault("task_events", {}).setdefault(saved["owner"], {}).setdefault(key, []).append(event)
         state["alerted"].pop(key, None)
         self.save(state)
 

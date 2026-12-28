@@ -1180,7 +1180,7 @@ class Lab:
                         addressed = (confirmed or spoken_request(text) is not None or
                                      standalone_wake == (chat.epoch, clip_id-1))
                         background = (aside[2] if aside and aside[0] == chat.epoch and
-                                      closed-aside[1] < chat.WINDOW and not addressed else None)
+                                      closed-aside[1] < chat.WINDOW else None)
                         aside = None
                         def current():
                             return turn == generation and chat.active and owner_id(self.phone) == voice_owner

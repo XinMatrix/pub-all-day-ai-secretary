@@ -102,10 +102,10 @@ public final class Today extends LocalPage {
             if(!availableForAdvice(c))return;
             JSONObject result=call(c,new JSONObject().put("op","advice").put("action","view"));
             JSONObject card=result.optJSONObject("card");
-            if(!result.optBoolean("enabled") || card==null)return;
+            if(!result.optBoolean("enabled") || card==null || !card.optBoolean("announce",false))return;
             String id=card.getString("created");
             String speech=card.getString("advice").trim();
-            double expires=card.getDouble("expires");
+            double expires=Math.min(card.getDouble("expires"),card.optDouble("voice_until",0));
             if(speech.isEmpty() || speech.length()>100 || speech.contains("://"))return;
             Assistant.UI.post(()->{
                 Mic session=Mic.noticeSession();
@@ -221,7 +221,7 @@ public final class Today extends LocalPage {
         status=label(column,"正在连接电脑…",14);
         button(column,"刷新",v->{load("today",null);advice("view",null,null);});
         speechOption("share","说话时参考手机状态","唤醒后把电量、充电状态和最近一分钟能判断出的家附近、公司附近或移动中，交给配对电脑和 DeepSeek 辅助理解。不会发送坐标。关闭后下次唤醒不再分享。");
-        speechOption("announce","空闲时用耳麦听新建议","还需要开启主动建议。上午九点到晚上九点，锁屏、耳麦空闲且没开勿扰时，偶尔读一条短建议。");
+        speechOption("announce","空闲时用耳麦听有时限的建议","还需要开启主动建议。上午九点到晚上九点，锁屏、耳麦空闲且没开勿扰时，只读经复核、现在听才有用的短建议，其他的留在本页。");
         advice=new LinearLayout(this);
         advice.setOrientation(LinearLayout.VERTICAL);
         advice.setBackground(surface(PANEL,18));
@@ -282,7 +282,7 @@ public final class Today extends LocalPage {
         LinearLayout box=new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(22),dp(10),dp(22),0);
-        label(box,"允许电脑定期将已分享记忆、日记片段、电脑待办和本页反馈交给 DeepSeek 分析，产生接口费用。默认只在这里显示，可单独开启耳麦播报。不会替你执行。关闭会停止后续研究，保留反馈。",15);
+        label(box,"允许电脑定期将已分享记忆、日记片段、电脑待办和本页反馈交给 DeepSeek 分析，产生接口费用。平时从交流里整理正在发生的事和项目进展，可查看依据、隐藏误判。每周回顾进展，每月看长期方向。项目取舍按需额外调用模型，每天最多一次。值得说才显示，可单独开启耳麦播报。不会替你执行。关闭会停止后续研究，保留反馈。",15);
         CheckBox enable=new CheckBox(this);
         enable.setText("开启主动建议");enable.setChecked(state.optBoolean("enabled"));box.addView(enable);
         CheckBox files=new CheckBox(this);
@@ -317,6 +317,10 @@ public final class Today extends LocalPage {
     }
 
     private void giveFeedback(JSONObject state,String action,String title,String id) {
+        if ("result".equals(action)) {
+            recordExperience(state,title,id,false);
+            return;
+        }
         EditText input=new EditText(this);
         input.setHint("写下实际情况，不要填写敏感信息");
         input.setMaxLines(5);
@@ -330,11 +334,206 @@ public final class Today extends LocalPage {
             }).show();
     }
 
+    private void showProgress(JSONObject state,JSONObject item) {
+        String title=item.optString("topic"),id=item.optString("id");
+        StringBuilder body=new StringBuilder("当时的建议\n").append(item.optString("advice"))
+            .append("\n\n愿意试试　").append(item.optString("accepted").replace('T',' '));
+        JSONArray tasks=item.optJSONArray("tasks");
+        for(int i=0;tasks!=null && i<tasks.length();i++){
+            JSONObject task=tasks.optJSONObject(i);
+            if(task==null)continue;
+            body.append("\n\n").append(task.optString("title"))
+                .append("\n原计划　").append(task.optString("original").replace('T',' '))
+                .append("\n现在　").append(task.optString("status").replace('T',' '));
+            JSONArray changes=task.optJSONArray("changes");
+            if(changes!=null&&changes.length()>0)body.append("\n最近变化");
+            for(int j=0;changes!=null&&j<changes.length();j++)
+                body.append("\n").append(changes.optString(j).replace('T',' '));
+        }
+        JSONArray updates=item.optJSONArray("updates");
+        if(updates!=null&&updates.length()>0)body.append("\n\n最近反馈");
+        for(int i=0;updates!=null&&i<updates.length();i++){
+            JSONObject u=updates.optJSONObject(i);
+            if(u!=null)body.append("\n").append(u.optString("at").replace('T',' '))
+                .append("\n").append(u.optString("note"));
+        }
+        body.append("\n\n怎样看效果\n").append(item.optString("check"))
+            .append("\n\n勾选待办不会结束跟进。提交最终结果后，这次跟进才结束。");
+        prompt("shield",title).setMessage(body.toString())
+            .setNegativeButton("关闭",null)
+            .setNeutralButton("补充进展",(d,w)->recordExperience(state,"补充进展 · "+title,id,true))
+            .setPositiveButton("反馈最终结果",(d,w)->recordExperience(state,"结束跟进 · "+title,id,false))
+            .show();
+    }
+
+    private void recordExperience(JSONObject state,String title,String id,boolean ongoing) {
+        LinearLayout form=new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(22),dp(10),dp(22),0);
+        label(form,"只填你想说的。没试、没效果和不喜欢是三回事。请勿填写敏感信息。",14);
+        String[] keys={"attempt","effect","preference","next"};
+        String[] questions={"实际做了什么","结果怎么样","你喜欢或不喜欢哪部分","接下来有什么打算"};
+        EditText[] fields=new EditText[keys.length];
+        for(int i=0;i<keys.length;i++){
+            EditText field=new EditText(this);
+            field.setHint(questions[i]);
+            field.setMaxLines(4);
+            field.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(200)});
+            fields[i]=field;
+            form.addView(field);
+        }
+        ScrollView scroll=new ScrollView(this);
+        scroll.addView(form);
+        prompt("mic",title).setView(scroll).setNegativeButton("取消",null)
+            .setPositiveButton("提交",(d,w)->{
+                try{
+                    JSONObject experience=new JSONObject();
+                    StringBuilder note=new StringBuilder();
+                    for(int i=0;i<keys.length;i++){
+                        String value=fields[i].getText().toString().trim();
+                        if(value.isEmpty())continue;
+                        experience.put(keys[i],value);
+                        if(note.length()>0)note.append('\n');
+                        note.append(questions[i]).append("　").append(value);
+                    }
+                    if(note.length()==0)return;
+                    JSONObject payload=new JSONObject().put("id",id);
+                    if(state.optBoolean("progress_supported"))payload.put("experience",experience);
+                    else payload.put("note",note.toString());
+                    advice(ongoing?"progress":"result",state,payload);
+                }catch(JSONException ignored){}
+            }).show();
+    }
+
+    private void hideOngoing(JSONObject state, JSONObject item) {
+        try{
+            advice("dismiss_thread",state,new JSONObject().put("id",item.getString("key")));
+        }catch(JSONException ignored){}
+    }
+
+    private void showOngoing(JSONObject state, JSONObject item) {
+        JSONArray events=item.optJSONArray("events");
+        if(events==null || events.length()==0)return;
+        StringBuilder text=new StringBuilder("从已授权的原话推测，可能认错人或把两件事连在一起。没有创建待办或提醒。");
+        if(item.optInt("count")>events.length())text.append("\n仅显示最近几次变化。");
+        for(int i=events.length()-1;i>=0;i--){
+            JSONObject event=events.optJSONObject(i);
+            if(event==null)continue;
+            text.append("\n\n").append(event.optString("source"))
+                .append(event.optBoolean("uncertain")?"":"\n"+event.optString("change"))
+                .append("\n原话　「").append(event.optString("quote")).append("」");
+        }
+        prompt("shield",item.optString("title")).setMessage(text.toString())
+            .setPositiveButton("知道了",null)
+            .setNeutralButton("这条归纳不对",(d,w)->prompt("shield","不再显示这条归纳？")
+                .setMessage("保留原始记录。以后有新进展时，可能形成新的线索。")
+                .setNegativeButton("取消",null)
+                .setPositiveButton("隐藏这条",(x,y)->hideOngoing(state,item)).show()).show();
+    }
+
+    private void showPortfolio(JSONObject state,JSONObject view) {
+        StringBuilder text=new StringBuilder("供你决定 · ").append(view.optString("at").replace('T',' '))
+            .append("\n").append(view.optString("horizon")).append("\n\n取舍依据\n").append(view.optString("goal"));
+        if(view.optInt("omitted")>0)text.append("\n还有 ").append(view.optInt("omitted")).append(" 个项目未纳入这次比较。");
+        JSONArray totals=view.optJSONArray("totals");
+        if(totals==null||totals.length()==0)text.append("\n暂无可核实的总额度。");
+        for(int i=0;totals!=null&&i<totals.length();i++){
+            JSONObject t=totals.optJSONObject(i);
+            text.append("\n建议分配 ").append(t.optString("assigned")).append(" / ")
+                .append(t.optString("limit")).append(t.optString("unit"));
+            if(t.optBoolean("incomplete"))text.append("（有项目用量未知，未计入）");
+        }
+        JSONArray items=view.optJSONArray("items");
+        for(int i=0;items!=null&&i<items.length();i++){
+            JSONObject p=items.optJSONObject(i);
+            text.append("\n\n").append(i+1).append(". ").append(p.optString("title"))
+                .append(" · ").append(p.optString("decision")).append("\n").append(p.optString("why"))
+                .append("\n").append(p.optString("step"));
+            if(!p.isNull("hours"))text.append("\n建议投入 ").append(p.optString("hours")).append(" 小时");
+            if(!p.isNull("yuan"))text.append("\n建议新增支出 ").append(p.optString("yuan")).append(" 元");
+        }
+        JSONArray links=view.optJSONArray("relations");
+        if(links!=null&&links.length()>0)text.append("\n\n哪些工作相互影响");
+        for(int i=0;links!=null&&i<links.length();i++){
+            JSONObject r=links.optJSONObject(i);
+            text.append("\n").append(r.optString("a")).append(" 与 ").append(r.optString("b"))
+                .append("\n").append(r.optString("how"));
+        }
+        text.append("\n\n什么时候该改主意\n").append(view.optString("unknown"))
+            .append("\n\n参考原文（可能有截取，归属待核对）");
+        JSONArray proof=view.optJSONArray("proof");
+        for(int j=0;proof!=null&&j<proof.length();j++){
+            JSONObject p=proof.optJSONObject(j);
+            text.append("\n").append(p.optString("source")).append("\n「").append(p.optString("text")).append("」");
+        }
+        prompt("shield","项目取舍建议").setMessage(text.toString())
+            .setPositiveButton("知道了",null)
+            .setNeutralButton("隐藏本次建议",(d,w)->advice("dismiss_portfolio",state,null)).show();
+    }
+
+    private void showProject(JSONObject state,JSONObject project) {
+        StringBuilder details=new StringBuilder("秘书推测 · ").append(project.optString("at").replace('T',' '))
+            .append("\n可能有遗漏，原话的说话人也可能未确认。")
+            .append("\n\n为什么放在一起\n").append(project.optString("link"))
+            .append("\n\n进展到哪了\n").append(project.optString("stage"));
+        JSONArray blocks=project.optJSONArray("blocks");
+        details.append("\n\n卡在哪里");
+        if(blocks==null||blocks.length()==0)details.append("\n暂时没有明确证据说明哪一步被卡住。");
+        for(int i=0;blocks!=null&&i<blocks.length();i++){
+            JSONObject block=blocks.optJSONObject(i);
+            details.append("\n缺的条件　").append(block.optString("need"))
+                .append("\n受影响的事　").append(block.optString("holds"))
+                .append("\n原话　「").append(block.optString("quote")).append("」");
+        }
+        JSONObject proof=project.optJSONObject("proof");
+        JSONObject worth=project.optJSONObject("worth");
+        if(worth!=null){
+            details.append("\n\n还值得做吗 · 建议").append(worth.optString("decision"))
+                .append("\n").append(worth.optString("why"))
+                .append("\n\n也可能判断错了\n").append(worth.optString("against"))
+                .append("\n\n下一步可以考虑\n").append(worth.optString("step"))
+                .append("\n\n什么时候重新考虑\n").append(worth.optString("review_if"));
+            for(String field:new String[]{"goal","result"}){
+                JSONObject ref=worth.optJSONObject(field);
+                if(ref==null||proof==null)continue;
+                JSONObject source=proof.optJSONObject(ref.optString("id"));
+                if(source!=null)details.append("goal".equals(field)?"\n\n目标依据　":"\n\n结果或变化　")
+                    .append(source.optString("source")).append("\n「").append(ref.optString("quote")).append("」");
+            }
+        }else details.append("\n\n下一步可以考虑\n").append(project.optString("next"));
+        details.append("\n\n关联事项和依据");
+        JSONArray work=project.optJSONArray("work");
+        for(int i=0;work!=null&&i<work.length();i++){
+            JSONObject part=work.optJSONObject(i);
+            details.append("\n\n").append(part.optString("name"));
+            JSONArray refs=part.optJSONArray("ids");
+            for(int j=0;proof!=null&&refs!=null&&j<refs.length();j++){
+                JSONObject source=proof.optJSONObject(refs.optString(j));
+                if(source==null)continue;
+                if(!source.optString("thread").isEmpty())
+                    details.append("\n线索　").append(source.optString("thread"));
+                details.append("\n").append(source.optString("source"))
+                    .append("\n「").append(source.optString("quote")).append("」");
+            }
+        }
+        prompt("shield",project.optString("title")).setMessage(details.toString())
+            .setPositiveButton("知道了",null)
+            .setNeutralButton("关联有误",(d,w)->prompt("shield","隐藏这组关联？")
+                .setMessage("只隐藏这组归纳，独立事项、项目资料和待办都保留。")
+                .setNegativeButton("取消",null)
+                .setPositiveButton("隐藏",(x,y)->{
+                    try{
+                        advice("dismiss_project",state,new JSONObject().put("id",project.getString("key")));
+                    }catch(JSONException ignored){}
+                }).show()).show();
+    }
+
     private void renderAdvice(JSONObject state) {
         advice.removeAllViews();
         JSONObject card=state.optJSONObject("card");
         if(card!=null) {
             label(advice,card.optString("topic"),18);
+            if(!card.optBoolean("announce",false))label(advice,"留给你有空时看",14);
             label(advice,card.optString("advice"),16);
             StringBuilder detail=new StringBuilder(card.optString("why"));
             detail.append("\n\n也可能判断错了\n").append(card.optString("against"));
@@ -365,8 +564,44 @@ public final class Today extends LocalPage {
         JSONArray tracking=state.optJSONArray("tracking");
         for(int i=0;tracking!=null&&i<tracking.length();i++) {
             JSONObject item=tracking.optJSONObject(i);
-            button(advice,"反馈结果 · "+item.optString("topic"),
-                v->giveFeedback(state,"result","实际效果如何",item.optString("id")));
+            if(state.optBoolean("progress_supported")){
+                button(advice,"跟进 · "+item.optString("topic"),v->showProgress(state,item));
+            }else{
+                button(advice,"反馈结果 · "+item.optString("topic"),
+                    v->giveFeedback(state,"result",item.optString("topic"),item.optString("id")));
+            }
+        }
+        JSONObject portfolio=state.optJSONObject("portfolio");
+        if(portfolio!=null)button(advice,"项目优先级与取舍",v->showPortfolio(state,portfolio));
+        JSONArray projects=state.optJSONArray("projects");
+        if(projects!=null && projects.length()>0){
+            button(advice,"项目进展 · "+projects.length(),v->{
+                String[] titles=new String[projects.length()];
+                for(int i=0;i<titles.length;i++){
+                    JSONObject project=projects.optJSONObject(i);
+                    JSONObject worth=project.optJSONObject("worth");
+                    titles[i]=project.optString("title")+(worth==null?"":" · 建议"+worth.optString("decision"))
+                        +" · "+project.optString("at").replace('T',' ')
+                        +"\n"+project.optString("stage");
+                }
+                prompt("shield","项目进展 · 待核对").setItems(titles,
+                    (d,i)->showProject(state,projects.optJSONObject(i))).setNegativeButton("关闭",null).show();
+            });
+        }
+        JSONArray ongoing=state.optJSONArray("ongoing");
+        if(ongoing!=null && ongoing.length()>0){
+            button(advice,"从交流中发现的事 · "+ongoing.length(),v->{
+                String[] titles=new String[ongoing.length()];
+                for(int i=0;i<titles.length;i++){
+                    JSONObject item=ongoing.optJSONObject(i);
+                    JSONArray events=item.optJSONArray("events");
+                    JSONObject last=events.optJSONObject(events.length()-1);
+                    titles[i]=item.optString("title")+"　"+item.optInt("count")+" 条原话"
+                        +"\n待核对 · "+(last.optBoolean("uncertain")?last.optString("quote"):last.optString("change"));
+                }
+                prompt("shield","最近的线索 · 待核对").setItems(titles,
+                    (d,i)->showOngoing(state,ongoing.optJSONObject(i))).setNegativeButton("关闭",null).show();
+            });
         }
         JSONArray research=state.optJSONArray("research");
         if(research!=null&&research.length()>0){
@@ -561,7 +796,10 @@ public final class Today extends LocalPage {
         IO.execute(()->{
             try {
                 call(this,new JSONObject().put("op","unified-change").put("id",id).put("action",action));
-                runOnUiThread(()->{if(visible&&!isFinishing()) unifiedView();});
+                runOnUiThread(()->{if(visible&&!isFinishing()){
+                    unifiedView();
+                    if(Assistant.unlocked(this))advice("view",null,null);
+                }});
             } catch(Exception e) {
                 runOnUiThread(()->{if(visible) status.setText("暂时无法更新，请稍后刷新。");});
             }
@@ -584,6 +822,7 @@ public final class Today extends LocalPage {
                 runOnUiThread(()->{
                     if(turn!=generation||!visible||!Assistant.unlocked(this)) return;
                     render(msg);
+                    if("later".equals(op)||"close".equals(op)||"reopen".equals(op))advice("view",null,null);
                 });
             } catch(Exception e) {
                 runOnUiThread(()->{if(turn==generation) status.setText("暂时无法核对结果，请稍后刷新。");});

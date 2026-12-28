@@ -11,7 +11,8 @@ import aiohttp
 import daily_work
 import project_index
 from planner import token
-from proactive_research import DeepSeek, clean, deliberate, public
+from proactive_research import (DeepSeek, clean, deliberate, public, valid_threads, valid_projects,
+                                PORTFOLIO, portfolio_context, checked_portfolio, recent_worth)
 from research import owner_id
 
 
@@ -25,11 +26,19 @@ def collect(lab, owner, now, files):
     from memory_layers import Layers
     rows = {}
 
-    def add(source, raw):
+    def add(source, raw, task=None, turn=None):
         text = " ".join(raw.splitlines()).strip()
         if clean(text) and clean(source):
-            uid = "L" + digest([source, text])[:12]
+            # A citation is immutable. The separate task reference survives planner actions.
+            material = [source, text] if task is None else [source, text, task["ref"], task["version"]]
+            uid = "L" + digest(material)[:12]
             rows[uid] = dict(source=source, text=text)
+            if task is not None:
+                rows[uid]["task"] = task
+            if turn is not None:
+                rows[uid].update(dialogue=digest(turn.row.cite),
+                                 recorded=turn.row.at.isoformat(timespec="seconds"),
+                                 uncertain=not turn.row.cite.startswith("[memory/") and turn.speaker != "self")
 
     research = lab.research
     if not research.archive_rag or owner_id(lab.phone) != owner:
@@ -55,7 +64,15 @@ def collect(lab, owner, now, files):
             continue
         key = token(row)
         status = "已勾选完成 " + state["closed"][key] if key in state["closed"] else "待办"
-        add(f"{status} · 计划时间 {state['later'].get(key, row['at'])}", row["text"])
+        events = state.get("task_events", {}).get(owner, {}).get(key, [])
+        changes = []
+        for event in events[-6:]:
+            label = {"later": "推迟提醒至 " + event["due"], "close": "勾选完成",
+                     "reopen": "重新打开，恢复原计划"}[event["action"]]
+            changes.append(event["at"] + " " + label)
+        task = dict(ref=digest([owner, key, row.get("created_at")]), version=len(events), original=row["at"],
+                    created=row.get("created_at"), changes=changes)
+        add(f"{status} · 计划时间 {state['later'].get(key, row['at'])}", row["text"], task)
 
     with lab.day.lock:
         if research.layers is None or research.layers.owner != owner:
@@ -67,22 +84,159 @@ def collect(lab, owner, now, files):
         if turn.asking or turn.speaker not in ("", "self") or not turn.row.quote:
             continue
         kind = "已分享记忆" if turn.row.cite.startswith("[memory/") else "日记记录，未确认说话人"
-        add(f"{kind} · {turn.row.at:%Y-%m-%d %H:%M:%S}", turn.row.quote)
+        add(f"{kind} · {turn.row.at:%Y-%m-%d %H:%M:%S}", turn.row.quote, turn=turn)
     if owner_id(lab.phone) != owner:
         raise PermissionError()
     return rows
 
 
+def task_index(rows):
+    """Only one exact owner + immutable task identity can stand in for an old version."""
+    index = {}
+    for uid, row in rows.items():
+        if "task" in row:
+            ref = row["task"]["ref"]
+            index[ref] = uid if ref not in index else None
+    return index
+
+
+def resolve(item, rows, index):
+    """Rebind follow-ups only. Never use this path to publish a stale proposal."""
+    tasks = []
+    for old in dict.fromkeys(item["basis"]):
+        ref = item.get("links", {}).get(old)
+        if ref is None:
+            if old not in rows:
+                return None
+            continue
+        current = index.get(ref)
+        if current is None:
+            return None
+        row = rows[current]
+        task = row["task"]
+        tasks.append(dict(id=current, title=row["text"], status=row["source"],
+                          original=task["original"], created=task["created"],
+                          changes=task["changes"], revised=current != old))
+    return tasks
+
+
 def history(state, rows):
-    """Do not reintroduce retracted material via a past suggestion."""
-    log = []
+    """Hide withdrawn sources and give the model current progress, never stale task facts."""
+    log, index = [], task_index(rows)
     for item in state["log"]:
+        tasks = resolve(item, rows, index)
+        if tasks is None:
+            continue
         if item["decision"] == "mute":
-            if all(uid in rows for uid in item["basis"]):
-                log.append(dict(decision="mute", topic=item["topic"], advice=""))
-        elif all(uid in rows for uid in item["basis"]):
-            log.append({k: v for k, v in item.items() if k != "basis"})
+            log.append(dict(decision="mute", topic=item["topic"], advice=""))
+            continue
+        entry = {k: v for k, v in item.items() if k not in ("basis", "links")}
+        if tasks:
+            entry["current_tasks"] = tasks
+        log.append(entry)
+    attached = set()
+    for entry in reversed(log):
+        if "current_tasks" in entry:
+            tasks = entry.pop("current_tasks")
+            entry["task_ids"] = [t["id"] for t in tasks]
+            latest = [t for t in tasks if t["id"] not in attached]
+            if latest:
+                entry["current_tasks"] = latest
+                attached.update(entry["task_ids"])
     return log
+
+
+def tracking_view(state, rows):
+    index = task_index(rows)
+    updates = {}
+    for entry in state["log"]:
+        if entry["decision"] == "progress":
+            updates.setdefault(entry["followup"], []).append(entry)
+    for uid, item in state.get("tracking", {}).items():
+        tasks = resolve(item, rows, index)
+        if tasks is None:
+            continue
+        recent = [dict(at=v["at"], note=v["user"]) for v in updates.get(uid, [])[-5:]
+                  if resolve(v, rows, index) is not None]
+        yield dict(id=uid, topic=item["topic"], accepted=item["at"], advice=item["advice"],
+                   check=item["check"], tasks=tasks, updates=recent)
+
+
+def ongoing_view(threads, rows):
+    active = valid_threads(threads, rows)
+    for key, thread in sorted(active.items(), key=lambda pair: pair[1]["events"][-1]["at"], reverse=True):
+        events = thread["events"]
+        yield dict(key=key, title=thread["title"], count=len(events),
+                   events=[dict(at=e["at"], quote=e["quote"],
+                                change=("说话人待确认，见原话" if e["uncertain"] else e["change"]),
+                                source=rows[e["id"]]["source"], uncertain=e["uncertain"])
+                           for e in events[-8:]])
+
+
+def projects_for_review(saved, rows, suppressed):
+    """A revised task can keep an association, never an old claim about a blocker."""
+    index = task_index(rows)
+    projects = valid_projects(saved, rows, suppressed)
+    for key, old in saved.items():
+        if key in projects or not old.get("links"):
+            continue
+        basis = {}
+        for uid, origin in old["basis"].items():
+            if uid in old["links"]:
+                uid = index.get(old["links"][uid])
+            if uid not in rows or uid in suppressed or rows[uid].get("dialogue") != origin:
+                break
+            basis[uid] = origin
+        else:
+            # Only identifiers and a tentative name may survive until fresh review.
+            projects[key] = dict(title=old["title"], at=old["at"], basis=basis, pending=True)
+    return projects
+
+
+def project_view(projects, rows, threads, now):
+    # Use shared original IDs to link project work back to individual threads.
+    by_source = {e["id"]: t["title"] for t in valid_threads(threads, rows).values() for e in t["events"]}
+    for key, p in sorted(projects.items(), key=lambda pair: pair[1]["at"], reverse=True):
+        proof = {}
+        for uid in p["basis"]:
+            row = rows[uid]
+            proof[uid] = dict(source=row["source"], quote=row["text"][:240] + ("…" if len(row["text"]) > 240 else ""),
+                              thread=by_source.get(uid, ""), uncertain=row.get("uncertain", False))
+        fields = ("title", "link", "stage", "next", "work", "blocks", "at")
+        view = dict(key=key, proof=proof, **{k: p[k] for k in fields})
+        if worth := recent_worth(p, now):
+            view["worth"] = worth
+        yield view
+
+
+def portfolio_basis(projects, rows, focus):
+    # Bind the review to the current membership and source versions, not a project name.
+    return digest([[(k, sorted(p["basis"].items()), p.get("worth", {}).get("decision"))
+                    for k, p in sorted(projects.items())],
+                   [(k, rows[k].get("dialogue")) for k in sorted(focus)]])
+
+
+def current_portfolio(state, projects, rows, now):
+    saved = state.get("portfolio")
+    focus = state.get("balance_ids", [])
+    if (not saved or len(projects) < 2 or any(k not in rows or k in state.get("suppressed", []) for k in focus)
+            or saved["basis"] != portfolio_basis(projects, rows, focus)
+            or now >= dt.datetime.fromisoformat(saved["view"]["at"]) + dt.timedelta(days=7)):
+        return None
+    return saved["view"]
+
+
+def review_scope(state, now):
+    """Merge coincident reviews. A review never implies a notification."""
+    today = now.date()
+    last = state.get("reviews", {})
+    week = dt.date.fromisoformat(last.get("week", today.isoformat()))
+    month = dt.date.fromisoformat(last.get("month", today.isoformat()))
+    if (month.year, month.month) != (today.year, today.month):
+        return "月回顾，含本周进展"
+    if (today - week).days >= 7:
+        return "周回顾"
+    return "日常"
 
 
 def research_due(state, now):
@@ -130,6 +284,13 @@ class Proactive:
         action = req.get("action", "view")
         now = dt.datetime.now()
         stamp = now.timestamp()
+        if action not in ("configure", "view"):
+            # Do not hold the advice lock while reading the diary and planner.
+            with self.lock:
+                _, snapshot = self.load(owner)
+                if not snapshot["enabled"] or req.get("rev") != snapshot["rev"]:
+                    raise ValueError("Outdated request")
+            current = self.collect(self.lab, owner, now, snapshot["files"])
         with self.lock:
             path, state = self.load(owner)
             if action != "view":
@@ -143,6 +304,10 @@ class Proactive:
                         raise ValueError()
                     if any(type(req.get(k, False)) is not bool for k in ("daily", "explore")):
                         raise ValueError()
+                    if req["files"] != state["files"] or not req["enabled"]:
+                        # Derived hints may depend on another record. Rebuild on scope change.
+                        state.pop("notes", None)
+                        state.pop("seen", None)
                     state.update(enabled=req["enabled"], files=req["files"],
                                  daily=req.get("daily", False), explore=req.get("explore", False),
                                  topics={f"P{i}": v for i, v in enumerate(topics, 1)},
@@ -151,51 +316,104 @@ class Proactive:
                     state.pop("hidden", None)
                 elif state["enabled"]:
                     card = state.get("card")
-                    if action == "later" and card:
+                    if action == "dismiss_portfolio":
+                        state.pop("portfolio", None)
+                        state["dismissed_balance"] = state.get("balance_signature")
+                    elif action == "dismiss_project":
+                        key = req.get("id")
+                        live = valid_projects(state.get("projects", {}), current, state.get("suppressed", []))
+                        if key not in live:
+                            raise ValueError("Stale project")
+                        group = live[key]
+                        state.setdefault("rejected_groups", []).append(
+                            [group.get("links", {}).get(uid, uid) for uid in group["basis"]])
+                        state["projects"].pop(key)
+                    elif action == "dismiss_thread":
+                        key = req.get("id")
+                        thread = valid_threads(state.get("ongoing", {}), current).get(key)
+                        if not thread:
+                            raise ValueError("Outdated thread")
+                        # Suppress only this projection. Do not touch source material or tasks.
+                        state["suppressed"] = sorted(set(state.get("suppressed", []))
+                                                    | {e["id"] for e in thread["events"]})
+                        state["ongoing"].pop(key)
+                    elif action in ("progress", "result"):
+                        tracked = state.get("tracking", {}).get(req.get("id"))
+                        if not tracked or resolve(tracked, current, task_index(current)) is None:
+                            raise ValueError("Follow-up no longer available")
+                        self.record(state, tracked, action, req, now)
+                    elif not card or any(k not in current for k in card["basis"]):
+                        raise ValueError("Proposal changed")
+                    elif action == "later" and card:
                         state["hidden"] = stamp + 86400
                     elif action in ("accept", "mute", "correct") and card and card["expires"] > stamp:
                         self.record(state, card, action, req, now)
-                    elif action == "result" and state.get("tracking"):
-                        self.record(state, state["tracking"][req["id"]], action, req, now)
                     else:
                         raise ValueError()
                 else:
                     raise ValueError()
                 self.save(path, state)
-            result = dict(enabled=state["enabled"], files=state["files"], topics=list(state["topics"].values()),
+            result = dict(progress_supported=True, enabled=state["enabled"], files=state["files"], topics=list(state["topics"].values()),
                           status=state["status"], rev=state["rev"], running=self.running,
                           daily=state.get("daily", False), explore=state.get("explore", False),
                           research=state.get("research", [])[-12:])
             card = state.get("card")
             tracking = state.get("tracking")
-            if not state["enabled"] or not (card or tracking):
+            threads = state.get("ongoing", {})
+            projects = state.get("projects", {})
+            if not state["enabled"] or not (card or tracking or threads or projects):
                 return result
         rows = self.collect(self.lab, owner, now, state["files"])
         with self.lock:
             if self.load(owner)[1]["rev"] != state["rev"]:
                 raise ValueError()
-            result["tracking"] = [dict(id=uid, topic=item["topic"]) for uid, item in (tracking or {}).items()
-                                  if all(key in rows for key in item["basis"])]
+            result["tracking"] = list(tracking_view(state, rows))
+            result["ongoing"] = list(ongoing_view(threads, rows))[:32]
+            live = valid_projects(projects, rows, state.get("suppressed", []))
+            result["projects"] = list(project_view(live, rows, threads, now))[:12]
+            view = current_portfolio(state, live, rows, now)
+            if view:
+                result["portfolio"] = view
             if card and stamp >= state.get("hidden", 0) and stamp < card["expires"]:
                 if all(uid in rows for uid in card["basis"]):
-                    result["card"] = card
+                    result["card"] = {k: v for k, v in card.items() if k != "links"}
             return result
 
     def record(self, state, card, action, req, now):
-        note = req.get("note", "").strip()
-        if action in ("correct", "result") and (not clean(note) or len(note) > 900):
-            raise ValueError()
+        def line(text):
+            if not isinstance(text, str):
+                raise ValueError()
+            return " ".join(text.splitlines()).strip()
+
+        note = line(req.get("note", ""))
         item = {k: card[k] for k in ("topic", "advice", "check", "basis")}
-        item.update(decision=action, user=note, at=now.isoformat(timespec="minutes"))
+        if action == "accept":
+            item["followup"] = secrets.token_hex(12)
+        if action in ("progress", "result"):
+            # Keep explicit answers separate. Do not infer a result from task completion.
+            labels = {"attempt": "实际做法", "effect": "效果", "preference": "个人感受", "next": "下一步"}
+            raw = req.get("experience", {})
+            if type(raw) is not dict or not raw.keys() <= labels.keys():
+                raise ValueError()
+            fields = {k: line(v) for k, v in raw.items()}
+            if not all(clean(v) and len(v) <= 900 for v in fields.values()):
+                raise ValueError()
+            if fields:
+                note = " ｜ ".join(f"{labels[k]}　{fields[k]}" for k in labels if k in fields)
+            item.update(experience=fields, accepted_at=card.get("at"), followup=req["id"])
+        if action in ("correct", "progress", "result") and (not clean(note) or len(note) > 900):
+            raise ValueError()
+        item.update(decision=action, user=note, at=now.isoformat(timespec="minutes"),
+                    links=card.get("links", {}))
         state["log"].append(item)
         if action == "accept":
-            state.setdefault("tracking", {})[secrets.token_hex(12)] = item
+            state.setdefault("tracking", {})[item["followup"]] = item
         if action == "result":
             state["tracking"].pop(req["id"])
-        else:
+        elif action != "progress":
             state.pop("card")
             state.pop("hidden", None)
-        state.update(status="pending", scan=0, due=0 if action in ("correct", "result") else state["due"])
+        state.update(status="pending", scan=0, due=0 if action in ("correct", "progress", "result") else state["due"])
 
     def commit(self, owner, rev, **changes):
         with self.lock:
@@ -205,6 +423,17 @@ class Proactive:
             state.update(changes)
             self.save(path, state)
             return True
+
+    def reserve_comparison(self, owner, rev, day):
+        # Reserve before network I/O. Even a timeout, interrupt or restart consumes this slot.
+        with self.lock:
+            path, current = self.load(owner)
+            if (not current["enabled"] or current["rev"] != rev
+                    or current.get("comparison_day") == day):
+                raise PermissionError()
+            current["comparison_day"] = day
+            self.save(path, current)
+            return current["rev"]
 
     async def cycle(self, now):
         lab = self.lab
@@ -227,7 +456,7 @@ class Proactive:
                 # Do not compete with active conversations or updates.
                 raise InterruptedError()
             latest = await asyncio.to_thread(self.collect, lab, owner, dt.datetime.now(), state["files"])
-            if not rows.keys() <= latest.keys():
+            if any(latest.get(k) != entry for k, entry in rows.items()):
                 raise InterruptedError()
             await asyncio.to_thread(check)
 
@@ -235,32 +464,86 @@ class Proactive:
             rows = await asyncio.to_thread(self.collect, lab, owner, now, state["files"])
             fingerprint = digest(rows)
             due_research = research_due(state, now)
-            if not rows or (not due_research and stamp < state["due"] and fingerprint == state.get("fingerprint")):
+            cadence = review_scope(state, now)
+            same = fingerprint == state.get("fingerprint")
+            # Absent changes, let a scheduled follow-up, weekly/monthly pass or public
+            # research wake us. Merely reaching a polling interval isn't a reason to pay.
+            if not rows or (not due_research and cadence == "日常" and stamp < state["due"] and same):
                 if not rows:
-                    self.commit(owner, rev, status="empty", card=None, scan=stamp+1800, due=stamp+1800)
+                    self.commit(owner, rev, status="empty", card=None, notes={}, seen=[], ongoing={}, projects={},
+                                portfolio=None, balance_ids=[], balance_signature=None,
+                                scan=stamp+1800, due=stamp+1800)
                 else:
-                    self.commit(owner, rev, scan=stamp+1800, status="ready" if state.get("card") else "quiet")
+                    active = state.get("card")
+                    if active and active["expires"] <= stamp:
+                        active = None
+                    self.commit(owner, rev, scan=stamp+1800, card=active,
+                                status="ready" if active else "quiet")
                 return
             if not lab.key:
                 raise ValueError("No service")
             past = history(state, rows)
-            audit = state.get("research", [])
+            seen = set(state.get("seen", ()))
+            notes = dict(state.get("notes", {})) if seen <= rows.keys() else {}
+            ongoing = valid_threads(state.get("ongoing", {}), rows)
+            suppressed = set(state.get("suppressed", []))
+            projects = projects_for_review(state.get("projects", {}), rows, suppressed)
+            selection = {}
+            today = now.date().isoformat()
+            audit = list(state.get("research", []))
             recent = [r["topic"] for r in audit[-30:]]
 
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=150)) as client:
                 model = self.provider(lab, client, guard)
                 card, delay = await asyncio.wait_for(
                     deliberate(model, now, rows, past, state["topics"], due=due_research,
-                               recent=recent, audit=audit), 1200)
+                               recent=recent, audit=audit, cadence=cadence, notes=notes,
+                               changed=rows.keys() - seen if "ongoing" in state else None, ongoing=ongoing,
+                               suppressed=suppressed, projects=projects,
+                               rejected=state.get("rejected_groups", []), selection=selection), 1200)
+                projects = {k: p for k, p in projects.items() if not p.get("pending")}
+                prior = [k for k in state.get("balance_ids", []) if k in rows and k not in suppressed]
+                focus = list(dict.fromkeys(selection.get("ids", []) + prior))[:16]
+                signature = portfolio_basis(projects, rows, focus)
+                saved = state.get("portfolio")
+                different = signature != state.get("balance_signature")
+                urgent = selection.get("changed") and not same
+                if different or urgent or not current_portfolio(state, projects, rows, now):
+                    saved = None
+                wanted = (different or cadence != "日常" or urgent or state.get("balance_pending"))
+                eligible = (len(projects) >= 2 and signature != state.get("dismissed_balance")
+                            and wanted)
+                pending = eligible and state.get("comparison_day") == today
+                if eligible and not pending:
+                    context = portfolio_context(projects, rows, focus, now)
+                    rev = self.reserve_comparison(owner, rev, today)
+                    try:
+                        raw = await asyncio.wait_for(model.ask(PORTFOLIO, context), 120)
+                        view = checked_portfolio(raw, context)
+                        saved = dict(basis=signature, view=view) if view else None
+                    except (InterruptedError, PermissionError):
+                        raise
+                    except (ValueError, TypeError, KeyError, OSError, asyncio.TimeoutError, aiohttp.ClientError):
+                        # Do not discard the regular review or retry a paid ranking in a loop.
+                        saved = None
             await asyncio.to_thread(check)
             current = await asyncio.to_thread(self.collect, lab, owner, dt.datetime.now(), state["files"])
             if digest(current) != fingerprint:
                 self.commit(owner, rev, status="pending", card=None, scan=stamp+300, due=stamp+300)
                 return
             due = stamp + delay * 3600
+            if pending:
+                tomorrow = dt.datetime.combine(now.date() + dt.timedelta(days=1), dt.time())
+                due = min(due, tomorrow.timestamp())
+            reviews = dict(state.get("reviews") or {"week": today, "month": today})
+            if cadence != "日常":
+                reviews["week"] = today
+            if cadence.startswith("月"):
+                reviews["month"] = today
             if card:
                 basis = [p["id"] for p in card["proof"] if p["id"] in rows]
-                card.update(basis=basis, expires=stamp+card.pop("valid")*3600,
+                links = {uid: rows[uid]["task"]["ref"] for uid in basis if "task" in rows[uid]}
+                card.update(basis=basis, links=links, expires=stamp+card.pop("valid")*3600,
                             created=now.isoformat(timespec="minutes"))
                 if any(i["decision"] == "mute" and i["topic"] == card["topic"] for i in state["log"]):
                     card = None
@@ -269,9 +552,18 @@ class Proactive:
             log = state["log"]
             if card:
                 log.append(dict(topic=card["topic"], advice=card["advice"], decision="offered",
-                                basis=card["basis"], at=card["created"]))
+                                basis=card["basis"], links=card["links"], at=card["created"]))
+            # Preserve an unread page suggestion on an unchanged quiet review.
+            previous = state.get("card")
+            if (not card and same and previous and previous.get("announce") is False
+                    and stamp < previous["expires"] and not due_research
+                    and state["status"] == "ready" and all(k in rows for k in previous["basis"])):
+                card = previous
             self.commit(owner, rev, status="ready" if card else "quiet", card=card, due=due,
-                        scan=stamp+1800, fingerprint=fingerprint, log=log, research=audit[-100:])
+                        scan=stamp+1800, fingerprint=fingerprint, log=log, research=audit[-100:],
+                        reviews=reviews, notes=notes, seen=list(rows), ongoing=ongoing, projects=projects,
+                        portfolio=saved, balance_ids=focus, balance_signature=signature,
+                        balance_pending=pending)
         except InterruptedError:
             self.commit(owner, rev, status="pending", scan=stamp+300, due=stamp+300)
         except Exception:
