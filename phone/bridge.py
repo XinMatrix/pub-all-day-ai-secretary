@@ -145,6 +145,13 @@ def token_counts(usage):
     return hit, prompt - hit, output
 
 
+async def deliver_reply(emit, decision):
+    # The transcript can have a visual appendix. Conversation history and
+    # playback get only the complete answer the person was meant to hear.
+    extra = {"screen": decision.screen} if decision.screen else {}
+    await emit("回答 · " + decision.reply, decision.reply, **extra)
+
+
 async def deepseek(client, key, pcm, emit, prior=None, usage=None, prepare=None, assistant=None, daily=None, route=None):
     headers = {"Authorization": "Bearer " + key}
     def upload():
@@ -167,7 +174,7 @@ async def deepseek(client, key, pcm, emit, prior=None, usage=None, prepare=None,
         decision = await route(messages, text)
         if decision is not None:
             if decision.reply:
-                await emit("回答 · " + decision.reply, decision.reply)
+                await deliver_reply(emit, decision)
             return decision
     continuing = len(messages) >= 2 and messages[-2]["role"] == "user"
     if messages and prepare:
@@ -198,20 +205,21 @@ async def deepseek(client, key, pcm, emit, prior=None, usage=None, prepare=None,
     if not messages:
         return
     # Re-evaluate fragments as conversation only. Do not replay pending tool actions.
-    instructions = SYSTEM + (polish.VOICE_EDIT if prepare else "")
+    from conversation import VOICE_FORMAT
+    instructions = SYSTEM + (polish.VOICE_EDIT + VOICE_FORMAT if prepare else "")
     if continuing:
         instructions += ("\n最后两条用户消息分别是未完成的前半句和新转写。连起来理解，"
                          "若后一句明确改口或另问，按新问题回答。仍没说完就用 wait。"
                          "涉及操作请用户完整重述，不得声称已执行。\n当前时间 " +
                          datetime.datetime.now().astimezone().isoformat(timespec="seconds"))
-    payload = {"model": "deepseek-flash", "max_tokens": 256, "thinking": {"type": "disabled"},
+    payload = {"model": "deepseek-flash", "max_tokens": 1024 if prepare else 256, "thinking": {"type": "disabled"},
                "response_format": {"type": "json_object"},
                "messages": [{"role": "system", "content": instructions}, *messages]}
     decision = await skills80.completion(client, key, payload, usage, token_counts,
                                          lambda choice: Decision.parse(choice, messages[-1]["content"]),
                                          voice=prepare is not None)
     if decision.action == "reply":
-        await emit("回答 · " + decision.reply, decision.reply)
+        await deliver_reply(emit, decision)
     return decision
 
 
@@ -1037,19 +1045,14 @@ class Lab:
                 os.getenv("SECRETARY_LIVE_MODELS") else None)
         preview = asyncio.create_task(live.run()) if live else None
 
-        async def emit(text, answer=None):
+        async def emit(text, answer=None, *, screen=""):
             msg = {"text": text}
             if answer:
-                msg["answer"] = answer
-                # S14: the screen keeps the full answer; the earphone reads a
-                # short, clean copy (no URLs/Markdown/citation blocks).
-                try:
-                    from quiet_reply import brief
-                    spoken = brief(answer)
-                    if spoken and spoken != answer:
-                        msg["brief"] = spoken
-                except Exception:
-                    pass
+                from quiet_reply import brief
+                msg["answer"] = answer + ("\n\n" + screen if screen else "")
+                spoken = brief(answer)
+                if spoken != msg["answer"]:
+                    msg["brief"] = spoken
             await send(msg)
             if answer:
                 self.metrics["replies"] += 1
@@ -1403,7 +1406,7 @@ class Lab:
                             return Decision("reply", "已在本机处理。", "已核对资料")
                         if isinstance(decision, Decision):
                             if decision.action == "reply":
-                                await deliver("回答 · " + decision.reply, decision.reply)
+                                await deliver_reply(deliver, decision)
                             return decision
                         phase = "电脑工具"
                         refs = []
@@ -1447,7 +1450,7 @@ class Lab:
                         # Do not send device search results, tool output or drafts in later prompts.
                         return Decision("reply", "已转交设备处理，结果以设备回执为准。", messages[-1]["content"])
 
-                    async def deliver(text, answer=None):
+                    async def deliver(text, answer=None, *, screen=""):
                         nonlocal displayed, speaker
                         if captions and text.startswith("转写 · "):
                             # Even when a later wake/cut invalidates a command, keep the speech record.
@@ -1491,7 +1494,7 @@ class Lab:
                                     if review_session:
                                         review_session.reply(answer, stamp)
                                     self.metrics.update(voice_status="已回答", voice_error="")
-                                await emit(text, answer)
+                                await emit(text, answer, screen=screen)
                         if path and text.startswith("转写 · "):
                             try:
                                 await asyncio.to_thread(self.archive.transcript, path, text[5:])

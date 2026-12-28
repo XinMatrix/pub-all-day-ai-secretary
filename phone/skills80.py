@@ -16,7 +16,7 @@ import cloud_link
 import aiohttp
 import archive_request
 import diary_semantics
-from conversation import Decision, SYSTEM, WAKE_CONTEXT, SPOKEN
+from conversation import Decision, SYSTEM, WAKE_CONTEXT, SPOKEN, VOICE_FORMAT
 from pc_archive import protect, unprotect
 
 _spec = importlib.util.spec_from_file_location(
@@ -346,7 +346,9 @@ async def reason(client, key, messages, passive, usage, counts, personal=False, 
 查本人手机实际行程、去过哪里、行车、步行、逛街或停留时长，优先用 phone 的 trip_today 或 trip_yesterday，
 query 为空。其他日期说明范围限制，不能把计划当成已发生行程。只查语音或日记时仍用 archive。"""
     if voice and not passive:
-        instructions += WAKE_CONTEXT + polish.VOICE_EDIT + SPOKEN
+        instructions = instructions.replace('{"action":"reply","reply":"一两句简洁中文"}',
+                                            '{"action":"reply","mode":"简答","reply":"口头正文"}', 1)
+        instructions += WAKE_CONTEXT + polish.VOICE_EDIT + SPOKEN + VOICE_FORMAT
         instructions += '\n口语直接回答，简单问题一句话，不要括号复述。时间只用一种说法。明显没说完时返回 {"action":"wait","reply":""}，不要催促。'
     payload = {"model": "deepseek-flash", "thinking": {"type": "disabled"},
                "max_tokens": 1024, "response_format": {"type": "json_object"},
@@ -471,18 +473,30 @@ def voice_reply(choice, prompt):
     if not isinstance(raw, str):
         return None
     fence = re.fullmatch(r"\s*\x60{3}(?:json)?\s*(.*?)\s*\x60{3}\s*", raw, flags=re.S|re.I)
-    if not fence and '"display"' not in raw:
+    if not fence and '"display"' not in raw and '"screen"' not in raw and '"mode"' not in raw:
         return None
     obj = json.loads(fence[1] if fence else raw, object_pairs_hook=unique)
-    if not isinstance(obj, dict) or obj.get("action") != "reply" or set(obj) - {"action","reply","display"}:
+    if not isinstance(obj, dict) or obj.get("action") != "reply" or set(obj) - {"action","reply","display","screen","mode"}:
+        return None
+    mode = obj.pop("mode", "")
+    if mode not in ("", "脱险", "澄清", "实用", "简答", "通俗", "深入"):
+        return None
+    screen = obj.pop("screen", "")
+    if not isinstance(screen, str):
         return None
     candidate = obj.pop("display", None)
     plain = {"finish_reason":"stop", "message":{"content":json.dumps(obj)}}
     decision = Decision.parse(plain, prompt)
+    if mode == "澄清":
+        # The model selected a follow-up question. Wait for the answer
+        # instead of speaking its guesses about the alternatives.
+        question = re.match(r"[^。！？!?]*[？?]", decision.reply)
+        if question:
+            decision = Decision("reply", question[0], prompt)
+            screen = ""
     edited = polish.light(candidate) if isinstance(candidate,str) and len(candidate)<=660 else ""
-    if polish.accept(polish.light(prompt), edited):
-        return Decision("reply", decision.reply, prompt, display=edited)
-    return decision
+    display = edited if polish.accept(polish.light(prompt), edited) else ""
+    return Decision("reply", decision.reply, prompt, display=display, screen=screen.strip())
 
 
 async def completion(client, key, payload, usage, counts, validate, passive=False, voice=False):
@@ -528,7 +542,7 @@ async def completion(client, key, payload, usage, counts, validate, passive=Fals
             system = SYSTEM + "\n当前时间 " + dt.datetime.now().astimezone().isoformat(timespec="seconds")
             system += "\n仅提供简短口头回答。涉及设备、记忆或操作时请用户重新确认需求，不要推测或声称完成。"
             if voice:
-                system += polish.VOICE_EDIT + "\n必须只返回一个合法 JSON 对象。"
+                system += polish.VOICE_EDIT + VOICE_FORMAT + "\n必须只返回一个合法 JSON 对象。"
             payload = dict(payload, temperature=0, max_tokens=512,
                            messages=[{"role": "system", "content": system}, *payload["messages"][1:]])
 

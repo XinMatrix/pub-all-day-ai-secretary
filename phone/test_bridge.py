@@ -487,7 +487,8 @@ class PhoneTest(unittest.IsolatedAsyncioTestCase):
                 "第四句继续展开，确保整段回答超过短答阈值。")
 
         async def fake(client, key, clip, emit, prior, usage):
-            await emit("回答 · " + long, long)
+            from bridge import deliver_reply
+            await deliver_reply(emit, Decision("reply", long, "讲清楚，附一张表", screen="表格正文"))
 
         with patch("bridge.deepseek", fake):
             r, w, ack = await self.connect("cloud")
@@ -500,10 +501,8 @@ class PhoneTest(unittest.IsolatedAsyncioTestCase):
                 item = json.loads(await asyncio.wait_for(r.readline(), 3))
                 if "answer" in item:
                     break
-            self.assertEqual(item["answer"], long)
-            self.assertIn("brief", item)
-            self.assertLess(len(item["brief"]), len(long))
-            self.assertIn("其余内容在窗口里", item["brief"])
+            self.assertEqual(item["answer"], long + "\n\n表格正文")
+            self.assertEqual(item["brief"], long)
             w.close()
             await w.wait_closed()
 

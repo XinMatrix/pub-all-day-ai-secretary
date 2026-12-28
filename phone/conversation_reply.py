@@ -217,10 +217,7 @@ def present(result, query="", view=""):
     elif len(compact) <= 76:
         spoken = finish(compact)
     else:
-        spoken = brief(compact, limit=64)
-        if len(spoken) > 80 or "其余内容在窗口里" in spoken:
-            sentences = parts(compact)
-            spoken = finish(sentences[0]) if len(sentences) > 1 else LONG
+        spoken = brief(compact, limit=180)
     if spoken != text:
         return dict(result, brief=spoken)
     return result
