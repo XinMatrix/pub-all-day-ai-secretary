@@ -25,6 +25,98 @@ public final class Today extends LocalPage {
     private int generation;
     private boolean visible;
 
+    private static SharedPreferences speechSettings(Context c){
+        return c.getSharedPreferences("voice-context", MODE_PRIVATE);
+    }
+
+    private void speechOption(String key,String title,String note){
+        SharedPreferences settings=speechSettings(this);
+        CheckBox option=new CheckBox(this);
+        option.setText(title);
+        option.setChecked(settings.getBoolean(key,false));
+        option.setOnCheckedChangeListener((v,on)->settings.edit().putBoolean(key,on).apply());
+        column.addView(option);
+        label(column,note,14);
+    }
+
+    // Existing fixes only. Never request permission, start a sensor or transmit coordinates.
+    private static void placeHint(Context c,JSONObject req)throws Exception{
+        if(!DeviceData.precise(c) || !DeviceData.available(c))return;
+        android.location.LocationManager manager=c.getSystemService(android.location.LocationManager.class);
+        android.location.Location point=null;
+        for(String source:manager.getProviders(true)){
+            android.location.Location p=manager.getLastKnownLocation(source);
+            if(!DeviceData.recent(p) || p.isFromMockProvider() || p.getAccuracy()>80)continue;
+            if(point==null || DeviceData.age(p)<DeviceData.age(point))point=p;
+        }
+        if(point==null)return;
+        String place=null;
+        if(point.hasSpeed() && point.hasSpeedAccuracy() && point.getSpeed()-point.getSpeedAccuracyMetersPerSecond()>1){
+            place="移动中";
+        }else{
+            JSONArray notes=new NoteStore(c).identified();
+            for(int i=0;i<notes.length();i++){
+                JSONObject row=notes.getJSONObject(i);
+                String pin=row.optString("pin");
+                if(!"家".equals(pin) && !"公司".equals(pin))continue;
+                float[] distance=new float[1];
+                android.location.Location.distanceBetween(point.getLatitude(),point.getLongitude(),
+                    row.getDouble("latitude"),row.getDouble("longitude"),distance);
+                if(distance[0]+point.getAccuracy()<=150){
+                    if(place!=null && !place.equals(pin+"附近"))return;
+                    place=pin+"附近";
+                }
+            }
+        }
+        if(place!=null && DeviceData.recent(point) && DeviceData.precise(c))
+            req.put("place",place).put("age_ms",DeviceData.age(point));
+    }
+
+    static void shareWake(Context c,String token){
+        if(token.isEmpty() || !speechSettings(c).getBoolean("share",false))return;
+        new Thread(()->{
+            try{
+                JSONObject req=new JSONObject().put("op","voice_context").put("token",token);
+                BatteryManager battery=c.getSystemService(BatteryManager.class);
+                if(battery!=null){
+                    int n=battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+                    if(n>=0 && n<=100)req.put("battery",n);
+                    req.put("charging",battery.isCharging());
+                }
+                try{placeHint(c,req);}catch(Exception unavailable){}
+                if(speechSettings(c).getBoolean("share",false))call(c,req);
+            }catch(Exception unavailable){}
+        },"voice-context").start();
+    }
+
+    private static boolean availableForAdvice(Context c){
+        int hour=LocalDateTime.now().getHour();
+        return hour>=9 && hour<21 && speechSettings(c).getBoolean("announce",false)
+            && WechatNotice.locked(c) && Mic.noticeSession()!=null
+            && SystemClock.elapsedRealtime()>Mic.heardUntil+15000
+            && c.getSystemService(NotificationManager.class).getCurrentInterruptionFilter()==NotificationManager.INTERRUPTION_FILTER_ALL;
+    }
+
+    private static void suggestIfIdle(Context c){
+        try{
+            if(!availableForAdvice(c))return;
+            JSONObject result=call(c,new JSONObject().put("op","advice").put("action","view"));
+            JSONObject card=result.optJSONObject("card");
+            if(!result.optBoolean("enabled") || card==null)return;
+            String id=card.getString("created");
+            String speech=card.getString("advice").trim();
+            double expires=card.getDouble("expires");
+            if(speech.isEmpty() || speech.length()>100 || speech.contains("://"))return;
+            Assistant.UI.post(()->{
+                Mic session=Mic.noticeSession();
+                SharedPreferences prefs=speechSettings(c);
+                if(session==null || !availableForAdvice(c) || expires<=System.currentTimeMillis()/1000.0
+                        || id.equals(prefs.getString("offered","")))return;
+                if(session.playNotice("advice-"+id,speech))prefs.edit().putString("offered",id).apply();
+            });
+        }catch(Exception unavailable){}
+    }
+
     static JSONObject call(Context c,JSONObject req) throws Exception {
         try (SSLSocket socket=Peer.connect(c,unused -> {})) {
             socket.setSoTimeout(45000);
@@ -115,6 +207,7 @@ public final class Today extends LocalPage {
             active=job;
             IO.execute(()->{
                 if(active==job){FollowUp.sync(this);notifyIfNeeded(this);}
+                if(active==job)suggestIfIdle(getApplicationContext());
                 if(active==job) jobFinished(job,false);
             });
             return true;
@@ -127,6 +220,8 @@ public final class Today extends LocalPage {
         label(column,"今天与提醒",27);
         status=label(column,"正在连接电脑…",14);
         button(column,"刷新",v->{load("today",null);advice("view",null,null);});
+        speechOption("share","说话时参考手机状态","唤醒后把电量、充电状态和最近一分钟能判断出的家附近、公司附近或移动中，交给配对电脑和 DeepSeek 辅助理解。不会发送坐标。关闭后下次唤醒不再分享。");
+        speechOption("announce","空闲时用耳麦听新建议","还需要开启主动建议。上午九点到晚上九点，锁屏、耳麦空闲且没开勿扰时，偶尔读一条短建议。");
         advice=new LinearLayout(this);
         advice.setOrientation(LinearLayout.VERTICAL);
         advice.setBackground(surface(PANEL,18));
@@ -187,7 +282,7 @@ public final class Today extends LocalPage {
         LinearLayout box=new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(22),dp(10),dp(22),0);
-        label(box,"允许电脑定期将已分享记忆、日记片段、电脑待办和本页反馈交给 DeepSeek 分析，产生接口费用。建议只在这里显示，不主动播报或执行。关闭会停止后续研究，保留反馈。",15);
+        label(box,"允许电脑定期将已分享记忆、日记片段、电脑待办和本页反馈交给 DeepSeek 分析，产生接口费用。默认只在这里显示，可单独开启耳麦播报。不会替你执行。关闭会停止后续研究，保留反馈。",15);
         CheckBox enable=new CheckBox(this);
         enable.setText("开启主动建议");enable.setChecked(state.optBoolean("enabled"));box.addView(enable);
         CheckBox files=new CheckBox(this);

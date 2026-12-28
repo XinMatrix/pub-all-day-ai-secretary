@@ -16,7 +16,7 @@ import cloud_link
 import aiohttp
 import archive_request
 import diary_semantics
-from conversation import Decision, SYSTEM, WAKE_CONTEXT
+from conversation import Decision, SYSTEM, WAKE_CONTEXT, SPOKEN
 from pc_archive import protect, unprotect
 
 _spec = importlib.util.spec_from_file_location(
@@ -346,7 +346,7 @@ async def reason(client, key, messages, passive, usage, counts, personal=False, 
 查本人手机实际行程、去过哪里、行车、步行、逛街或停留时长，优先用 phone 的 trip_today 或 trip_yesterday，
 query 为空。其他日期说明范围限制，不能把计划当成已发生行程。只查语音或日记时仍用 archive。"""
     if voice and not passive:
-        instructions += WAKE_CONTEXT + polish.VOICE_EDIT
+        instructions += WAKE_CONTEXT + polish.VOICE_EDIT + SPOKEN
         instructions += '\n口语直接回答，简单问题一句话，不要括号复述。时间只用一种说法。明显没说完时返回 {"action":"wait","reply":""}，不要催促。'
     payload = {"model": "deepseek-flash", "thinking": {"type": "disabled"},
                "max_tokens": 1024, "response_format": {"type": "json_object"},

@@ -11,10 +11,10 @@ import skills80
 
 class VoiceRounds(unittest.IsolatedAsyncioTestCase):
     def test_clock(self):
-        for hour, expected in [(0,"凌晨12:08"), (9,"上午9:08"), (12,"中午12:08"),
-                               (14,"下午2:08"), (23,"晚上11:08")]:
+        for hour, expected in [(0,"凌晨十二点零八分"), (9,"上午九点零八分"), (12,"中午十二点零八分"),
+                               (14,"下午两点零八分"), (23,"晚上十一点零八分")]:
             now = dt.datetime(2026, 12, 24, hour, 8)
-            self.assertEqual(direct_reply("现在几点了？", now).reply, "今天是26年12月24日"+expected+"。")
+            self.assertEqual(direct_reply("现在几点了？", now).reply, expected+"。")
         for text in ("提醒我现在几点了", "纽约现在几点了", "今天几点开会", "几点了是什么意思"):
             self.assertIsNone(direct_reply(text))
 
@@ -155,7 +155,8 @@ class VoiceRounds(unittest.IsolatedAsyncioTestCase):
         chat = Conversation()
         await self.ask(chat, "马斯克，现在", [choice(dict(action="wait",reply=""))])
         result, client, _ = await self.ask(chat, "几点了？", [])
-        self.assertIn("今天是", result.reply)
+        self.assertIn("点", result.reply)
+        self.assertNotIn("年", result.reply)
         self.assertEqual(client.post.call_count, 1)
         result, _, _ = await self.ask(chat, "退下吧。", [])
         self.assertEqual(result.action, "end")

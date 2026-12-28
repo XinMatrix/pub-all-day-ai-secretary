@@ -46,6 +46,7 @@ class PhoneTest(unittest.IsolatedAsyncioTestCase):
         with patch("bridge.aiohttp.ClientSession.post", side_effect=mock_post):
             r, w, ack = await self.connect("auto-cloud-barge-chat")
             self.assertEqual(ack, b"OK cloud\n")
+            farewells = []
             for i in range(1, 56):
                 flags = 0x80000000 if i == 11 else (0x40000000 if i == 10 else 0)
                 body = struct.pack("<h", 5000)*1600 if i <= 50 and (i-1)%10 < 2 else bytes(FRAME)
@@ -53,6 +54,8 @@ class PhoneTest(unittest.IsolatedAsyncioTestCase):
                 if i % 5 == 0:
                     while True:
                         msg = json.loads(await asyncio.wait_for(r.readline(), 3))
+                        if msg.get("left_chat"):
+                            farewells.append(msg.get("answer"))
                         if msg.get("frames") == i:
                             break
                     if i in (15,25,35):
@@ -60,6 +63,7 @@ class PhoneTest(unittest.IsolatedAsyncioTestCase):
                     if i >= 45:
                         self.assertFalse(msg["chat_active"])
                 await asyncio.sleep(.065)
+            self.assertEqual(farewells, ["我退下了。"])
             self.assertEqual([len(p) for p in prompts], [1,3,5,7])
             self.assertEqual(formats, [{"type": "json_object"}]*4)
             self.assertEqual([p["content"] for p in prompts[2][::2]], ["介绍杭州","换成苏州","那里呢"])

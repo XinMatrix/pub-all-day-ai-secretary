@@ -151,6 +151,7 @@ class AutoConnect(unittest.IsolatedAsyncioTestCase):
         self.lab.key = "fixture"
         await self.request(self.first)
         responses = [Response({"text":"马斯克，请介绍一座城市"}),
+                     Response({"choices":[choice(dict(kind="request", say=""))]}),
                      Response({"choices":[{"finish_reason":"stop","message":{"content":"{"}}]}),
                      Response({"choices":[choice(dict(action="reply", reply="合成答复"))]})]
         with patch("aiohttp.ClientSession.post", side_effect=responses) as post:
@@ -158,8 +159,8 @@ class AutoConnect(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([e["spoken"] for e in events if "spoken" in e], ["马斯克，请介绍一座城市"])
             self.assertEqual(events[-1]["answer"], "合成答复")
             self.assertFalse(any(e.get("voice_stage") or "assistant" in e for e in events))
-            self.assertEqual(post.call_count, 3)
-            self.assertEqual(self.lab.totals["requests"], 2)
+            self.assertEqual(post.call_count, 4)
+            self.assertEqual(self.lab.totals["requests"], 3)
 
     async def test_updates_require_enrolled_signer_and_exact_digest(self):
         apk = b"sample" * 40000

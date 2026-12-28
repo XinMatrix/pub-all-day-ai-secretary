@@ -634,14 +634,17 @@ public class Mic extends Service {
                         continue;
                     }
                     if(!event.has("answer") && !msg.startsWith("转写 · ")) log(msg);
-                    if(event.has("wake_id")) confirmWake(event.optInt("wake_id"));
+                    if(event.has("wake_id")) {
+                        confirmWake(event.optInt("wake_id"));
+                        if(!finished && !leaving)Today.shareWake(getApplicationContext(),event.optString("voice_token"));
+                    }
                     if(event.has("answer") && !leaving){
                         String reply=event.getString("answer");
                         String spoken=event.optString("brief",reply);
                         SpeechLog.append(this,true,reply,recordMode);
                         ui.post(()->{
                             if (finished || leaving || token!=generation) return;
-                            if(Assistant.draft==null && !Assistant.sending) Assistant.clear();
+                            if(!event.optBoolean("left_chat") && Assistant.draft==null && !Assistant.sending) Assistant.clear();
                             speak(spoken);
                         });
                     }

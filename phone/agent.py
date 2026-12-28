@@ -169,6 +169,10 @@ class Agent:
 
     def request(self, req):
         op = req["op"]
+        if op == "voice_context" and self.proactive:
+            from research import owner_id
+            lab = self.proactive.lab
+            return {"accepted": lab.voice_snapshot.accept(owner_id(lab.phone), req)}
         if op == "advice" and self.proactive:
             return self.proactive.request(req)
         if op == "receive":

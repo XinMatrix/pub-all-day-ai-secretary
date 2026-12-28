@@ -96,6 +96,11 @@ def research_due(state, now):
     return due
 
 
+def unavailable(lab):
+    return (lab.busy and not getattr(lab, "listening_idle", False)
+            or lab.text_busy or lab.updating or lab.recovering)
+
+
 class Proactive:
     def __init__(self, lab, collector=collect, provider=DeepSeek):
         self.lab = lab
@@ -218,7 +223,7 @@ class Proactive:
 
         async def guard():
             await asyncio.to_thread(check)
-            if lab.busy or lab.text_busy or lab.updating or lab.recovering:
+            if unavailable(lab):
                 # Do not compete with active conversations or updates.
                 raise InterruptedError()
             latest = await asyncio.to_thread(self.collect, lab, owner, dt.datetime.now(), state["files"])
@@ -277,7 +282,7 @@ class Proactive:
         lab = self.lab
         while not lab.stop.is_set():
             try:
-                if lab.phone.file.exists() and not (lab.busy or lab.text_busy or lab.updating or lab.recovering):
+                if lab.phone.file.exists() and not unavailable(lab):
                     self.running = True
                     await self.cycle(dt.datetime.now())
             except Exception:

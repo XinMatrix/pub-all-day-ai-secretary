@@ -21,6 +21,7 @@ from pathlib import Path
 
 import aiohttp
 import skills80
+import voice_turn
 import information_value
 import transcript_polish as polish
 import cloud_link
@@ -133,7 +134,7 @@ def token_counts(usage):
     return hit, prompt - hit, output
 
 
-async def deepseek(client, key, pcm, emit, prior=None, usage=None, prepare=None, assistant=None, daily=None):
+async def deepseek(client, key, pcm, emit, prior=None, usage=None, prepare=None, assistant=None, daily=None, route=None):
     headers = {"Authorization": "Bearer " + key}
     def upload():
         data = aiohttp.FormData()
@@ -151,6 +152,12 @@ async def deepseek(client, key, pcm, emit, prior=None, usage=None, prepare=None,
         return
     messages = prepare(text) if prepare else dialogue(text, prior)
     await emit("转写 · " + text)
+    if messages and route:
+        decision = await route(messages, text)
+        if decision is not None:
+            if decision.reply:
+                await emit("回答 · " + decision.reply, decision.reply)
+            return decision
     continuing = len(messages) >= 2 and messages[-2]["role"] == "user"
     if messages and prepare:
         prompt = messages[-1]["content"]
@@ -244,6 +251,8 @@ class Lab:
         self.download = secrets.token_urlsafe(16)
         self.started = time.monotonic()
         self.failures = collections.deque()
+        self.listening_idle = False
+        self.voice_snapshot = voice_turn.Snapshot()
         self.busy = self.enrolling = False
         self.headset_link = None
         self.events = collections.deque(maxlen=60)
@@ -971,7 +980,11 @@ class Lab:
         expires = pending_until = 0
         generation = 0
         chat = Conversation() if multi else None
+        voice_owner = owner_id(self.phone) if self.phone and chat and assistant_mode else None
+        voice_dir = getattr(self.research, "document_dir", None)
+        clock_file = voice_turn.preference(voice_dir, voice_owner) if voice_owner and voice_dir else None
         processing = False
+        quiet_since = time.monotonic()
         receipts = Receipts(self)
         local_hit = False
         kws = None
@@ -998,6 +1011,8 @@ class Lab:
         def announce(clip_id, source, ms):
             msg = receipts.wake(clip_id, source, ms)
             if msg:
+                if voice_owner:
+                    msg["voice_token"] = self.voice_snapshot.start(voice_owner)
                 self.metrics.update(voice_status="已唤醒", voice_error="")
                 writer.write((json.dumps(msg, ensure_ascii=False) + "\n").encode())
 
@@ -1074,6 +1089,7 @@ class Lab:
 
         async def transcribe():
             nonlocal last_turn, expires, processing, generation
+            aside = standalone_wake = None
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20, connect=5), trust_env=False) as client:
                 while True:
                     clip, path, prior, turn, clip_id, confirmed, closed = await queue.get()
@@ -1097,7 +1113,7 @@ class Lab:
                         phase = "转写解析" if kind == "asr" else "回答格式校验"
 
                     def prepare(text):
-                        nonlocal phase, prompted, caption, prefix, corrected, control, follow_person, focus_epoch
+                        nonlocal phase, prompted, caption, prefix, corrected, control, follow_person, focus_epoch, standalone_wake
                         if turn != generation:
                             return []
                         old_epoch = chat.epoch
@@ -1107,16 +1123,18 @@ class Lab:
                         ticket = prior
                         if ticket is None and chat.unfinished and clip_id == receipts.last_id + 1:
                             ticket = chat.ticket(at)
+                        if speaker == "different":
+                            return []
                         messages = chat.plan(text, ticket, at, confirmed)
                         prompted = bool(messages)
+                        if not prompted and chat.active and spoken_request(text) == "":
+                            standalone_wake = (chat.epoch, clip_id)
                         if semantic:
                             if focus_epoch != chat.epoch:
                                 focus.subject = ""
                                 focus_epoch = chat.epoch
-                            if speaker == "different":
-                                # Do not let another speaker seed the owner's next pronoun.
-                                focus.subject = ""
-                            else:
+                            # Addressed turns are observed only after classification.
+                            if not (voice_owner and prompted):
                                 follow_person = focus.observe(
                                     messages[-1]["content"] if prompted else polish.repair(text),
                                     stamp, asking=prompted)
@@ -1154,6 +1172,41 @@ class Lab:
 
                     semantic = bool(research and getattr(research, "archive_rag", False))
                     pending_diary = None
+
+                    blocked = False
+
+                    async def route(messages, text):
+                        nonlocal blocked, follow_person, aside
+                        addressed = (confirmed or spoken_request(text) is not None or
+                                     standalone_wake == (chat.epoch, clip_id-1))
+                        background = (aside[2] if aside and aside[0] == chat.epoch and
+                                      closed-aside[1] < chat.WINDOW and not addressed else None)
+                        aside = None
+                        def current():
+                            return turn == generation and chat.active and owner_id(self.phone) == voice_owner
+                        async def think():
+                            context = await self.voice_snapshot.for_turn(voice_owner)
+                            if not current():
+                                return "unknown", ""
+                            return await voice_turn.classify(client, self.key, messages, addressed, speaker,
+                                                           context, measured, token_counts, background)
+                        decision = await voice_turn.route(messages, addressed, speaker, clock_file, think, current,
+                                                          background=background)
+                        if not current():
+                            return Decision("ignore", "", text)
+                        if decision is None and semantic:
+                            follow_person = focus.observe(messages[-1]["content"], stamp, asking=True)
+                        blocked = decision is not None and decision.action == "ignore"
+                        if blocked and speaker != "different":
+                            aside = (chat.epoch, closed, messages[-1]["content"])
+                        if day and path and decision and not control and journal_uid:
+                            # Background remarks are evidence for the opted-in diary only.
+                            try:
+                                passive = blocked and speaker == "self" and not addressed and review_session is not None
+                                await add_entry(text, text, not passive, stamp, speech_only=not passive)
+                            except Exception:
+                                self.note("日记不可用，未写入明文")
+                        return decision
 
                     async def daily(prompt, raw):
                         nonlocal source_times, pending_diary
@@ -1417,11 +1470,16 @@ class Lab:
                             if not captions and chat.active and turn == generation:
                                 await progress("recognizing", "正在识别语音")
                             options = {"assistant": assistant} if assistant_mode and assistant_mode != b"talk/2" else {}
+                            if voice_owner:
+                                options["route"] = route
                             if (day and path) or research:
                                 options["daily"] = daily
                             result = await deepseek(client, self.key, clip, deliver, usage=measured,
                                                     prepare=prepare, **options)
                             if result and turn == generation:
+                                if blocked:
+                                    self.metrics.update(voice_status="等待说话", voice_error="")
+                                    continue
                                 if (corrected or polish.restatement(result.prompt)) and result.action in ("wait","ignore"):
                                     result = Decision("wait", "", result.prompt, failed=True)
                                 chat.apply(result, time.monotonic())
@@ -1437,7 +1495,7 @@ class Lab:
                                     generation += 1
                                     self.note("语义判断 · 结束对话")
                                     self.metrics.update(chat.status(time.monotonic(), False))
-                                    await send({"text": "已结束对话，仍在收音", "left_chat": True})
+                                    await send({"text": "已结束对话，仍在收音", "left_chat": True, "answer": "我退下了。"})
                                 elif result.action == "wait":
                                     self.metrics.update(voice_status="等待补充",
                                                         voice_error="未获得有效回答" if result.failed else "")
@@ -1593,6 +1651,9 @@ class Lab:
                     del clip
                 if chat:
                     busy = processing or not queue.empty() or bool(detector.frames)
+                    if busy or chat.active or playing or detector.loud or cut or leave:
+                        quiet_since = now
+                    self.listening_idle = bool(voice_owner and now-quiet_since >= 15)
                     if chat.tick(now, playing and not cut, busy):
                         self.note("对话超时 · 等待唤醒")
                     hint = chat.clarification(now, busy or playing or cut or detector.loud or leave)
@@ -1605,6 +1666,9 @@ class Lab:
                     if chat and self.metrics["frames"] == 1:
                         await emit(f"本轮唤醒词「{ADDRESS}」· 听到双响后再提问")
         finally:
+            self.listening_idle = False
+            if voice_owner:
+                self.voice_snapshot = voice_turn.Snapshot()
             if preview:
                 preview.cancel()
                 await asyncio.gather(preview, return_exceptions=True)
