@@ -305,12 +305,18 @@ public final class Today extends LocalPage {
                 runOnUiThread(()->{
                     if(turn!=adviceTurn||!visible||!Assistant.unlocked(this)) return;
                     renderAdvice(reply);
+                    if(reply.has("reminder_saved")){
+                        Toast.makeText(this,"电脑提醒已保存",Toast.LENGTH_SHORT).show();
+                        load("today",null);
+                    }
                 });
             } catch(Exception e) {
                 runOnUiThread(()->{
                     if(turn!=adviceTurn||!visible||!Assistant.unlocked(this)) return;
                     advice.removeAllViews();
-                    label(advice,"主动建议暂时不可用，请刷新核对。需电脑端 0.76。",14);
+                    label(advice,"confirm_reminder".equals(action)
+                        ?"未能确认提醒是否已建，请先刷新电脑清单再核对建议。"
+                        :"主动建议暂时不可用，请刷新核对。需电脑端 0.76。",14);
                 });
             }
         });
@@ -701,6 +707,15 @@ public final class Today extends LocalPage {
                 prompt("shield","依据与取舍").setMessage(detail.toString()).setPositiveButton("知道了",null).show();
                 receipt(this,card.optString("proposal"),"details");
             });
+            if(card.has("scheduled")){
+                label(advice,"已建电脑提醒 · "+card.optString("scheduled").replace('T',' '),14);
+            }else if(state.optBoolean("draft_supported")&&card.has("proposal")){
+                button(advice,"转成提醒草稿",v->{
+                    // Do not copy the body of a private spending review to an ordinary task.
+                    String draft=card.has("cost_cny")?"核对这次安排":card.optString("advice");
+                    add(draft,state,card.optString("proposal"));
+                });
+            }
             button(advice,"我试试，之后看效果",v->advice("accept",state,null));
             button(advice,"明天再看",v->advice("later",state,null));
             button(advice,"纠正判断",v->giveFeedback(state,"correct","哪里判断错了",""));
@@ -858,19 +873,36 @@ public final class Today extends LocalPage {
     }
 
     private void add(String suggestion) {
+        add(suggestion,null,null);
+    }
+
+    private void add(String suggestion,JSONObject state,String proposal) {
         LocalDateTime now=LocalDateTime.now().plusMinutes(15);
         EditText text=new EditText(this);
         text.setHint("提醒我做什么");
         text.setText(suggestion);
         inputStyle(text);
-        prompt("calendar","新建提醒").setView(inset(text))
+        prompt("calendar",state==null?"新建提醒":"提醒草稿 · 可以修改").setView(inset(text))
             .setPositiveButton("选择日期",(d,i)->{
                 String value=text.getText().toString().trim();
                 if(value.isEmpty()||value.length()>300){status.setText("请输入 1 到 300 字。");return;}
                 showPicker(new DatePickerDialog(this,(p,y,m,day)->showPicker(new TimePickerDialog(this,(clock,h,min)->{
                     LocalDateTime when=LocalDateTime.of(y,m+1,day,h,min);
                     if(!when.isAfter(LocalDateTime.now())){status.setText("请选择未来的时间。");return;}
-                    load("add",new String[]{value,when.toString()});
+                    if(state==null){
+                        load("add",new String[]{value,when.toString()});
+                        return;
+                    }
+                    if(!visible||!Assistant.unlocked(this))return;
+                    prompt("calendar","确认创建电脑提醒")
+                        .setMessage(when.toString().replace('T',' ')+"（电脑当地时间）\n"+value+
+                            "\n\n确认后加入电脑待办。开启主动建议时，待办文字可交给 DeepSeek 分析，请勿填写敏感信息。")
+                        .setNegativeButton("取消",null).setPositiveButton("确认创建",(confirm,which)->{
+                            try{
+                                advice("confirm_reminder",state,new JSONObject().put("confirmed",true)
+                                    .put("proposal",proposal).put("text",value).put("at",when.toString()));
+                            }catch(JSONException ignored){}
+                        }).show();
                 },now.getHour(),now.getMinute(),true)),now.getYear(),now.getMonthValue()-1,
                     now.getDayOfMonth()));
             }).setNegativeButton("取消",null).show();

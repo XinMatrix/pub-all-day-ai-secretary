@@ -82,7 +82,7 @@ explore:[差异极大、过去很少被提到的行业内部具体业务的检�
 FOLLOW = """同一 followup 代表同一次跟进。proposal 关联原建议和回应，不能按相似标题猜。
 offered 仅生成，delivery 的 visible 仅说明页面有显示，details 是打开依据，queued 已排队，playing 检测到播放，
 ended 设备播放状态结束，interrupted 中断，failed 提交失败。都不证明听到、看懂或同意。无回执就是未知。
-later 表示想晚点看，不是拒绝。accept 愿试，progress 是阶段反馈，
+later 表示想晚点看，不是拒绝。scheduled 仅确认已建提醒，随后查看 current_tasks，不能据此认定采纳或完成。accept 愿试，progress 是阶段反馈，
 result 是本人反馈本轮结果。task_ids 对应本次原件，current_tasks 是这些待办当前状态，changes 是近期变更。
 历史判断里提及的旧日期和状态不能沿用。推迟提醒不是改了承诺，勾选完成不证明交付、验收、满意或建议有效。
 分开看本人行动、外部回应、真实效果和感受。留空就是未知，不按同名合并。没有新证据不催问。

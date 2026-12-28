@@ -91,6 +91,33 @@ class Advice(unittest.IsolatedAsyncioTestCase):
     def enable(self, enabled=True, files=False, topics=None):
         return self.request("configure", enabled=enabled, files=files, topics=topics or [])
 
+    async def test_draft_requires_live_explicit_confirmation(self):
+        self.enable()
+        await self.engine.cycle(self.now)
+        view = self.request()
+        target = view["card"]["proposal"]
+        req = dict(proposal=target, text="核对场地可用时段",
+                   at=(self.now + dt.timedelta(days=1)).isoformat(timespec="minutes"))
+        for change in ({}, {"confirmed": True, "proposal": "wrong"},
+                       {"confirmed": True, "at": "1999-01-01T10:00"}):
+            with self.assertRaises(ValueError):
+                self.request("confirm_reminder", **{**req, **change})
+        self.assertFalse(self.agent.plan.load()["added"])
+        reply = self.request("confirm_reminder", confirmed=True, **req)
+        self.assertEqual(reply["card"]["scheduled"], reply["reminder_saved"])
+        self.assertFalse(reply["tracking"])
+        with self.assertRaises(ValueError):
+            self.request("confirm_reminder", confirmed=True, **req)
+        row, = self.agent.plan.load()["added"]
+        self.assertEqual(row["owner"], self.owner)
+        self.assertEqual(row["text"], req["text"])
+        self.agent.plan.change(row, "close", self.now)
+        past = pa.history(self.engine.load(self.owner)[1], pa.collect(self.lab, self.owner, self.now, False))
+        self.assertEqual(past[-1]["decision"], "scheduled")
+        self.assertIn("已勾选", past[-1]["current_tasks"][0]["status"])
+        tracked, = self.request("accept", proposal=target)["tracking"]
+        self.assertIn("已勾选", tracked["tasks"][0]["status"])
+
     async def test_delivery_receipts_do_not_act_or_change_revision(self):
         self.enable()
         await self.engine.cycle(self.now)

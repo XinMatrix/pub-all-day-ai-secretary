@@ -54,13 +54,14 @@ class Planner:
         state["active"] = bool(active)
         self.save(state)
 
-    def add(self, text, at, owner=None):
+    def add(self, text, at, owner=None, *, proposal=None):
         state = self.load()
         row = dict(id=secrets.token_hex(16), kind="task", text=text, at=at.isoformat(timespec="seconds"),
                    done=False, origin="桌面提醒")
         if owner:
             row["owner"]=owner
-        if owner:
+            if proposal:
+                row["proposal"] = proposal
             row["created_at"] = dt.datetime.now().isoformat(timespec="seconds")
         state["added"].append(row)
         self.save(state)

@@ -415,6 +415,33 @@ class Proactive:
                 daily_work.save(path, state)
             return {"recorded": True}
 
+    def schedule(self, req, owner, card, now):
+        # Only a foreground confirmation, scoped to the live card and exact edited text/time.
+        proposal = req.get("proposal")
+        text, raw_time = req.get("text"), req.get("at")
+        if (req.get("confirmed") is not True or not proposal or proposal != card.get("proposal")
+                or not isinstance(raw_time, str) or not isinstance(text, str) or not 1 <= len(text.strip()) <= 300):
+            raise ValueError("Missing confirmation")
+        text = text.strip()
+        at = dt.datetime.fromisoformat(raw_time)
+        if at.tzinfo or at <= now:
+            raise ValueError("Invalid time")
+        with self.lab.agent.lock:
+            planner = self.lab.agent.plan
+            existing = planner.load()["added"]
+            if owner_id(self.lab.phone) != owner or self.lab.stop.is_set():
+                raise PermissionError()
+            for row in existing:
+                if row.get("owner") != owner:
+                    continue
+                if row.get("proposal") == proposal:
+                    if row["text"] == text and row["at"] == at.isoformat(timespec="seconds"):
+                        return row
+                    raise ValueError("Already scheduled")
+                if row["text"] == text and row["at"] == at.isoformat(timespec="seconds"):
+                    raise ValueError("Duplicate")
+            return planner.add(text, at, owner, proposal=proposal)
+
     def request(self, req):
         owner = owner_id(self.lab.phone)
         action = req.get("action", "view")
@@ -487,6 +514,18 @@ class Proactive:
                         raise ValueError("Proposal changed")
                     elif req.get("proposal", card.get("proposal")) != card.get("proposal"):
                         raise ValueError("Proposal changed")
+                    elif action == "confirm_reminder":
+                        if (card.get("scheduled") or stamp >= card["expires"] or stamp < state.get("hidden", 0)):
+                            raise ValueError("Not available")
+                        task = self.schedule(req, owner, card, now)
+                        card["scheduled"] = task["at"]
+                        ref = digest([owner, token(task), task["created_at"]])
+                        card["reminder_ref"] = ref
+                        state["log"].append(dict(decision="scheduled", topic=card["topic"], advice=card["advice"],
+                            basis=[*card["basis"], ref], links={**card.get("links", {}), ref: ref},
+                            proposal=card["proposal"], spending_id=card.get("spending_id"),
+                            at=now.isoformat(timespec="minutes")))
+                        state["scan"] = 0
                     elif action == "later" and card:
                         state["log"].append(dict(decision="later", topic=card["topic"], advice=card["advice"],
                             basis=card["basis"], links=card.get("links", {}), proposal=card.get("proposal"),
@@ -499,10 +538,12 @@ class Proactive:
                 else:
                     raise ValueError()
                 self.save(path, state)
-            result = dict(progress_supported=True, finance_supported=True, enabled=state["enabled"], files=state["files"], topics=list(state["topics"].values()),
+            result = dict(progress_supported=True, finance_supported=True, draft_supported=True, enabled=state["enabled"], files=state["files"], topics=list(state["topics"].values()),
                           status=state["status"], rev=state["rev"], running=self.running,
                           daily=state.get("daily", False), explore=state.get("explore", False),
                           research=state.get("research", [])[-12:])
+            if action == "confirm_reminder":
+                result["reminder_saved"] = task["at"]
             card = state.get("card")
             tracking = state.get("tracking")
             threads = state.get("ongoing", {})
@@ -523,7 +564,7 @@ class Proactive:
             if card and stamp >= state.get("hidden", 0) and stamp < card["expires"]:
                 if (all(uid in rows for uid in card["basis"])
                         and (not card.get("spending_id") or card["spending_id"] == spending_id(state, now))):
-                    result["card"] = {k: v for k, v in card.items() if k not in ("links", "spending_id")}
+                    result["card"] = {k: v for k, v in card.items() if k not in ("links", "spending_id", "reminder_ref")}
                     result["card"]["delivery"] = state.get("receipts", {}).get(card.get("proposal"), {})
             return result
 
@@ -557,6 +598,9 @@ class Proactive:
             raise ValueError()
         item.update(decision=action, user=note, at=now.isoformat(timespec="minutes"),
                     links=card.get("links", {}))
+        if action == "accept" and card.get("reminder_ref"):
+            ref = card["reminder_ref"]
+            item.update(basis=[*item["basis"], ref], links={**item["links"], ref: ref})
         state["log"].append(item)
         if action == "accept":
             state.setdefault("tracking", {})[item["followup"]] = item
