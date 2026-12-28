@@ -1056,7 +1056,7 @@ public class Main extends LocalPage {
             closeSettings();setup.display();
         });
         menu.row("search","搜索与记忆","",this::ask);
-        menu.row("calendar","今天与提醒","",()->open(Today.class));
+        menu.row("calendar","今天与提醒","主动建议 · 日程 · 待办",()->open(Today.class));
         menu.row("bell","微信耳麦播报",Inbox.broadcastStatus(this),()->open(Inbox.class));
         menu.row("shield","管理权限","",()->open(Info.class));
         menu.row("mic","我的声纹",live?"停止聆听后录入":"",()->{

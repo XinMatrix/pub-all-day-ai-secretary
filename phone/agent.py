@@ -165,9 +165,12 @@ class Agent:
                     configured=self.receiver.configured, transfer=self.receiver.status)
 
     day = None
+    proactive = None
 
     def request(self, req):
         op = req["op"]
+        if op == "advice" and self.proactive:
+            return self.proactive.request(req)
         if op == "receive":
             return self.receiver.begin(req["password"])
         with self.lock:

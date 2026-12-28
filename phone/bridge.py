@@ -1703,6 +1703,7 @@ class Lab:
             return web.json_response({"personal": bool(self.phone), "relay": bool(self.relay_address),
                                       "alarm_receipts": counts,
                                       "wechat": self.wechat.status(),
+                                      "proactive": bool(getattr(self.agent, "proactive", None)),
                                       "agent": self.agent.diagnostics() if self.agent else None,
                                       "version": self.release["name"] if self.release else "",
                                       "updating": self.updating, "lan": self.lan_ready, "install": time.monotonic() - self.started < 3600,
@@ -2013,7 +2014,7 @@ class Lab:
             state = "通过" if self.startup[name] else (
                 "异常" if self.startup.get(name+"_enabled", True) else "未启用")
             self.note("启动自检 · " + title + " · " + state)
-        remote = worker = nightly = None
+        remote = worker = nightly = thinking = None
         app = web.Application(client_max_size=2048)
         app.router.add_get("/{path:.*}", self.monitor)
         for path in ("services-data", "renew", "link-phone", "forget-phone", "stop", "wake-mode", "rebuild-index", "snapshot", "snapshot-verify", "snapshot-rotate",
@@ -2043,6 +2044,10 @@ class Lab:
                 if self.phone and getattr(self.research,"document_dir",None):
                     from daily_work import scheduler
                     nightly = asyncio.create_task(scheduler(self))
+                    if self.day and self.research.archive_rag:
+                        from proactive import Proactive
+                        self.agent.proactive = Proactive(self)
+                        thinking = asyncio.create_task(self.agent.proactive.run())
             self.note("服务就绪 · " + ("后台运行" if self.archive or self.agent else "两小时后自动退出"))
             try:
                 await asyncio.wait_for(asyncio.shield(lan), None if self.archive or self.agent else 7200)
@@ -2050,6 +2055,9 @@ class Lab:
                 pass
         finally:
             self.stop.set()
+            if thinking:
+                thinking.cancel()
+                await asyncio.gather(thinking, return_exceptions=True)
             if nightly:
                 await nightly
             await asyncio.gather(lan, return_exceptions=True)

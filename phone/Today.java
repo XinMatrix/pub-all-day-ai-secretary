@@ -19,7 +19,8 @@ public final class Today extends LocalPage {
     private static final int UPDATE_JOB=8024;
     private static final String CHANNEL="daily23";
     private static long last;
-    private LinearLayout body,phone;
+    private LinearLayout body,phone,advice;
+    private int adviceTurn;
     private TextView status;
     private int generation;
     private boolean visible;
@@ -125,7 +126,12 @@ public final class Today extends LocalPage {
         super.onCreate(state);
         label(column,"今天与提醒",27);
         status=label(column,"正在连接电脑…",14);
-        button(column,"刷新",v->load("today",null));
+        button(column,"刷新",v->{load("today",null);advice("view",null,null);});
+        advice=new LinearLayout(this);
+        advice.setOrientation(LinearLayout.VERTICAL);
+        advice.setBackground(surface(PANEL,18));
+        advice.setPadding(dp(14),dp(8),dp(14),dp(14));
+        column.addView(advice);
         button(column,"按日期查语音日记",v->{
             java.time.LocalDate now=java.time.LocalDate.now();
             showPicker(new DatePickerDialog(this,(p,y,m,d)->journal(java.time.LocalDate.of(y,m+1,d).toString(),"",""),
@@ -144,11 +150,144 @@ public final class Today extends LocalPage {
         super.onResume(); visible=true;
         String date=getIntent().getStringExtra("journalDay");
         if(date!=null)journal(date,"",getIntent().getStringExtra("journalUid"));
-        else load("today",null);
+        else {load("today",null);advice("view",null,null);}
     }
     @Override protected void onPause() {
+        adviceTurn++;advice.removeAllViews();
         visible=false;generation++;body.removeAllViews();phone.removeAllViews();status.setText("");
         super.onPause();
+    }
+
+    private void advice(String action,JSONObject state,JSONObject fields) {
+        if(!visible||!Assistant.unlocked(this)) return;
+        int turn=++adviceTurn;
+        advice.removeAllViews();
+        label(advice,"正在核对主动建议…",14);
+        IO.execute(()->{
+            try {
+                JSONObject req=fields==null?new JSONObject():fields;
+                req.put("op","advice").put("action",action);
+                if(state!=null) req.put("rev",state.getString("rev"));
+                JSONObject reply=call(this,req);
+                runOnUiThread(()->{
+                    if(turn!=adviceTurn||!visible||!Assistant.unlocked(this)) return;
+                    renderAdvice(reply);
+                });
+            } catch(Exception e) {
+                runOnUiThread(()->{
+                    if(turn!=adviceTurn||!visible||!Assistant.unlocked(this)) return;
+                    advice.removeAllViews();
+                    label(advice,"主动建议暂时不可用，请刷新核对。需电脑端 0.76。",14);
+                });
+            }
+        });
+    }
+
+    private void editAdvice(JSONObject state) {
+        LinearLayout box=new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22),dp(10),dp(22),0);
+        label(box,"允许电脑定期将已分享记忆、日记片段、电脑待办和本页反馈交给 DeepSeek 分析，产生接口费用。建议只在这里显示，不主动播报或执行。关闭会停止后续研究，保留反馈。",15);
+        CheckBox enable=new CheckBox(this);
+        enable.setText("开启主动建议");enable.setChecked(state.optBoolean("enabled"));box.addView(enable);
+        CheckBox files=new CheckBox(this);
+        files.setText("也允许分析已登记的项目和已导入的文件");
+        files.setChecked(state.optBoolean("files"));box.addView(files);
+        label(box,"联网研究会产生额外费用。可以只开一项。研究过的主题可以在这里回看。",14);
+        CheckBox daily=new CheckBox(this);
+        daily.setText("每天找适合我的新闻、工具和机会");
+        daily.setChecked(state.optBoolean("daily"));box.addView(daily);
+        CheckBox explore=new CheckBox(this);
+        explore.setText("每周走出兴趣圈，研究陌生行业");
+        explore.setChecked(state.optBoolean("explore"));box.addView(explore);
+        label(box,"也可以指定公开主题，每行一个。会扩展搜索和查阅网页，勿填私人信息。两项都关闭且留空时不搜索。",14);
+        EditText topics=new EditText(this);
+        topics.setHint("例如  开源无障碍工具");
+        topics.setMaxLines(4);
+        JSONArray saved=state.optJSONArray("topics");
+        for(int i=0;saved!=null&&i<saved.length();i++) topics.append((i==0?"":"\n")+saved.optString(i));
+        box.addView(topics);
+        ScrollView pane=new ScrollView(this);pane.addView(box);
+        prompt("shield","主动建议设置").setView(pane).setNegativeButton("取消",null)
+            .setPositiveButton("保存",(d,w)->{
+                try {
+                    JSONArray list=new JSONArray();
+                    for(String line:topics.getText().toString().split("\n"))
+                        if(!line.trim().isEmpty()) list.put(line.trim());
+                    advice("configure",state,new JSONObject().put("enabled",enable.isChecked())
+                        .put("files",files.isChecked()).put("topics",list)
+                        .put("daily",daily.isChecked()).put("explore",explore.isChecked()));
+                } catch(JSONException ignored) {}
+            }).show();
+    }
+
+    private void giveFeedback(JSONObject state,String action,String title,String id) {
+        EditText input=new EditText(this);
+        input.setHint("写下实际情况，不要填写敏感信息");
+        input.setMaxLines(5);
+        input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(900)});
+        prompt("mic",title).setView(input).setNegativeButton("取消",null)
+            .setPositiveButton("提交",(d,w)->{
+                String text=input.getText().toString().trim();
+                if(text.isEmpty())return;
+                try {advice(action,state,new JSONObject().put("note",text).put("id",id));}
+                catch(JSONException ignored) {}
+            }).show();
+    }
+
+    private void renderAdvice(JSONObject state) {
+        advice.removeAllViews();
+        JSONObject card=state.optJSONObject("card");
+        if(card!=null) {
+            label(advice,card.optString("topic"),18);
+            label(advice,card.optString("advice"),16);
+            StringBuilder detail=new StringBuilder(card.optString("why"));
+            detail.append("\n\n也可能判断错了\n").append(card.optString("against"));
+            detail.append("\n\n怎样验证\n").append(card.optString("check"));
+            JSONArray proof=card.optJSONArray("proof");
+            for(int i=0;proof!=null&&i<proof.length();i++) {
+                JSONObject p=proof.optJSONObject(i);
+                detail.append("\n\n").append(p.optString("source")).append("\n「").append(p.optString("quote")).append("」");
+                if(!p.optString("query").isEmpty())detail.append("\n搜索词  ").append(p.optString("query"));
+            }
+            button(advice,"为什么这样建议",v->prompt("shield","依据与取舍")
+                .setMessage(detail.toString()).setPositiveButton("知道了",null).show());
+            button(advice,"我试试，之后看效果",v->advice("accept",state,null));
+            button(advice,"明天再看",v->advice("later",state,null));
+            button(advice,"纠正判断",v->giveFeedback(state,"correct","哪里判断错了",""));
+            button(advice,"不再建议这类事",v->prompt("stop","停止这类建议")
+                .setMessage(card.optString("topic")).setNegativeButton("取消",null)
+                .setPositiveButton("停止",(d,w)->advice("mute",state,null)).show());
+        } else if(state.optBoolean("enabled")) {
+            String status="目前没有值得打扰你的事";
+            switch(state.optString("status")) {
+                case "pending":status="等待后台研究";break;
+                case "empty":status="暂时没有可用资料";break;
+                case "retry":status="本次研究未完成，稍后自动重试";break;
+            }
+            label(advice,status,14);
+        }
+        JSONArray tracking=state.optJSONArray("tracking");
+        for(int i=0;tracking!=null&&i<tracking.length();i++) {
+            JSONObject item=tracking.optJSONObject(i);
+            button(advice,"反馈结果 · "+item.optString("topic"),
+                v->giveFeedback(state,"result","实际效果如何",item.optString("id")));
+        }
+        JSONArray research=state.optJSONArray("research");
+        if(research!=null&&research.length()>0){
+            StringBuilder report=new StringBuilder();
+            for(int i=research.length()-1;i>=0;i--){
+                JSONObject r=research.optJSONObject(i);
+                String type=r.optString("kind");
+                report.append(r.optString("date")).append(" · ")
+                    .append("daily".equals(type)?"每日发现":"explore".equals(type)?"陌生行业":"指定主题")
+                    .append("\n").append(r.optString("topic")).append(" · ")
+                    .append(r.optInt("pages")).append(" 条公开资料\n\n");
+            }
+            button(advice,"看最近研究过什么",v->prompt("shield","研究记录")
+                .setMessage(report.toString()).setPositiveButton("知道了",null).show());
+        }
+        button(advice,state.optBoolean("enabled")?"主动建议设置":"了解并开启主动建议",v->editAdvice(state));
     }
 
     private void journal(String date,String before,String uid) {
