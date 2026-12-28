@@ -47,7 +47,9 @@ final class SpeechGate {
 
     void feed(byte[] pcm,int flags,int detection) throws IOException {
         int kind=(detection&4)!=0 ? BUTTON : (detection&2)!=0 ? KEYWORD : AUDIO;
-        if (detection!=0 || (flags&0x80000000)!=0) tail=10;
+        // Keep the PC wake grace on the wire even when silence is batched.
+        if (kind==KEYWORD || (flags&0x10000000)!=0) tail=Math.max(tail,14);
+        else if (detection!=0 || (flags&0x80000000)!=0) tail=Math.max(tail,10);
         if (tail>0) {
             report();
             while (!pre.isEmpty()) out.voice(pre.removeFirst(),0,AUDIO);

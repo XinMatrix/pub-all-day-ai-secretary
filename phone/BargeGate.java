@@ -25,6 +25,13 @@ final class BargeGate {
         return Math.sqrt(power / (audio.length / 2));
     }
 
+    private double threshold() {
+        if (playbackFrames<=2) return Math.max(680,noise*3.0);
+        // Only lower the minimum after observing a quiet playback floor.
+        if (playbackFrames>=5 && noise<95) return Math.max(220,noise*2.7);
+        return Math.max(320,noise*2.2);
+    }
+
     void flush(Sink out) throws java.io.IOException {
         if (hasLead) out.write(silence, false);
         if (candidate) out.write(silence, false);
@@ -34,7 +41,10 @@ final class BargeGate {
     }
 
     boolean feed(byte[] audio, boolean playing, boolean manual, Sink out) throws java.io.IOException {
-        if (manual || !playing) {
+        // An onset straddling the end of the echo tail still belongs
+        // to the user when the following frame corroborates it.
+        boolean crossing=!playing && candidate && rms(audio)>=threshold();
+        if (manual || (!playing && !crossing)) {
             flush(out);
             out.write(audio, manual);
             playbackFrames = 0;
@@ -45,9 +55,7 @@ final class BargeGate {
         // Start conservatively as the speaker starts, then follow residual echo.
         // Do not let a likely syllable raise its own threshold.
         playbackFrames++;
-        double threshold = playbackFrames <= 2 ? Math.max(680, noise * 3.0)
-                                                : Math.max(320, noise * 2.2);
-        if (level >= threshold) {
+        if (crossing || level >= threshold()) {
             if (candidate) {
                 if (hasLead) out.write(lead, true);
                 out.write(first, !hasLead);

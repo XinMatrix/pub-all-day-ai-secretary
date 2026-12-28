@@ -73,6 +73,53 @@ class PhoneTest(unittest.IsolatedAsyncioTestCase):
             w.close()
             await w.wait_closed()
 
+    async def test_cut_while_old_audio_is_open_rejects_the_late_reply(self):
+        ready, release, done = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        turns = []
+        voice = struct.pack("<h", 2400)*1600
+        lead = struct.pack("<h", 410)*1600
+        quiet = bytes(FRAME)
+
+        async def fake(client, key, clip, emit, usage, prepare):
+            index = len(turns)
+            text = ["马斯克，讲讲地理", "没说完的旧片段", "先换一个话题"][index]
+            turns.append((clip, prepare(text)))
+            if index == 0:
+                ready.set()
+                await release.wait()
+                await emit("旧回答", "旧回答")
+                return Decision("reply", "旧回答", text)
+            if index == 2:
+                await emit("好", "好")
+                done.set()
+                return Decision("reply", "好", text)
+
+        with patch("bridge.deepseek", fake):
+            r, w, _ = await self.connect("cloud-barge-chat")
+            try:
+                frames = [voice]*2+[quiet]*8+[voice]*2+[lead,voice,voice]+[quiet]*8
+                for i, pcm in enumerate(frames, 1):
+                    flags = 0x80000000 if i == 13 else 0
+                    w.write(struct.pack(">I", i|flags)+pcm)
+                    if i == 10:
+                        await asyncio.wait_for(ready.wait(), 3)
+                while not json.loads(await asyncio.wait_for(r.readline(), 3)).get("frames") == 20:
+                    pass
+                release.set()
+                await asyncio.wait_for(done.wait(), 3)
+                self.assertEqual(turns[1][1], [])
+                self.assertEqual(turns[2][1], [dict(role="user", content="先换一个话题")])
+                self.assertEqual(turns[2][0], b"".join(frames[12:]))
+                while True:
+                    msg = json.loads(await asyncio.wait_for(r.readline(), 3))
+                    if "answer" in msg:
+                        self.assertEqual(msg["answer"], "好")
+                        break
+            finally:
+                release.set()
+                w.close()
+                await w.wait_closed()
+
     async def test_leave_cancels_late_answer_and_honors_storage_choice(self):
         self.lab.archive = unittest.mock.Mock()
         arrived, release = asyncio.Event(), asyncio.Event()
@@ -460,8 +507,40 @@ class PhoneTest(unittest.IsolatedAsyncioTestCase):
             w.close()
             await w.wait_closed()
 
+    async def test_chime_does_not_split_a_breath(self):
+        from unittest.mock import Mock
+        stream = Mock()
+        stream.feed.side_effect = [None, None, 420] + [None]*30
+        self.lab.model = Mock()
+        self.lab.model.session.return_value = stream
+        seen = []
+        ready = asyncio.Event()
+
+        async def recognize(client, key, clip, emit, usage, prepare):
+            seen.append((clip, prepare("能帮我换个说法吗")))
+            ready.set()
+
+        with patch("bridge.deepseek", recognize):
+            reader, writer, _ = await self.connect("auto-cloud-barge-chat")
+            try:
+                tone = struct.pack("<h", 2000)*1600
+                frames = [tone]*2 + [bytes(FRAME)]*9 + [tone]*3 + [bytes(FRAME)]*8
+                for i, pcm in enumerate(frames, 1):
+                    writer.write(struct.pack(">I", i)+pcm)
+                    if i == 5:
+                        while not json.loads(await asyncio.wait_for(reader.readline(), 2)).get("wake_id"):
+                            pass
+                        self.assertFalse(seen)
+                await asyncio.wait_for(ready.wait(), 2)
+                self.assertEqual([p[0] for p in seen], [b"".join(frames)])
+                self.assertEqual("能帮我换个说法吗", seen[0][1][-1]["content"])
+                self.assertEqual(self.lab.metrics["wakes"], 1)
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
     async def test_chime_before_transcription_and_immediate_question(self):
-        # The question starts after two 100ms frames while the first ASR is held.
+        # A deliberate longer pause starts a new clip even while ASR is held.
         from unittest.mock import Mock
         stream = Mock()
         stream.feed.side_effect = [None, None, 420] + [None]*30
@@ -489,7 +568,7 @@ class PhoneTest(unittest.IsolatedAsyncioTestCase):
             try:
                 voice = struct.pack("<h", 4000)*1600
                 lead = struct.pack("<h", 2300)*1600
-                for i in range(1, 7):
+                for i in range(1, 15):
                     writer.write(struct.pack(">I", i)+(voice if i<=2 else bytes(FRAME)))
                 await writer.drain()
                 while True:
@@ -498,14 +577,14 @@ class PhoneTest(unittest.IsolatedAsyncioTestCase):
                         break
                 self.assertEqual((msg["wake_id"], msg["wake_source"]), (1, "声音"))
                 await asyncio.wait_for(cloud_started.wait(), 2)
-                for i in range(7, 19):
-                    flag = 0x10100000 if i == 7 else 0
-                    body = lead if i == 8 else voice if i == 9 else bytes(FRAME)
+                for i in range(15, 27):
+                    flag = 0x10100000 if i == 15 else 0
+                    body = lead if i == 16 else voice if i == 17 else bytes(FRAME)
                     writer.write(struct.pack(">I", flag | i) + body)
                 await writer.drain()
                 while True:
                     msg = json.loads(await asyncio.wait_for(reader.readline(), 2))
-                    if msg.get("frames") == 15:
+                    if msg.get("frames") == 20:
                         break
                 self.assertEqual(msg["wake_word"], "马斯克")
                 self.assertTrue(msg["chat_active"])

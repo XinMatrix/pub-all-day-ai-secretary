@@ -128,6 +128,48 @@ class VoiceContext(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(snapshot.accept(USER, dict(req, token=new, battery=True, place="合成路")))
             self.assertEqual(snapshot.get(USER), {"充电中":False})
 
+    async def test_pause_keeps_listening_without_creating_a_followup(self):
+        follow = AsyncMock()
+        reply = await self.ask(turns("帮我挑个时间", "周几合适？", "先等等，我还没确定"),
+                               "pause", follow=follow)
+        self.assertEqual((reply.action, reply.reply), ("pause", ""))
+        follow.assert_not_awaited()
+
+    async def test_hearing_repair_cannot_call_tools_or_replace_source(self):
+        import json
+        raw = "写作时如何安排段洛？"
+        edited = "写作时如何安排段落？"
+        messages = turns(raw)
+        output = dict(recipient="assistant", scope="direct", kind="repair", say="先按意思分段。", heard=edited)
+
+        async def classify():
+            result = dict(choices=[dict(finish_reason="stop", message=dict(content=json.dumps(output)))])
+            with patch("voice_turn.cloud_link.post", return_value=Response(result)):
+                return await v.classify(None, "fixture", messages, True, "self", {})
+
+        async def route(*args):
+            return await v.route(messages, True, "self", self.path, classify, lambda: True)
+
+        assistant, daily = AsyncMock(), AsyncMock()
+        with patch("bridge.cloud_link.post", return_value=Response(dict(text=raw))):
+            answer = await deepseek(None, "fixture", b"", AsyncMock(), prepare=lambda _: messages,
+                                    daily=daily, assistant=assistant, route=route)
+        self.assertEqual((raw, raw), (answer.prompt, messages[0]["content"]))
+        if v.lazy_pinyin:
+            self.assertEqual((edited, output["say"]), (answer.display, answer.reply))
+        else:
+            self.assertTrue(answer.reply.endswith("？"))
+        assistant.assert_not_awaited()
+        daily.assert_not_awaited()
+        for before, after in [("给他发30元", "给他发300元"), ("不要登记", "需要登记"),
+                              ("“写作时如何安排段洛？”", "“写作时如何安排段落？”"),
+                              ("哪个时间出发合适？", "哪个时间吃饭合适？")]:
+            self.assertFalse(v.hearing(before, after))
+        output["heard"] = "把会议改到六点"
+        self.assertEqual((await classify())[0], "clarify")
+        output["scope"] = "quoted"
+        self.assertEqual((await classify())[0], "unknown")
+
     def test_context_does_not_invent_endurance_or_location(self):
         self.assertEqual(v.status_reply("power", {"电量百分比":92}), "手机还有92%的电。")
         self.assertIn("充电宝", v.status_reply("charge", {"电量百分比":7}))

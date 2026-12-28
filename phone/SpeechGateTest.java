@@ -24,7 +24,7 @@ public class SpeechGateTest {
         gate.finish();
         if(output.size()!=120) throw new AssertionError();
         for(int i=0;i<120;i++)
-            if (output.get(i)!=((i>=53 && i<=70 || i>=74 && i<=91) ? i : i==101 ? -2 : -1)) throw new AssertionError(i);
+            if (output.get(i)!=((i>=53 && i<=91) ? i : i==101 ? -2 : -1)) throw new AssertionError(i);
         System.out.println("Speech gate timeline, pre-roll, tail and control OK");
     }
 }

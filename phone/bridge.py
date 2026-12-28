@@ -61,7 +61,7 @@ def question(text):
 
 
 class Segmenter:
-    """100 ms frames, 400 ms pre-roll, 800 ms quiet end, maximum 15 s."""
+    """100 ms frames. A short acoustic wake gets one longer breath, not a forced cut."""
     def __init__(self, sensitive=False):
         self.sensitive = sensitive
         self.before = collections.deque(maxlen=4)
@@ -70,6 +70,13 @@ class Segmenter:
         self.floor = -62.0
         self.db = -96
         self.cut_frames = 0
+        self.wake_grace = False
+
+    def wake(self):
+        # Measured in audio frames, not network time. Keep the first pause
+        # only for a short onset. Never join already transcribed requests.
+        if self.frames and len(self.frames) - self.quiet <= 15:
+            self.wake_grace = True
 
     def feed(self, frame, cut=False):
         samples = struct.unpack("<1600h", frame)
@@ -101,14 +108,17 @@ class Segmenter:
             self.before.clear()
         else:
             self.frames.append(frame)
+        if (loud and self.quiet >= 2) or len(self.frames) - self.quiet > 15:
+            self.wake_grace = False
         self.quiet = 0 if loud else self.quiet + 1
-        if self.quiet >= 8 or len(self.frames) >= 150:
+        if self.quiet >= (12 if self.wake_grace else 8) or len(self.frames) >= 150:
             return self.finish()
 
     def finish(self):
         result = b"".join(self.frames)
         self.frames = []
         self.quiet = self.loud = self.cut_frames = 0
+        self.wake_grace = False
         return result
 
 
@@ -1090,11 +1100,15 @@ class Lab:
         async def transcribe():
             nonlocal last_turn, expires, processing, generation
             aside = standalone_wake = None
+            prior_generation = 0
             follow_session = voice_turn.FollowSession()
             follow_clip = None
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20, connect=5), trust_env=False) as client:
                 while True:
                     clip, path, prior, turn, clip_id, confirmed, closed = await queue.get()
+                    if turn != prior_generation:
+                        aside = standalone_wake = follow_session.pending = None
+                        prior_generation = turn
                     processing = True
                     ts = time.monotonic()
                     phase = "语音转写"
@@ -1125,7 +1139,8 @@ class Lab:
                         # An immediately following clip can start while the first wake is
                         # still being transcribed. Only accept it for that pending turn.
                         ticket = prior
-                        if ticket is None and chat.unfinished and clip_id == receipts.last_id + 1:
+                        if (ticket is None and clip_id == receipts.last_id + 1
+                                and (chat.unfinished or standalone_wake == (chat.epoch, clip_id-1))):
                             ticket = chat.ticket(at)
                         if speaker == "different":
                             return []
@@ -1545,6 +1560,35 @@ class Lab:
                         processing = False
                         del clip
 
+        async def submit_clip(clip, now):
+            nonlocal pending, local_hit
+            prior, pending = pending, None
+            confirmed, local_hit = local_hit, False
+            if kws:
+                kws.reset()
+            self.metrics["segments"] += 1
+            if live:
+                live.closed = self.metrics["segments"]
+                await send(dict(text="正在转写", transcribing=True, clip_id=live.closed))
+            secs = len(clip)/32000
+            label = "片段 %d · %.1f 秒" % (self.metrics["segments"], secs)
+            path = await archive_clip(clip) if record else None
+            if path:
+                label += " · 电脑已加密保存"
+            self.note(label)
+            if cloud:
+                if queue.full():
+                    label += " · 转写拥堵，本段未上传"
+                    if captions or chat and chat.active:
+                        await progress("error", "转写排队已满，这段没能转写。", error=True,
+                                       clip_id=self.metrics["segments"])
+                else:
+                    queue.put_nowait((clip, path, onset if chat else prior,
+                                      clip_generation if chat else generation,
+                                      self.metrics["segments"], confirmed, now))
+                    label += " · 等待转写"
+            await emit(label)
+
         worker = asyncio.create_task(transcribe()) if cloud else None
         try:
             while time.monotonic() - started < duration:
@@ -1592,6 +1636,14 @@ class Lab:
                     await send({"text": "已退出对话，仍在收音", "left_chat": True})
                 elif cut and chat:
                     generation += 1
+                    # A cut belongs to a new utterance. Archive the previous
+                    # fragment as usual, but invalidate its reply before any await.
+                    if detector.frames:
+                        await submit_clip(detector.finish(), now)
+                    detector.before.clear()
+                    detector.loud = 0
+                    chat.unfinished = ""
+                    chat.clarify_at = 0
                     self.note("手机已打断播报 · 连续对话")
                 elif cut:
                     generation += 1
@@ -1618,6 +1670,8 @@ class Lab:
                     local_hit = True
                     self.metrics["local_wakes"] += 1
                     source = decoder.wake_source
+                    if source != 4:
+                        detector.wake()
                     field = {4: "button_wakes", 5: "keyword_wakes"}.get(source, "legacy_wakes")
                     self.metrics[field] = self.metrics.get(field, 0) + 1
                     label = {4: "手机按键", 5: "手机唤醒词"}.get(source, "手机（旧版，来源未区分）")
@@ -1641,38 +1695,10 @@ class Lab:
                         local_hit = True
                         announce(self.metrics["segments"] + 1, "声音", lag)
                         await asyncio.wait_for(writer.drain(), 3)
-                        # Isolate a standalone call before the phone chimes. Do not
-                        # split a continuous question or drop any captured frames.
-                        if detector.quiet >= 2:
-                            clip = detector.finish()
+                        # Notify immediately, but let the audio decide the boundary.
+                        detector.wake()
                 if clip:
-                    prior, pending = pending, None
-                    confirmed, local_hit = local_hit, False
-                    if kws:
-                        kws.reset()
-                    self.metrics["segments"] += 1
-                    if live:
-                        live.closed = self.metrics["segments"]
-                        await send(dict(text="正在转写", transcribing=True, clip_id=live.closed))
-                    secs = len(clip)/32000
-                    label = "片段 %d · %.1f 秒" % (self.metrics["segments"], secs)
-                    path = await archive_clip(clip) if record else None
-                    if path:
-                        label += " · 电脑已加密保存"
-                    self.note(label)
-                    if cloud:
-                        if queue.full():
-                            label += " · 转写拥堵，本段未上传"
-                            if captions or chat and chat.active:
-                                await progress("error", "转写排队已满，这段没能转写。", error=True,
-                                               clip_id=self.metrics["segments"])
-                        else:
-                            queue.put_nowait((clip, path, onset if chat else prior,
-                                              clip_generation if chat else generation,
-                                              self.metrics["segments"], confirmed, now))
-                            label += " · 等待转写"
-                    await emit(label)
-                    del clip
+                    await submit_clip(clip, now)
                 if chat:
                     busy = processing or not queue.empty() or bool(detector.frames)
                     if busy or chat.active or playing or detector.loud or cut or leave:
