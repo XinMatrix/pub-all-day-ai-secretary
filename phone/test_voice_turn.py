@@ -71,14 +71,80 @@ class VoiceContext(unittest.IsolatedAsyncioTestCase):
     async def test_reflection_never_becomes_an_action(self):
         text = "我想跟你聊聊，当时想说以后不要算我的份了。"
         words = "临时加价，你没准备好开口也正常。"
-        self.assertEqual((await self.ask(turns(text), "talk", words)).action, "ignore")
-        first = await self.ask(turns(text), "talk", words, addressed=True)
+        chat = AsyncMock(return_value=Decision("reply", words, text))
+        self.assertEqual((await self.ask(turns(text), "talk", discussion=chat)).action, "ignore")
+        chat.assert_not_awaited()
+        first = await self.ask(turns(text), "talk", "分流草稿", addressed=True, discussion=chat)
         self.assertEqual(first.reply, words)
+        chat.assert_awaited_once_with(dict(chat=True, depth="直接", length="自然"))
         later = turns(text, words, "那我以后怎么跟他说啊？")
-        second = await self.ask(later, "talk", "先跟大家约好，临时加的部分谁需要谁参加。")
+        chat.return_value = Decision("reply", "我先走了，你们慢慢吃。", later[-1]["content"])
+        second = await self.ask(later, "talk", discussion=chat)
         self.assertEqual(second.action, "reply")
-        self.assertEqual((await self.ask(later, "talk", words, speaker="different")).action, "ignore")
+        self.assertEqual((await self.ask(later, "talk", speaker="different", discussion=chat)).action, "ignore")
+        self.assertEqual(chat.await_count, 2)
         self.assertFalse(self.path.exists())
+
+    def test_conversation_window_keeps_repair_and_unfinished_turn_separate(self):
+        messages = turns("她负责接待。", "谁呀？", "说反了，她做设计。", "那接待呢？", "接待是")
+        messages.append(dict(role="user", content="她同事。"))
+        window = v.dialogue_window(messages)
+        self.assertEqual(window["更早对话"], [{"用户":"她负责接待。", "秘书":"谁呀？"}])
+        self.assertEqual(window["紧接上轮"]["用户"], "说反了，她做设计。")
+        self.assertEqual(window["未完半句"], "接待是")
+        self.assertNotIn("她同事", str(window))
+        self.assertEqual(v.dialogue_window(turns("你好")), {})
+
+    async def test_conversation_uses_original_roles_without_routing_metadata(self):
+        messages = turns("有个好玩的事", "后来呢？", "没想到是他。")
+        obj = dict(recipient="assistant", scope="direct", kind="talk", say="分流草稿")
+        self.assertEqual(await self.classify_fixture(messages, obj, background="旁边的声音"), ("talk", ""))
+        response = dict(choices=[dict(finish_reason="stop", message=dict(content="他啊？"))])
+        with patch("voice_turn.cloud_link.post", return_value=Response(response)) as send:
+            result = await self.ask(messages, "talk", discussion=lambda plan: v.discuss(None, "fixture", messages, plan))
+        payload = send.call_args.args[-1]()["json"]
+        self.assertEqual(payload["messages"][1:], messages)
+        self.assertNotIn("tools", payload)
+        self.assertEqual(payload["thinking"]["type"], "disabled")
+        self.assertEqual((result.reply, result.mode), ("他啊？", "聊天"))
+
+    async def test_chat_correction_can_think_without_permissions_or_longer_reply(self):
+        messages = turns("是她帮他", "哪位？", "我讲反了，他帮她。")
+        obj = dict(recipient="assistant", scope="direct", kind="talk_check", say="")
+        self.assertEqual(await self.classify_fixture(messages, obj), ("talk_check", ""))
+        for field in (dict(recipient="other"), dict(scope="quoted")):
+            self.assertEqual(await self.classify_fixture(messages, dict(obj, **field)), ("unknown", ""))
+        result = dict(choices=[dict(finish_reason="stop", message=dict(content="他啊？", reasoning_content="内部"))])
+        with patch("voice_turn.cloud_link.post", return_value=Response(result)) as send:
+            d = await self.ask(messages, "talk_check", discussion=lambda p: v.discuss(None, "fixture", messages, p))
+        payload = send.call_args.args[-1]()["json"]
+        self.assertNotIn("tools", payload)
+        self.assertEqual(payload["thinking"]["type"], "enabled")
+        self.assertEqual((d.reply, d.mode, d.depth, d.length), ("他啊？", "聊天", "复核", "自然"))
+
+    async def test_conversation_cannot_start_work_or_outlive_interruption(self):
+        messages = turns("刚才那个呢？")
+        prompt = messages[-1]["content"]
+        async def interrupted(_):
+            nonlocal current
+            current = False
+            return Decision("reply", "晚到的话", prompt)
+        current = True
+        d = await v.route(messages, True, "self", self.path, AsyncMock(return_value=("talk", "")),
+                          lambda: current, discussion=interrupted)
+        self.assertEqual(d.action, "ignore")
+        for value in (Decision("request", "", prompt), Decision("reply", "旧回答", "别的问题")):
+            d = await self.ask(messages, "talk", addressed=True, discussion=AsyncMock(return_value=value))
+            self.assertEqual(d.action, "ignore")
+
+    async def test_overview_counts_items_without_repeating_question(self):
+        packet = dict(recipient="assistant", scope="direct", kind="overview", say="草稿",
+                      subject="一般有#个环节", items=["设计", "制作", "验收"], offer="none")
+        messages = turns("怎么分工？")
+        self.assertEqual(await self.classify_fixture(messages, packet),
+                         ("overview_none", "一般有三个环节，设计、制作和验收。"))
+        for bad in ("#个#组", "不对。另一句有#个"):
+            self.assertEqual((await self.classify_fixture(messages, dict(packet, subject=bad)))[0], "unknown")
 
     async def classify_fixture(self, messages, obj, **kwargs):
         result = dict(choices=[dict(finish_reason="stop", message=dict(content=json.dumps(obj)))])
